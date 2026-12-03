@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import type { MeetingRecord } from '../lib/api'
+import { t } from '../lib/i18n'
 
 interface ReplayEntry {
   kind: 'chat' | 'caption'
@@ -121,7 +122,7 @@ const formatClock = (secs: number) => {
         data-testid="replay-toggle"
         @click="toggle"
       >
-        {{ playing ? 'Pause' : 'Play' }}
+        {{ playing ? t('pause') : t('play') }}
       </button>
       <select
         v-model.number="speed"
@@ -138,7 +139,7 @@ const formatClock = (secs: number) => {
         data-testid="replay-reset"
         @click="reset"
       >
-        Reset
+        {{ t('reset') }}
       </button>
       <span class="ml-auto text-xs text-muted font-mono" data-testid="replay-progress">
         {{ formatClock(progress) }} / {{ formatClock(total) }}
@@ -157,13 +158,13 @@ const formatClock = (secs: number) => {
           <span
             class="mx-1.5 rounded px-1 py-0.5 text-[10px] uppercase tracking-wide"
             :class="entry.kind === 'chat' ? 'bg-control text-muted' : 'bg-indigo-500/20 text-accent'"
-          >{{ entry.kind === 'chat' ? 'chat' : 'speech' }}</span>
+          >{{ entry.kind === 'chat' ? t('chat_badge') : t('speech') }}</span>
           <span class="font-medium">{{ entry.name }}:</span>
           {{ entry.text }}
         </p>
       </template>
       <p v-else class="text-sm text-muted" data-testid="replay-empty">
-        {{ clock === null ? 'Nothing to replay' : '…' }}
+        {{ clock === null ? t('nothing_to_replay') : '…' }}
       </p>
     </div>
   </div>

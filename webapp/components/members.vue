@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { kickParticipant, muteAll, Participant, Stream } from '../lib/api'
+import { errorText, t } from '../lib/i18n'
 import { getStorageStream } from '../lib/storage'
 import { roomInfo, roomParticipants } from '../store/atoms'
 import SvgAudio from './svg/audio.vue'
@@ -17,7 +18,7 @@ const emit = defineEmits<{
 }>()
 
 const localUserId = getStorageStream()
-const actionError = ref('')
+const actionError = ref<unknown>('')
 
 const activeParticipants = computed(() =>
   roomParticipants.value
@@ -38,7 +39,7 @@ const onMuteAll = async () => {
   try {
     await muteAll(props.meetingId)
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : String(e)
+    actionError.value = e
   }
 }
 
@@ -47,7 +48,7 @@ const onKick = async (userId: string) => {
   try {
     await kickParticipant(props.meetingId, userId)
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : String(e)
+    actionError.value = e
   }
 }
 </script>
@@ -55,10 +56,10 @@ const onKick = async (userId: string) => {
 <template>
   <div class="flex flex-col w-full h-full bg-surface border border-line rounded-2xl overflow-hidden max-md:border-0 max-md:rounded-none" data-testid="members-dialog">
     <div class="flex items-center justify-between px-4 py-2 border-b border-line md:py-3">
-      <h3 class="text-sm font-semibold text-foreground">Members ({{ activeParticipants.length }})</h3>
+      <h3 class="text-sm font-semibold text-foreground">{{ t('member_count', { count: activeParticipants.length }) }}</h3>
       <button
         class="inline-grid place-items-center w-11 h-11 rounded-lg bg-transparent text-muted transition-colors hover:bg-control-hover hover:text-heading md:w-8 md:h-8"
-        aria-label="Close members"
+        :aria-label="t('close_members')"
         data-testid="members-close"
         @click="emit('close')"
       >
@@ -68,10 +69,10 @@ const onKick = async (userId: string) => {
 
     <div v-if="isOwner" class="px-3 py-2 border-b border-line">
       <button class="w-full px-3 py-1.5 rounded-lg bg-control text-sm text-foreground transition-colors hover:bg-control-hover" data-testid="mute-all" @click="onMuteAll">
-        Mute All
+        {{ t('mute_all') }}
       </button>
     </div>
-    <p v-if="actionError" class="text-xs text-danger px-3 py-1">{{ actionError }}</p>
+    <p v-if="actionError" class="text-xs text-danger px-3 py-1">{{ errorText(actionError) }}</p>
 
     <div class="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-1" data-testid="members-list">
       <div
@@ -85,9 +86,9 @@ const onKick = async (userId: string) => {
         </span>
         <div class="flex-1 min-w-0">
           <p class="text-sm text-foreground truncate">
-            {{ p.name }}<span v-if="p.userId === localUserId" class="text-subtle"> (Me)</span>
+            {{ p.name }}<span v-if="p.userId === localUserId" class="text-subtle"> {{ t('me_suffix') }}</span>
           </p>
-          <p v-if="p.role === 'owner'" class="text-[10px] text-warning" data-testid="member-owner-badge">Owner</p>
+          <p v-if="p.role === 'owner'" class="text-[10px] text-warning" data-testid="member-owner-badge">{{ t('owner') }}</p>
         </div>
         <span class="shrink-0" :class="presenceOf(p)?.audio ? 'text-success' : 'text-disabled'" :data-testid="presenceOf(p)?.audio ? 'member-mic-on' : 'member-mic-off'">
           <SvgAudio />
@@ -101,7 +102,7 @@ const onKick = async (userId: string) => {
           data-testid="member-kick"
           @click="onKick(p.userId)"
         >
-          Remove
+          {{ t('remove') }}
         </button>
       </div>
     </div>

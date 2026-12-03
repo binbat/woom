@@ -3,13 +3,14 @@ import {
   isVirtualBackgroundId,
   type VirtualBackgroundId,
 } from '../lib/background'
+import { type Locale, locale, normalizeLocale } from '../lib/i18n'
 
 const STORAGE_KEY = 'setting-storage'
 
 type Theme = 'light' | 'dark'
 
 interface SettingState {
-  language: string
+  language: Locale
   theme: Theme
   virtualBackground: VirtualBackgroundId
   videoResolution: string
@@ -18,7 +19,7 @@ interface SettingState {
 }
 
 const defaultState = (): SettingState => ({
-  language: 'English',
+  language: 'en',
   theme: 'dark',
   virtualBackground: 'studio',
   videoResolution: '480',
@@ -40,13 +41,28 @@ function load(): SettingState {
     const virtualBackground = isVirtualBackgroundId(stored.virtualBackground)
       ? stored.virtualBackground
       : 'studio'
-    return { ...defaultState(), ...stored, theme, virtualBackground }
+    return {
+      ...defaultState(),
+      ...stored,
+      language: normalizeLocale(stored.language),
+      theme,
+      virtualBackground,
+    }
   } catch {
     return defaultState()
   }
 }
 
 const setting = reactive<SettingState>(load())
+
+watch(
+  () => setting.language,
+  language => {
+    locale.value = language
+    document.documentElement.lang = language
+  },
+  { immediate: true }
+)
 
 watch(
   () => setting.theme,
@@ -60,19 +76,27 @@ watch(
   { immediate: true }
 )
 
-watch(setting, s => {
-  localStorage.setItem(
-    STORAGE_KEY,
-    JSON.stringify({
-      language: s.language,
-      theme: s.theme,
-      virtualBackground: s.virtualBackground,
-      videoResolution: s.videoResolution,
-      screenShareResolution: s.screenShareResolution,
-      screenShareButtonShowed: s.screenShareButtonShowed,
-    })
-  )
-})
+watch(
+  setting,
+  s => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          language: s.language,
+          theme: s.theme,
+          virtualBackground: s.virtualBackground,
+          videoResolution: s.videoResolution,
+          screenShareResolution: s.screenShareResolution,
+          screenShareButtonShowed: s.screenShareButtonShowed,
+        })
+      )
+    } catch {
+      // Language and theme switching still work when browser storage is unavailable.
+    }
+  },
+  { immediate: true }
+)
 
 export type { Theme }
 export { setting }

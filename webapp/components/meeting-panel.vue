@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { t } from '../lib/i18n'
 import MobileSheet from './mobile-sheet.vue'
 
 const props = defineProps<{
@@ -32,7 +33,7 @@ onUnmounted(() => {
   <MobileSheet
     v-else
     :test-id="`${props.kind}-panel`"
-    :label="props.kind === 'chat' ? 'Chat' : 'Members'"
+    :label="props.kind === 'chat' ? t('chat') : t('members')"
     :size="props.kind"
     @close="emit('close')"
   >

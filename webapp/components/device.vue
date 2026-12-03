@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError, startRecording, stopRecording } from '../lib/api'
 import { Device, deviceNone, deviceScreen } from '../lib/device'
+import { errorText, t } from '../lib/i18n'
 import { isMobile, isScreenShareSupported } from '../lib/util'
 import {
   deviceSpeaker,
@@ -47,7 +48,7 @@ const loadingVideo = ref(false)
 const loadingScreen = ref(false)
 const loadingBackground = ref(false)
 
-const deviceError = ref('')
+const deviceError = ref<unknown>('')
 
 const whip = useWhipClient(props.streamId)
 const virtualBackgroundEnabled = computed(
@@ -105,7 +106,7 @@ const permissionsQuery = async () =>
   })
 
 const reportDeviceError = (e: unknown) => {
-  deviceError.value = e instanceof Error ? e.message : String(e)
+  deviceError.value = e
 }
 
 const probeMedia = async (constraints: MediaStreamConstraints) => {
@@ -231,10 +232,10 @@ const onChangedDeviceVideo = async (
 }
 
 const screenResolutions = [
-  { label: '720p (Default)', value: '720' },
+  { label: 'resolution_720_default', value: '720' },
   { label: '1080p', value: '1080' },
-  { label: 'Native', value: 'native' },
-]
+  { label: 'native', value: 'native' },
+] as const
 
 watch(
   [() => roomInfo.value.presenter, () => whip.value.userStatus.screen],
@@ -354,7 +355,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
 <template>
   <div class="flex flex-wrap items-center justify-center gap-2 max-md:contents">
     <div class="control-group max-md:hidden">
-      <button class="icon-btn" aria-label="Toggle speaker" data-testid="toggle-speaker" :disabled="loadingSpeaker" @click="onToggleSpeaker">
+      <button class="icon-btn" :aria-label="t('toggle_speaker')" data-testid="toggle-speaker" :disabled="loadingSpeaker" @click="onToggleSpeaker">
         <Loading v-if="loadingSpeaker" />
         <SvgSpeaker v-else />
       </button>
@@ -369,14 +370,14 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           :disabled="loadingSpeaker"
           @change="onChangedDeviceSpeaker(selectValue($event))"
         >
-          <option v-for="device in deviceSpeakerList" :key="device.deviceId" :value="device.deviceId">{{ device.label }}</option>
+          <option v-for="device in deviceSpeakerList" :key="device.deviceId" :value="device.deviceId">{{ device.deviceId === 'none' ? t('none') : device.deviceId === 'screen' ? t('screen') : device.label }}</option>
         </select>
         <span class="pointer-events-none text-muted text-xs">&#9662;</span>
       </div>
     </div>
 
     <div class="control-group max-md:border-0 max-md:bg-transparent max-md:p-0">
-      <button class="icon-btn" aria-label="Toggle microphone" data-testid="toggle-audio" :disabled="loadingAudio" @click="onToggleAudio">
+      <button class="icon-btn" :aria-label="t('toggle_microphone')" data-testid="toggle-audio" :disabled="loadingAudio" @click="onToggleAudio">
         <Loading v-if="loadingAudio" />
         <SvgAudio v-else />
       </button>
@@ -392,14 +393,14 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           :disabled="loadingAudio"
           @change="onChangedDeviceAudio(selectValue($event))"
         >
-          <option v-for="device in deviceAudio" :key="device.deviceId" :value="device.deviceId">{{ device.label }}</option>
+          <option v-for="device in deviceAudio" :key="device.deviceId" :value="device.deviceId">{{ device.deviceId === 'none' ? t('none') : device.deviceId === 'screen' ? t('screen') : device.label }}</option>
         </select>
         <span class="pointer-events-none text-muted text-xs">&#9662;</span>
       </div>
     </div>
 
     <div class="control-group max-md:border-0 max-md:bg-transparent max-md:p-0">
-      <button class="icon-btn" aria-label="Toggle camera" data-testid="toggle-video" :disabled="loadingVideo" @click="onToggleVideo">
+      <button class="icon-btn" :aria-label="t('toggle_camera')" data-testid="toggle-video" :disabled="loadingVideo" @click="onToggleVideo">
         <Loading v-if="loadingVideo" />
         <SvgVideo v-else />
       </button>
@@ -415,17 +416,17 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           :disabled="loadingVideo"
           @change="onChangedDeviceVideo(selectValue($event))"
         >
-          <option v-for="device in deviceVideo" :key="device.deviceId" :value="device.deviceId">{{ device.label }}</option>
+          <option v-for="device in deviceVideo" :key="device.deviceId" :value="device.deviceId">{{ device.deviceId === 'none' ? t('none') : device.deviceId === 'screen' ? t('screen') : device.label }}</option>
         </select>
         <span class="pointer-events-none text-muted text-xs">&#9662;</span>
       </div>
-      <button v-if="showCameraSwitch" class="icon-btn max-md:hidden" aria-label="Switch camera" data-testid="switch-camera" :disabled="loadingVideo" @click="onSwitchCamera">
+      <button v-if="showCameraSwitch" class="icon-btn max-md:hidden" :aria-label="t('switch_camera')" data-testid="switch-camera" :disabled="loadingVideo" @click="onSwitchCamera">
         <SvgSwitchCamera />
       </button>
     </div>
 
     <div class="control-group max-md:hidden">
-      <button class="icon-btn" aria-label="Toggle virtual background" :aria-pressed="virtualBackgroundEnabled" data-testid="toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video || whip.userStatus.screen" @click="onToggleBackground">
+      <button class="icon-btn" :aria-label="t('toggle_virtual_background')" :aria-pressed="virtualBackgroundEnabled" data-testid="toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video || whip.userStatus.screen" @click="onToggleBackground">
         <Loading v-if="loadingBackground" />
         <SvgBackgroundCancel v-else-if="virtualBackgroundEnabled" />
         <SvgBackground v-else />
@@ -452,7 +453,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           :disabled="loadingScreen || !canShareScreen"
           @change="onChangeScreenShareResolution(selectValue($event))"
         >
-          <option v-for="r in screenResolutions" :key="r.label" :value="r.value">{{ r.label }}</option>
+          <option v-for="r in screenResolutions" :key="r.label" :value="r.value">{{ r.label === '1080p' ? r.label : t(r.label) }}</option>
         </select>
         <span class="pointer-events-none text-muted text-xs">&#9662;</span>
       </div>
@@ -462,7 +463,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
       <button
         class="icon-btn"
         :class="recordingAt ? 'text-rose-400' : ''"
-        aria-label="Toggle recording"
+        :aria-label="t('toggle_recording')"
         data-testid="toggle-record"
         :data-active="recordingAt ? 'true' : 'false'"
         :disabled="recordLoading"
@@ -474,19 +475,19 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     </div>
 
     <div class="control-group max-md:hidden">
-      <button class="icon-btn" aria-label="Settings" data-testid="settings-toggle" @click="isSetting = true">
+      <button class="icon-btn" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true">
         <SvgSetting />
       </button>
     </div>
 
-    <button class="icon-btn max-md:order-5 md:hidden" aria-label="More options" data-testid="more-toggle" @click="mobileActionsOpen = true">
+    <button class="icon-btn max-md:order-5 md:hidden" :aria-label="t('more_options')" data-testid="more-toggle" @click="mobileActionsOpen = true">
       <SvgMore />
     </button>
 
-    <MobileSheet v-if="mobileActionsOpen" test-id="more-menu" label="More options" @close="mobileActionsOpen = false">
+    <MobileSheet v-if="mobileActionsOpen" test-id="more-menu" :label="t('more_options')" @close="mobileActionsOpen = false">
       <div class="flex items-center justify-between border-b border-line px-4 py-2">
-        <h2 class="text-sm font-semibold">More</h2>
-        <button class="icon-btn border-0 bg-transparent" aria-label="Close more options" data-testid="more-close" @click="mobileActionsOpen = false">
+        <h2 class="text-sm font-semibold">{{ t('more') }}</h2>
+        <button class="icon-btn border-0 bg-transparent" :aria-label="t('close_more_options')" data-testid="more-close" @click="mobileActionsOpen = false">
           <SvgClose />
         </button>
       </div>
@@ -494,40 +495,40 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         <button class="meeting-menu-item" data-testid="mobile-toggle-speaker" :disabled="loadingSpeaker" @click="onToggleSpeaker">
           <Loading v-if="loadingSpeaker" />
           <SvgSpeaker v-else />
-          <span class="flex-1">Speaker</span>
-          <span class="text-xs text-muted">{{ speakerStatus ? 'On' : 'Off' }}</span>
+          <span class="flex-1">{{ t('speaker') }}</span>
+          <span class="text-xs text-muted">{{ speakerStatus ? t('on') : t('off') }}</span>
         </button>
         <button v-if="showCameraSwitch" class="meeting-menu-item" data-testid="mobile-switch-camera" :disabled="loadingVideo" @click="onSwitchCamera">
           <SvgSwitchCamera />
-          <span class="flex-1">Switch camera</span>
+          <span class="flex-1">{{ t('switch_camera') }}</span>
         </button>
         <button class="meeting-menu-item" :aria-pressed="virtualBackgroundEnabled" data-testid="mobile-toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video || whip.userStatus.screen" @click="onToggleBackground">
           <Loading v-if="loadingBackground" />
           <SvgBackgroundCancel v-else-if="virtualBackgroundEnabled" />
           <SvgBackground v-else />
-          <span class="flex-1">Virtual background</span>
-          <span class="text-xs text-muted">{{ virtualBackgroundEnabled ? 'On' : 'Off' }}</span>
+          <span class="flex-1">{{ t('virtual_background') }}</span>
+          <span class="text-xs text-muted">{{ virtualBackgroundEnabled ? t('on') : t('off') }}</span>
         </button>
         <button v-if="!setting.screenShareButtonShowed && isScreenShareSupported" class="meeting-menu-item" data-testid="mobile-toggle-screen" :data-active="whip.userStatus.screen ? 'true' : 'false'" :disabled="loadingScreen || !canShareScreen" @click="toggleEnableScreen(); mobileActionsOpen = false">
           <Loading v-if="loadingScreen" />
           <SvgPresentCancel v-else-if="whip.userStatus.screen" />
           <SvgPresentToAll v-else />
-          <span class="flex-1">{{ whip.userStatus.screen ? 'Stop sharing' : 'Share screen' }}</span>
+          <span class="flex-1">{{ whip.userStatus.screen ? t('stop_sharing') : t('share_screen') }}</span>
         </button>
         <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-record" :data-active="recordingAt ? 'true' : 'false'" :disabled="recordLoading" @click="toggleRecord(); mobileActionsOpen = false">
           <Loading v-if="recordLoading" />
           <svg v-else class="h-5 w-5" :class="recordingAt ? 'text-rose-400' : ''" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8" /></svg>
-          <span class="flex-1">{{ recordingAt ? 'Stop recording' : 'Record' }}</span>
+          <span class="flex-1">{{ recordingAt ? t('stop_recording') : t('record') }}</span>
         </button>
         <button class="meeting-menu-item" data-testid="mobile-settings-toggle" @click="mobileActionsOpen = false; isSetting = true">
           <SvgSetting />
-          <span class="flex-1">Settings</span>
+          <span class="flex-1">{{ t('settings') }}</span>
         </button>
       </div>
-      <p v-if="deviceError" class="px-4 pb-4 text-center text-xs text-danger" role="alert" data-testid="device-error">{{ deviceError }}</p>
+      <p v-if="deviceError" class="px-4 pb-4 text-center text-xs text-danger" role="alert" data-testid="device-error">{{ errorText(deviceError) }}</p>
     </MobileSheet>
 
-    <p v-if="deviceError && !mobileActionsOpen" class="w-full text-center text-xs text-danger max-md:fixed max-md:bottom-24 max-md:left-4 max-md:right-4 max-md:w-auto max-md:rounded-xl max-md:bg-surface max-md:p-3 max-md:shadow-xl" role="alert" data-testid="device-error">{{ deviceError }}</p>
+    <p v-if="deviceError && !mobileActionsOpen" class="w-full text-center text-xs text-danger max-md:fixed max-md:bottom-24 max-md:left-4 max-md:right-4 max-md:w-auto max-md:rounded-xl max-md:bg-surface max-md:p-3 max-md:shadow-xl" role="alert" data-testid="device-error">{{ errorText(deviceError) }}</p>
     <Settings v-if="isSetting" :stream-id="streamId" @close="isSetting = false" />
   </div>
 </template>

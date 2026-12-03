@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { joinMeeting, setPresence } from '../lib/api'
+import { errorText, t } from '../lib/i18n'
 import { log, setLogMeeting } from '../lib/log'
 import {
   getStorageName,
@@ -16,7 +17,7 @@ import useWhipClient from './use/whip'
 const props = defineProps<{ meetingId: string }>()
 
 const loading = ref<boolean>(false)
-const joinError = ref('')
+const joinError = ref<unknown>('')
 const password = ref('')
 const displayName = ref<string>('')
 
@@ -56,8 +57,8 @@ const join = async () => {
     void whip.value.restart()
   } catch (e) {
     if (generation !== joinGeneration) return
-    joinError.value = e instanceof Error ? e.message : String(e)
-    log('error', 'join_meeting_failed', joinError.value, {
+    joinError.value = e
+    log('error', 'join_meeting_failed', String(e), {
       meetingId: props.meetingId,
     })
   } finally {
@@ -79,7 +80,7 @@ onUnmounted(() => {
     <Player :stream="whip.stream" :muted="false" width="min(360px, 92vw)" :audio="whip.userStatus.audio" :video="whip.userStatus.video" :self="true" :name="displayName" />
 
     <label class="flex items-center gap-3 text-foreground">
-      <span class="text-sm font-medium whitespace-nowrap">Your Name</span>
+      <span class="text-sm font-medium whitespace-nowrap">{{ t('your_name') }}</span>
       <input
         v-model="displayName"
         class="input-control w-56 text-center"
@@ -88,7 +89,7 @@ onUnmounted(() => {
     </label>
 
     <label v-if="joinError" class="flex items-center gap-3 text-foreground">
-      <span class="text-sm font-medium whitespace-nowrap">Password</span>
+      <span class="text-sm font-medium whitespace-nowrap">{{ t('password') }}</span>
       <input
         v-model="password"
         type="password"
@@ -97,7 +98,7 @@ onUnmounted(() => {
       />
     </label>
 
-    <p v-if="joinError" class="text-sm text-danger" data-testid="join-error">{{ joinError }}</p>
+    <p v-if="joinError" class="text-sm text-danger" data-testid="join-error">{{ errorText(joinError) }}</p>
 
     <div class="panel flex items-center justify-center px-3 py-2">
       <DeviceBar :stream-id="localStreamId" />
@@ -105,7 +106,7 @@ onUnmounted(() => {
 
     <button class="btn-primary min-w-44 text-lg" data-testid="join-room" :disabled="loading" @click="join()">
       <Loading v-if="loading" />
-      Join{{ loading ? '...' : '' }}
+      {{ t('join') }}{{ loading ? '...' : '' }}
     </button>
   </div>
 </template>

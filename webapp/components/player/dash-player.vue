@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import type { MediaPlayerClass } from 'dashjs'
 import { onMounted, onUnmounted, ref } from 'vue'
+import { errorText } from '../../lib/i18n'
 
 const props = defineProps<{ src: string }>()
 
 const videoEl = ref<HTMLVideoElement | null>(null)
-const playbackError = ref('')
+const playbackError = ref<unknown>('')
 
 let player: MediaPlayerClass | undefined
 
@@ -36,7 +37,7 @@ onUnmounted(() => {
       playsinline
     />
     <p v-if="playbackError" class="text-xs text-danger" data-testid="dash-player-error">
-      {{ playbackError }}
+      {{ errorText(playbackError) }}
     </p>
   </div>
 </template>

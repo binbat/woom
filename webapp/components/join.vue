@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { newRoom, newUser, setApiToken } from '../lib/api'
+import { t } from '../lib/i18n'
 import {
   delStorage,
   getStorage,
@@ -63,20 +64,20 @@ onMounted(() => {
 <template>
   <div class="panel w-full max-w-2xl p-6 sm:p-8 flex flex-col gap-5">
     <div class="flex flex-wrap items-stretch justify-center gap-3">
-      <button class="btn-primary" data-testid="new-meeting" :disabled="!!tmpId" @click="newMeeting()">New Meeting</button>
+      <button class="btn-primary" data-testid="new-meeting" :disabled="!!tmpId" @click="newMeeting()">{{ t('new_meeting') }}</button>
       <input
         v-model="tmpId"
         class="input-control flex-1 min-w-40 text-center text-xl font-mono tracking-widest"
-        placeholder="Enter Meeting id"
+        :placeholder="t('enter_meeting_id')"
         data-testid="meeting-id-input"
         maxlength="11"
       />
-      <button class="btn-primary" data-testid="join-meeting" :disabled="!tmpId" @click="joinMeeting()">Join</button>
-      <button class="icon-btn" aria-label="Settings" data-testid="settings-toggle" @click="isSetting = true"><SvgSetting /></button>
+      <button class="btn-primary" data-testid="join-meeting" :disabled="!tmpId" @click="joinMeeting()">{{ t('join') }}</button>
+      <button class="icon-btn" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true"><SvgSetting /></button>
     </div>
     <p class="text-center text-sm text-muted">
-      If have some problems, Please click this:
-      <a class="ml-1 text-danger underline underline-offset-2 cursor-pointer" @click="delStorage">Reset</a>
+      {{ t('reset_help') }}
+      <a class="ml-1 text-danger underline underline-offset-2 cursor-pointer" @click="delStorage">{{ t('reset') }}</a>
     </p>
     <Settings v-if="isSetting" @close="isSetting = false" />
   </div>

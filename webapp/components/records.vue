@@ -12,6 +12,12 @@ import {
   type RecordingInfo,
   setApiToken,
 } from '../lib/api'
+import {
+  errorText,
+  formatDate,
+  formatDuration as localizedDuration,
+  t,
+} from '../lib/i18n'
 import { getStorage } from '../lib/storage'
 import DashPlayer from './player/dash-player.vue'
 import Loading from './svg/loading.vue'
@@ -24,7 +30,7 @@ const props = defineProps<{ roomId: string }>()
 interface ArtifactState {
   loading: boolean
   hint: '' | 'disabled' | 'no-transcript'
-  error: string
+  error: unknown
 }
 
 const records = ref<MeetingRecord[]>([])
@@ -77,7 +83,7 @@ const generate = async (kind: 'minutes' | 'cleanup', record: MeetingRecord) => {
     } else if (e instanceof ApiError && e.status === 400) {
       state.hint = 'no-transcript'
     } else {
-      state.error = e instanceof Error ? e.message : String(e)
+      state.error = e
     }
   } finally {
     state.loading = false
@@ -91,7 +97,7 @@ const polishTranscript = (record: MeetingRecord) => generate('cleanup', record)
 const playbackKey = ref('')
 const playbackSrc = ref('')
 const playbackLoading = ref('')
-const playbackError = ref('')
+const playbackError = ref<unknown>('')
 
 const playRecording = async (
   record: MeetingRecord,
@@ -116,21 +122,16 @@ const playRecording = async (
     )
     playbackKey.value = key
   } catch (e) {
-    playbackError.value = e instanceof Error ? e.message : String(e)
+    playbackError.value = e
   } finally {
     playbackLoading.value = ''
   }
 }
 
-const formatStart = (secs: number) => new Date(secs * 1000).toLocaleString()
+const formatStart = (secs: number) => formatDate(secs)
 
-const formatDuration = (record: MeetingRecord) => {
-  const secs = Math.max(0, record.endedAt - record.startedAt)
-  const mins = Math.round(secs / 60)
-  if (mins < 1) return `${secs}s`
-  if (mins < 60) return `${mins} min`
-  return `${Math.floor(mins / 60)}h ${mins % 60}m`
-}
+const formatDuration = (record: MeetingRecord) =>
+  localizedDuration(record.endedAt - record.startedAt)
 
 onMounted(async () => {
   // owner-only and room-scoped: nothing is fetched on the bare welcome page
@@ -151,7 +152,7 @@ onMounted(async () => {
 
 <template>
   <section v-if="records.length" class="panel w-full max-w-2xl p-6 sm:p-8 flex flex-col gap-4" data-testid="records-section">
-    <h2 class="text-lg font-semibold text-heading">Meeting history</h2>
+    <h2 class="text-lg font-semibold text-heading">{{ t('meeting_history') }}</h2>
 
     <ul class="flex flex-col gap-2">
       <li
@@ -164,13 +165,13 @@ onMounted(async () => {
           <div class="min-w-0">
             <p class="text-sm font-medium text-foreground">{{ formatStart(record.startedAt) }}</p>
             <p class="mt-0.5 text-xs text-muted">
-              {{ formatDuration(record) }} · {{ record.participants.length }} participants · {{ record.messages.length }} messages · {{ record.captions.length }} transcript lines
+              {{ formatDuration(record) }} · {{ t('record_summary', { participants: record.participants.length, messages: record.messages.length, captions: record.captions.length }) }}
             </p>
           </div>
           <button
             class="icon-btn w-9 h-9 shrink-0"
             :aria-expanded="!!expanded[record.meetingNo]"
-            aria-label="Toggle transcript"
+            :aria-label="t('toggle_transcript')"
             data-testid="record-expand"
             @click="toggleExpand(record.meetingNo)"
           >
@@ -183,18 +184,18 @@ onMounted(async () => {
             <template v-if="record.captions.length">
               <p v-for="caption in record.captions" :key="caption.id" class="text-foreground break-words whitespace-pre-wrap">{{ caption.name }}: {{ caption.text }}</p>
             </template>
-            <p v-else class="text-muted">No transcript</p>
+            <p v-else class="text-muted">{{ t('no_transcript') }}</p>
           </div>
 
           <div v-if="record.recordings.length" class="flex flex-col gap-2" data-testid="record-recordings">
-            <p class="text-xs font-medium text-muted">Recordings</p>
+            <p class="text-xs font-medium text-muted">{{ t('recordings') }}</p>
             <div
               v-for="recording in record.recordings"
               :key="recording.recordDir"
               class="flex items-center gap-2 text-sm"
               data-testid="record-recording"
             >
-              <span class="text-foreground">{{ recording.name || 'Unknown' }}</span>
+              <span class="text-foreground">{{ recording.name || t('unknown') }}</span>
               <span class="text-xs text-muted">{{ formatStart(recording.startedAt) }}</span>
               <button
                 class="btn-primary px-3 py-1 text-xs ml-auto"
@@ -202,10 +203,10 @@ onMounted(async () => {
                 data-testid="record-play"
                 @click="playRecording(record, recording)"
               >
-                {{ playbackKey === `${record.meetingNo}:${recording.recordDir}` ? 'Stop' : 'Play' }}
+                {{ playbackKey === `${record.meetingNo}:${recording.recordDir}` ? t('stop') : t('play') }}
               </button>
             </div>
-            <p v-if="playbackError" class="text-xs text-danger" data-testid="record-playback-error">{{ playbackError }}</p>
+            <p v-if="playbackError" class="text-xs text-danger" data-testid="record-playback-error">{{ errorText(playbackError) }}</p>
             <DashPlayer v-if="playbackSrc" :key="playbackKey" :src="playbackSrc" />
           </div>
 
@@ -217,7 +218,7 @@ onMounted(async () => {
               @click="generateMinutes(record)"
             >
               <Loading v-if="minutesState(record.meetingNo).loading" />
-              {{ record.minutes ? 'Regenerate' : 'Generate minutes' }}
+              {{ record.minutes ? t('regenerate') : t('generate_minutes') }}
             </button>
             <button
               class="btn-primary px-3 py-1.5 text-sm"
@@ -226,34 +227,34 @@ onMounted(async () => {
               @click="polishTranscript(record)"
             >
               <Loading v-if="cleanupState(record.meetingNo).loading" />
-              {{ record.polishedTranscript ? 'Regenerate' : 'Polish transcript' }}
+              {{ record.polishedTranscript ? t('regenerate') : t('polish_transcript') }}
             </button>
           </div>
 
           <p v-if="minutesState(record.meetingNo).hint === 'disabled'" class="text-xs text-muted" data-testid="minutes-hint">
-            Minutes are not enabled on this server
+            {{ t('minutes_disabled') }}
           </p>
           <p v-else-if="minutesState(record.meetingNo).hint === 'no-transcript'" class="text-xs text-muted" data-testid="minutes-hint">
-            No transcript available for minutes
+            {{ t('minutes_no_transcript') }}
           </p>
           <p v-if="minutesState(record.meetingNo).error" class="text-xs text-danger" data-testid="minutes-error">
-            {{ minutesState(record.meetingNo).error }}
+            {{ errorText(minutesState(record.meetingNo).error) }}
           </p>
           <p v-if="record.minutes" class="rounded-xl bg-surface px-3 py-2 text-sm text-foreground break-words whitespace-pre-wrap" data-testid="minutes-content">
             {{ record.minutes }}
           </p>
 
           <p v-if="cleanupState(record.meetingNo).hint === 'disabled'" class="text-xs text-muted" data-testid="cleanup-hint">
-            Transcript polishing is not enabled on this server
+            {{ t('cleanup_disabled') }}
           </p>
           <p v-else-if="cleanupState(record.meetingNo).hint === 'no-transcript'" class="text-xs text-muted" data-testid="cleanup-hint">
-            No transcript available for polishing
+            {{ t('cleanup_no_transcript') }}
           </p>
           <p v-if="cleanupState(record.meetingNo).error" class="text-xs text-danger" data-testid="cleanup-error">
-            {{ cleanupState(record.meetingNo).error }}
+            {{ errorText(cleanupState(record.meetingNo).error) }}
           </p>
           <div v-if="record.polishedTranscript">
-            <p class="mb-1 text-xs font-medium text-muted">Polished transcript</p>
+            <p class="mb-1 text-xs font-medium text-muted">{{ t('polished_transcript') }}</p>
             <p class="rounded-xl bg-surface px-3 py-2 text-sm text-foreground break-words whitespace-pre-wrap" data-testid="cleanup-content">
               {{ record.polishedTranscript }}
             </p>
@@ -268,7 +269,7 @@ onMounted(async () => {
       data-testid="records-show-all"
       @click="showAll = true"
     >
-      Show all {{ records.length }} meetings
+      {{ t('show_all_meetings', { count: records.length }) }}
     </button>
   </section>
 </template>
