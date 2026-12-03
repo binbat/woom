@@ -137,7 +137,7 @@ async function tickWithAudio(page: Page) {
   await page.evaluate(() => window.rtc.context.run())
 }
 
-test('publisher prefers H264 and excludes H265 from its actual SDP offer', async ({
+test('publisher prefers H264 and retains supported codecs in its actual SDP offer', async ({
   page,
 }) => {
   await setup(page, 'playing')
@@ -155,7 +155,12 @@ test('publisher prefers H264 and excludes H265 from its actual SDP offer', async
     if (!video) throw new Error('Video offer is missing')
     const payload = video.trim().split(/\s+/)[2]
     return {
-      sdp: video,
+      offered: [...video.matchAll(/a=rtpmap:\d+ (\w+)\//g)].map(match =>
+        match[1].toLowerCase()
+      ),
+      supported: RTCRtpSender.getCapabilities('video')?.codecs.map(codec =>
+        codec.mimeType.split('/')[1].toLowerCase()
+      ),
       first: video.match(new RegExp(`a=rtpmap:${payload} (\\w+)`))?.[1],
       h264: RTCRtpSender.getCapabilities('video')?.codecs.some(
         codec => codec.mimeType.toLowerCase() === 'video/h264'
@@ -163,7 +168,7 @@ test('publisher prefers H264 and excludes H265 from its actual SDP offer', async
     }
   })
   expect(result.first).toBe(result.h264 ? 'H264' : 'VP9')
-  expect(result.sdp).not.toMatch(/H265|HEVC|AV1/i)
+  expect(result.offered).toEqual(expect.arrayContaining(result.supported ?? []))
 })
 
 for (const mode of ['muted', 'rejected'] as const) {

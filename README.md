@@ -32,8 +32,8 @@ Docker Compose loads [`conf/live777.toml`](./conf/live777.toml), which restricts
 video to H264 and audio to Opus for both WHIP publishing and WHEP subscribing.
 CI E2E tests use the same configuration.
 
-The WebApp also prefers H264 when publishing, with VP9 and VP8 fallbacks for
-browsers without H264, and excludes H265 and AV1 from its publishing offers.
+The WebApp also prefers H264, then VP9 when publishing, retaining all other
+supported codecs as fallbacks, including H265 and AV1.
 If using a separately managed Live777 instance, apply the same codec whitelist;
 WOOM does not transcode streams from other publishers.
 

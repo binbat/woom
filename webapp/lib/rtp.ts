@@ -33,19 +33,18 @@ export async function sampleRtp(pc: RTCPeerConnection): Promise<RtpSample[]> {
 export function preferPublishCodecs(pc: RTCPeerConnection) {
   const capabilities = RTCRtpSender.getCapabilities?.('video')
   if (!capabilities) return
-  // H264 is the interoperability default. VP9 remains a recordable fallback
-  // for browsers without H264; VP8 is the last resort (not recordable).
-  // Never publish H265: receivers may not support it and the SFU cannot
-  // transcode it for them, even if it accepts the publisher's offer.
-  const order = ['video/h264', 'video/vp9', 'video/vp8']
-  const codecs = capabilities.codecs
-    .filter(codec => order.includes(codec.mimeType.toLowerCase()))
-    .sort(
-      (a, b) =>
-        order.indexOf(a.mimeType.toLowerCase()) -
-        order.indexOf(b.mimeType.toLowerCase())
-    )
-  if (!codecs.length) throw new Error('No interoperable video codec available')
+  // Prefer interoperable, recordable codecs while keeping every supported
+  // codec (including H265/AV1) available for negotiation with the server.
+  const rank = (mimeType: string) => {
+    const normalized = mimeType.toLowerCase()
+    if (normalized === 'video/h264') return 0
+    if (normalized === 'video/vp9') return 1
+    return 2
+  }
+  const codecs = [...capabilities.codecs].sort(
+    (a, b) => rank(a.mimeType) - rank(b.mimeType)
+  )
+  if (!codecs.length) return
   for (const transceiver of pc.getTransceivers()) {
     if (transceiver.receiver.track.kind === 'video') {
       transceiver.setCodecPreferences?.(codecs)

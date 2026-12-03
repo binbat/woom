@@ -69,8 +69,8 @@ WOOM is a self-hosted meeting service built on the
   one-hour tickets (DASH players cannot send Authorization headers), streaming
   bodies and forwarding Range. Admin deletion also removes the Live777 index
   row and, on Live777 builds with the `delete_files` fix, the media files.
-  Publishers prefer H264, then VP9, with VP8 as a last resort (the recorder
-  rejects VP8 at start). H265 and AV1 are excluded from publishing offers.
+  Publishers prefer H264, then VP9, retaining all other supported codecs as
+  fallbacks, including H265 and AV1 (the recorder rejects VP8 at start).
 - `src/events.rs` — Per-room broadcast channels. Subscribe before taking the
   initial snapshot, deduplicate by revision, and recover from lag with a full
   snapshot. All state-changing API operations publish in commit order.
