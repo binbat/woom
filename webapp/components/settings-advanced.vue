@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { endMeeting, patchRoom } from '../lib/api'
+import { t } from '../lib/i18n'
 import { delStorage, getStorageStream } from '../lib/storage'
 import { meetingId, roomInfo, roomParticipants } from '../store/atoms'
 import { setting } from '../store/setting'
@@ -31,22 +32,22 @@ const onEndMeeting = async () => {
 
 <template>
   <div class="flex flex-col">
-    <SettingItem label="Local Storage" :tooltips="[
-      '1. Local storage only can be reset on the homepage;',
-      '2. Single use only;',
-      '3. Not used to restore settings.'
+    <SettingItem :label="t('local_storage')" :tooltips="[
+      t('storage_homepage_only'),
+      t('storage_single_use'),
+      t('storage_settings_unchanged')
     ]">
       <button
         class="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-sm font-medium transition-colors hover:bg-rose-500 disabled:bg-slate-600 disabled:pointer-events-none"
         :disabled="isReset || !!meetingId"
         @click="delStorage(); isReset = true"
       >
-        Reset
+        {{ t('reset') }}
       </button>
     </SettingItem>
-    <SettingItem label="Hide Share Screen Button" :tooltips="[
-      '1. Defaults to checked on mobile devices;',
-      '2. This button is diabled on mobile devices even though it is showed.'
+    <SettingItem :label="t('hide_share_screen_button')" :tooltips="[
+      t('share_hidden_mobile'),
+      t('share_mobile_unavailable')
     ]">
       <button
         class="relative flex h-6 w-11 items-center rounded-full transition-colors duration-300"
@@ -62,10 +63,10 @@ const onEndMeeting = async () => {
 
     <template v-if="isOwner">
       <div class="mt-4 mb-1 px-3 text-xs font-semibold uppercase tracking-wider text-subtle">
-        Room Owner
+        {{ t('room_owner') }}
       </div>
-      <SettingItem label="Lock Meeting" :tooltips="[
-        '1. When locked, nobody except the owner can join;'
+      <SettingItem :label="t('lock_meeting')" :tooltips="[
+        t('locked_help')
       ]">
         <button
           class="relative flex h-6 w-11 items-center rounded-full transition-colors duration-300"
@@ -78,27 +79,27 @@ const onEndMeeting = async () => {
           />
         </button>
       </SettingItem>
-      <SettingItem label="Presenter" :tooltips="[
-        '1. Only the presenter can share screen;',
-        '2. Select Anyone to allow everyone.'
+      <SettingItem :label="t('presenter')" :tooltips="[
+        t('presenter_help'),
+        t('anyone_help')
       ]">
         <select
           class="input-control px-3 py-1.5 text-sm"
           :value="roomInfo.presenter"
           @change="onChangePresenter(($event.target as HTMLSelectElement).value)"
         >
-          <option value="">Anyone</option>
+          <option value="">{{ t('anyone') }}</option>
           <option v-for="p in activeParticipants" :key="p.userId" :value="p.userId">{{ p.name }}</option>
         </select>
       </SettingItem>
-      <SettingItem label="End Meeting" :tooltips="[
-        '1. Ends the meeting for everyone and archives the record;'
+      <SettingItem :label="t('end_meeting')" :tooltips="[
+        t('end_meeting_help')
       ]">
         <button
           class="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-sm font-medium transition-colors hover:bg-rose-500"
           @click="onEndMeeting"
         >
-          End
+          {{ t('end') }}
         </button>
       </SettingItem>
     </template>

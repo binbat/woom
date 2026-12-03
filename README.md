@@ -53,6 +53,12 @@ npm run dev
 
 Vite listens on `http://localhost:5173` and proxies the API, browser logs, WHIP/WHEP and session signaling through the Rust server on port 4000.
 
+The WebApp supports English (default) and Simplified Chinese. Change the language
+under **Settings → General → Language**, or use the language selector on `/admin`.
+The choice applies immediately and is saved in this browser. Interface labels,
+errors and dates follow the selected language; participant names, chat, captions
+and generated meeting content retain their original text.
+
 ## Configuration
 
 | Variable | Default | Purpose |

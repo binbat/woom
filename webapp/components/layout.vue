@@ -15,6 +15,7 @@ import {
   StreamState,
   setPresence,
 } from '../lib/api'
+import { t } from '../lib/i18n'
 import { log, setLogMeeting } from '../lib/log'
 import { getStorageStream } from '../lib/storage'
 import {
@@ -570,7 +571,7 @@ onUnmounted(() => {
 
           <div v-if="hiddenRemoteIds.length" class="aspect-ratio-[4/3] shrink-0 flex flex-col justify-center items-center rounded-2xl bg-control ring-1 ring-line" :style="{ width: tileWidth }" :title="hiddenRemoteIds.map(i => remoteUserStatus[i].name).join(', ')" data-testid="overflow-tile">
             <p class="text-3xl font-bold text-foreground">+{{ hiddenRemoteIds.length }}</p>
-            <p class="mt-1 text-sm text-muted">{{ hiddenRemoteIds.length === 1 ? 'other' : 'others' }}</p>
+            <p class="mt-1 text-sm text-muted">{{ hiddenRemoteIds.length === 1 ? t('other') : t('others') }}</p>
           </div>
         </div>
         <Captions :captions="captions" />
@@ -581,7 +582,7 @@ onUnmounted(() => {
           data-testid="recording-indicator"
         >
           <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
-          REC
+          {{ t('recording_badge') }}
         </div>
       </div>
 
@@ -604,17 +605,17 @@ onUnmounted(() => {
 
         <DeviceBar class="max-md:contents" :stream-id="localStreamId" />
 
-        <button class="icon-btn max-md:order-3" aria-label="Members" data-testid="members-toggle" @click="toggleMembers">
+        <button class="icon-btn max-md:order-3" :aria-label="t('members')" data-testid="members-toggle" @click="toggleMembers">
           <SvgMembers />
           <span class="absolute -top-1 -right-1 inline-grid place-items-center min-w-4 h-4 px-0.5 rounded-full bg-indigo-500 text-white text-[10px] font-bold" data-testid="members-count">{{ activeCount }}</span>
         </button>
 
-        <button class="icon-btn max-md:order-4" aria-label="Chat" data-testid="chat-toggle" @click="toggleChat">
+        <button class="icon-btn max-md:order-4" :aria-label="t('chat')" data-testid="chat-toggle" @click="toggleChat">
           <SvgChat />
           <span v-if="unread" class="absolute -top-1 -right-1 inline-grid place-items-center min-w-4 h-4 px-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold" data-testid="chat-unread">{{ unread }}</span>
         </button>
 
-        <button class="inline-grid place-items-center w-11 h-11 rounded-full text-white bg-rose-600 shadow-lg shadow-rose-950/40 transition-colors hover:bg-rose-500 max-md:order-6 md:w-14 md:h-10" data-testid="hang-up" aria-label="Hang up" @click="callEnd()">
+        <button class="inline-grid place-items-center w-11 h-11 rounded-full text-white bg-rose-600 shadow-lg shadow-rose-950/40 transition-colors hover:bg-rose-500 max-md:order-6 md:w-14 md:h-10" data-testid="hang-up" :aria-label="t('hang_up')" @click="callEnd()">
           <SvgEnd />
         </button>
       </div>

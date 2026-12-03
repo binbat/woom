@@ -2,6 +2,7 @@
 import copy from 'copy-to-clipboard'
 import { computed, nextTick, onUnmounted, ref } from 'vue'
 import { StreamState } from '../../lib/api'
+import { t } from '../../lib/i18n'
 import type { UserStatus } from '../../store/atoms'
 import SvgClose from '../svg/close.vue'
 import SvgTip from '../svg/tip.vue'
@@ -22,19 +23,19 @@ let copyTimeout: number | undefined
 const connectionLabel = computed(() => {
   switch (props.connStatus) {
     case StreamState.Connected:
-      return 'Connected'
+      return t('connected')
     case StreamState.Failed:
-      return 'Failed'
+      return t('failed')
     case StreamState.Disconnected:
-      return 'Disconnected'
+      return t('disconnected')
     case StreamState.Closed:
-      return 'Closed'
+      return t('closed')
     case StreamState.Signaled:
-      return 'Signaling'
+      return t('signaling')
     case StreamState.Connecting:
-      return 'Connecting'
+      return t('connecting')
     default:
-      return 'New'
+      return t('new')
   }
 })
 const connectionFailed = computed(() =>
@@ -84,7 +85,7 @@ onUnmounted(() => {
     ref="trigger"
     type="button"
     class="absolute left-2 top-2 z-10 flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full bg-slate-950/70 px-2.5 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur transition-colors hover:bg-slate-800/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
-    :aria-label="`View connection details for ${userStatus.name}`"
+    :aria-label="t('view_connection_details', { name: userStatus.name })"
     aria-haspopup="dialog"
     data-testid="stream-details-toggle"
     @click="openDetails"
@@ -116,12 +117,12 @@ onUnmounted(() => {
           <header class="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-3">
             <div class="min-w-0">
               <h2 id="stream-details-title" class="truncate text-base font-semibold text-heading">{{ userStatus.name }}</h2>
-              <p class="mt-0.5 text-xs text-muted">Connection details</p>
+              <p class="mt-0.5 text-xs text-muted">{{ t('connection_details') }}</p>
             </div>
             <button
               type="button"
               class="inline-grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-transparent text-muted transition-colors hover:bg-control-hover hover:text-heading"
-              aria-label="Close connection details"
+              :aria-label="t('close_connection_details')"
               data-testid="stream-details-close"
               @click="modal?.close()"
             >
@@ -133,30 +134,30 @@ onUnmounted(() => {
             <div class="flex items-center justify-between rounded-xl bg-control px-3 py-3 text-sm" data-testid="stream-connection">
               <div class="flex items-center gap-2">
                 <span class="h-2 w-2 rounded-full" :class="statusDotClass" />
-                <span>Connection</span>
+                <span>{{ t('connection') }}</span>
               </div>
               <span class="font-medium" :class="statusTextClass">{{ connectionLabel }}</span>
             </div>
 
             <dl class="mt-3 space-y-1 text-sm" data-testid="stream-media-status">
               <div class="flex items-center justify-between rounded-lg px-3 py-2">
-                <dt class="text-muted">Microphone</dt>
-                <dd :class="userStatus.audio ? 'text-foreground' : 'text-subtle'">{{ userStatus.audio ? 'On' : 'Off' }}</dd>
+                <dt class="text-muted">{{ t('microphone') }}</dt>
+                <dd :class="userStatus.audio ? 'text-foreground' : 'text-subtle'">{{ userStatus.audio ? t('on') : t('off') }}</dd>
               </div>
               <div class="flex items-center justify-between rounded-lg px-3 py-2">
-                <dt class="text-muted">Camera</dt>
-                <dd :class="userStatus.video ? 'text-foreground' : 'text-subtle'">{{ userStatus.video ? 'On' : 'Off' }}</dd>
+                <dt class="text-muted">{{ t('camera') }}</dt>
+                <dd :class="userStatus.video ? 'text-foreground' : 'text-subtle'">{{ userStatus.video ? t('on') : t('off') }}</dd>
               </div>
               <div class="flex items-center justify-between rounded-lg px-3 py-2">
-                <dt class="text-muted">Screen sharing</dt>
-                <dd :class="userStatus.screen ? 'text-foreground' : 'text-subtle'">{{ userStatus.screen ? 'On' : 'Off' }}</dd>
+                <dt class="text-muted">{{ t('screen_sharing') }}</dt>
+                <dd :class="userStatus.screen ? 'text-foreground' : 'text-subtle'">{{ userStatus.screen ? t('on') : t('off') }}</dd>
               </div>
             </dl>
 
             <details class="mt-4 rounded-xl border border-line bg-control" data-testid="stream-technical-details">
-              <summary class="cursor-pointer list-none rounded-xl px-3 py-2 text-xs font-medium text-muted transition-colors hover:bg-control-hover hover:text-foreground" data-testid="stream-technical-toggle">Technical details</summary>
+              <summary class="cursor-pointer list-none rounded-xl px-3 py-2 text-xs font-medium text-muted transition-colors hover:bg-control-hover hover:text-foreground" data-testid="stream-technical-toggle">{{ t('technical_details') }}</summary>
               <div class="border-t border-line p-3">
-                <p class="text-xs text-subtle">Stream ID</p>
+                <p class="text-xs text-subtle">{{ t('stream_id') }}</p>
                 <code class="mt-1 block break-all text-xs text-muted" data-testid="stream-id">{{ streamId }}</code>
                 <button
                   type="button"
@@ -164,7 +165,7 @@ onUnmounted(() => {
                   data-testid="stream-id-copy"
                   @click="copyStreamId"
                 >
-                  {{ copied ? 'Copied' : 'Copy ID' }}
+                  {{ copied ? t('copied') : t('copy_id') }}
                 </button>
               </div>
             </details>
@@ -177,7 +178,7 @@ onUnmounted(() => {
               data-testid="stream-reconnect"
               @click="restart"
             >
-              Reconnect
+              {{ t('reconnect') }}
             </button>
           </footer>
         </section>

@@ -14,6 +14,13 @@ import {
   type MeetingRecord,
   type RecordingInfo,
 } from '../lib/api'
+import {
+  errorText,
+  formatDate,
+  formatDuration as localizedDuration,
+  type MessageKey,
+  t,
+} from '../lib/i18n'
 import AdminReplay from './admin-replay.vue'
 import DashPlayer from './player/dash-player.vue'
 import Loading from './svg/loading.vue'
@@ -26,16 +33,16 @@ type Tab = 'transcript' | 'chat' | 'minutes' | 'recordings' | 'replay'
 interface ArtifactState {
   loading: boolean
   hint: '' | 'disabled' | 'no-transcript'
-  error: string
+  error: unknown
 }
 
 const summaries = ref<AdminRecordSummary[]>([])
 const loading = ref(true)
-const loadError = ref('')
+const loadError = ref<unknown>('')
 const expanded = ref('')
 const detail = ref<MeetingRecord | null>(null)
 const detailLoading = ref(false)
-const detailError = ref('')
+const detailError = ref<unknown>('')
 const tab = ref<Tab>('transcript')
 const confirmDelete = ref('')
 const deleting = ref(false)
@@ -69,7 +76,7 @@ const load = async () => {
     summaries.value = await getAdminRecords()
   } catch (e) {
     if (handleAuth(e)) return
-    loadError.value = e instanceof Error ? e.message : String(e)
+    loadError.value = e
   } finally {
     loading.value = false
   }
@@ -94,7 +101,7 @@ const toggle = async (meetingNo: string) => {
     detail.value = await getAdminRecord(meetingNo)
   } catch (e) {
     if (handleAuth(e)) return
-    detailError.value = e instanceof Error ? e.message : String(e)
+    detailError.value = e
   } finally {
     detailLoading.value = false
   }
@@ -104,7 +111,7 @@ const toggle = async (meetingNo: string) => {
 const playbackKey = ref('')
 const playbackSrc = ref('')
 const playbackLoading = ref('')
-const playbackError = ref('')
+const playbackError = ref<unknown>('')
 const confirmDeleteRecording = ref('')
 const deletingRecording = ref(false)
 
@@ -129,7 +136,7 @@ const playRecording = async (recording: RecordingInfo) => {
     playbackKey.value = recording.recordDir
   } catch (e) {
     if (handleAuth(e)) return
-    playbackError.value = e instanceof Error ? e.message : String(e)
+    playbackError.value = e
   } finally {
     playbackLoading.value = ''
   }
@@ -205,7 +212,7 @@ const generate = async (kind: 'minutes' | 'cleanup') => {
     } else if (e instanceof ApiError && e.status === 400) {
       state.hint = 'no-transcript'
     } else {
-      state.error = e instanceof Error ? e.message : String(e)
+      state.error = e
     }
   } finally {
     state.loading = false
@@ -242,22 +249,17 @@ const remove = async (meetingNo: string) => {
   }
 }
 
-const formatStart = (secs: number) => new Date(secs * 1000).toLocaleString()
+const formatStart = (secs: number) => formatDate(secs)
 
-const formatDuration = (summary: AdminRecordSummary) => {
-  const secs = Math.max(0, summary.endedAt - summary.startedAt)
-  const mins = Math.round(secs / 60)
-  if (mins < 1) return `${secs}s`
-  if (mins < 60) return `${mins} min`
-  return `${Math.floor(mins / 60)}h ${mins % 60}m`
-}
+const formatDuration = (summary: AdminRecordSummary) =>
+  localizedDuration(summary.endedAt - summary.startedAt)
 
-const tabs: { id: Tab; label: string }[] = [
-  { id: 'transcript', label: 'Transcript' },
-  { id: 'chat', label: 'Chat' },
-  { id: 'minutes', label: 'Minutes' },
-  { id: 'recordings', label: 'Recordings' },
-  { id: 'replay', label: 'Replay' },
+const tabs: { id: Tab; label: MessageKey }[] = [
+  { id: 'transcript', label: 'transcript' },
+  { id: 'chat', label: 'chat' },
+  { id: 'minutes', label: 'minutes' },
+  { id: 'recordings', label: 'recordings' },
+  { id: 'replay', label: 'replay' },
 ]
 
 onMounted(load)
@@ -266,7 +268,7 @@ onMounted(load)
 <template>
   <section class="panel w-full p-6 sm:p-8 flex flex-col gap-4" data-testid="admin-records">
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <h2 class="text-lg font-semibold text-heading">Meeting records</h2>
+      <h2 class="text-lg font-semibold text-heading">{{ t('meeting_records') }}</h2>
       <button
         class="icon-btn w-auto px-3 h-9 text-sm"
         :disabled="loading"
@@ -274,19 +276,19 @@ onMounted(load)
         @click="load"
       >
         <Loading v-if="loading" />
-        Refresh
+        {{ t('refresh') }}
       </button>
     </div>
 
     <p v-if="loadError" class="text-sm text-danger" data-testid="admin-records-error">
-      {{ loadError }}
+      {{ errorText(loadError) }}
     </p>
     <p
       v-else-if="!loading && !summaries.length"
       class="text-sm text-muted"
       data-testid="admin-records-empty"
     >
-      No meeting records yet
+      {{ t('no_meeting_records_yet') }}
     </p>
 
     <ul class="flex flex-col gap-2">
@@ -304,16 +306,16 @@ onMounted(load)
               <span v-if="summary.roomTopic" class="ml-1 text-xs text-muted">· {{ summary.roomTopic }}</span>
             </p>
             <p class="mt-0.5 text-xs text-muted">
-              {{ formatDuration(summary) }} · {{ summary.participantCount }} participants · {{ summary.messageCount }} messages · {{ summary.captionCount }} transcript lines
-              <span v-if="summary.recordingCount" class="ml-1 rounded bg-control px-1.5 py-0.5 text-accent">{{ summary.recordingCount }} rec</span>
-              <span v-if="summary.hasMinutes" class="ml-1 rounded bg-control px-1.5 py-0.5 text-success">minutes</span>
-              <span v-if="summary.hasPolishedTranscript" class="ml-1 rounded bg-control px-1.5 py-0.5 text-success">polished</span>
+              {{ formatDuration(summary) }} · {{ t('record_summary', { participants: summary.participantCount, messages: summary.messageCount, captions: summary.captionCount }) }}
+              <span v-if="summary.recordingCount" class="ml-1 rounded bg-control px-1.5 py-0.5 text-accent">{{ t('recording_count', { count: summary.recordingCount }) }}</span>
+              <span v-if="summary.hasMinutes" class="ml-1 rounded bg-control px-1.5 py-0.5 text-success">{{ t('minutes_badge') }}</span>
+              <span v-if="summary.hasPolishedTranscript" class="ml-1 rounded bg-control px-1.5 py-0.5 text-success">{{ t('polished_badge') }}</span>
             </p>
           </div>
           <button
             class="icon-btn w-9 h-9 shrink-0"
             :aria-expanded="expanded === summary.meetingNo"
-            aria-label="Toggle record detail"
+            :aria-label="t('toggle_record_detail')"
             data-testid="admin-record-expand"
             @click="toggle(summary.meetingNo)"
           >
@@ -323,7 +325,7 @@ onMounted(load)
 
         <div v-if="expanded === summary.meetingNo" class="mt-3 flex flex-col gap-3 border-t border-line pt-3">
           <p v-if="detailLoading" class="text-sm text-muted"><Loading /></p>
-          <p v-else-if="detailError" class="text-sm text-danger" data-testid="admin-detail-error">{{ detailError }}</p>
+          <p v-else-if="detailError" class="text-sm text-danger" data-testid="admin-detail-error">{{ errorText(detailError) }}</p>
 
           <template v-else-if="detail">
             <div class="flex flex-wrap gap-1">
@@ -335,7 +337,7 @@ onMounted(load)
                 :data-testid="`admin-tab-${item.id}`"
                 @click="tab = item.id"
               >
-                {{ item.label }}
+                {{ t(item.label) }}
               </button>
             </div>
 
@@ -343,14 +345,14 @@ onMounted(load)
               <template v-if="detail.captions.length">
                 <p v-for="caption in detail.captions" :key="caption.id" class="text-foreground break-words whitespace-pre-wrap">{{ caption.name }}: {{ caption.text }}</p>
               </template>
-              <p v-else class="text-muted">No transcript</p>
+              <p v-else class="text-muted">{{ t('no_transcript') }}</p>
             </div>
 
             <div v-else-if="tab === 'chat'" class="rounded-xl bg-surface px-3 py-2 text-sm flex flex-col gap-1" data-testid="admin-chat">
               <template v-if="detail.messages.length">
                 <p v-for="message in detail.messages" :key="message.id" class="text-foreground break-words whitespace-pre-wrap">{{ message.name }}: {{ message.content }}</p>
               </template>
-              <p v-else class="text-muted">No chat messages</p>
+              <p v-else class="text-muted">{{ t('no_chat_messages') }}</p>
             </div>
 
             <div v-else-if="tab === 'minutes'" class="flex flex-col gap-3" data-testid="admin-minutes">
@@ -362,7 +364,7 @@ onMounted(load)
                   @click="generate('minutes')"
                 >
                   <Loading v-if="minutesState(detail.meetingNo).loading" />
-                  {{ detail.minutes ? 'Regenerate minutes' : 'Generate minutes' }}
+                  {{ detail.minutes ? t('regenerate_minutes') : t('generate_minutes') }}
                 </button>
                 <button
                   class="btn-primary px-3 py-1.5 text-sm"
@@ -371,40 +373,40 @@ onMounted(load)
                   @click="generate('cleanup')"
                 >
                   <Loading v-if="cleanupState(detail.meetingNo).loading" />
-                  {{ detail.polishedTranscript ? 'Re-polish transcript' : 'Polish transcript' }}
+                  {{ detail.polishedTranscript ? t('re_polish_transcript') : t('polish_transcript') }}
                 </button>
               </div>
 
               <p v-if="minutesState(detail.meetingNo).hint === 'disabled'" class="text-xs text-muted" data-testid="admin-minutes-hint">
-                Minutes are not enabled on this server
+                {{ t('minutes_disabled') }}
               </p>
               <p v-else-if="minutesState(detail.meetingNo).hint === 'no-transcript'" class="text-xs text-muted" data-testid="admin-minutes-hint">
-                No transcript available for minutes
+                {{ t('minutes_no_transcript') }}
               </p>
               <p v-if="minutesState(detail.meetingNo).error" class="text-xs text-danger" data-testid="admin-minutes-error">
-                {{ minutesState(detail.meetingNo).error }}
+                {{ errorText(minutesState(detail.meetingNo).error) }}
               </p>
               <p v-if="detail.minutes" class="rounded-xl bg-surface px-3 py-2 text-sm text-foreground break-words whitespace-pre-wrap" data-testid="admin-minutes-content">
                 {{ detail.minutes }}
               </p>
 
               <p v-if="cleanupState(detail.meetingNo).hint === 'disabled'" class="text-xs text-muted" data-testid="admin-cleanup-hint">
-                Transcript polishing is not enabled on this server
+                {{ t('cleanup_disabled') }}
               </p>
               <p v-else-if="cleanupState(detail.meetingNo).hint === 'no-transcript'" class="text-xs text-muted" data-testid="admin-cleanup-hint">
-                No transcript available for polishing
+                {{ t('cleanup_no_transcript') }}
               </p>
               <p v-if="cleanupState(detail.meetingNo).error" class="text-xs text-danger" data-testid="admin-cleanup-error">
-                {{ cleanupState(detail.meetingNo).error }}
+                {{ errorText(cleanupState(detail.meetingNo).error) }}
               </p>
               <div v-if="detail.polishedTranscript">
-                <p class="mb-1 text-xs font-medium text-muted">Polished transcript</p>
+                <p class="mb-1 text-xs font-medium text-muted">{{ t('polished_transcript') }}</p>
                 <p class="rounded-xl bg-surface px-3 py-2 text-sm text-foreground break-words whitespace-pre-wrap" data-testid="admin-cleanup-content">
                   {{ detail.polishedTranscript }}
                 </p>
               </div>
               <p v-if="!detail.minutes && !detail.polishedTranscript" class="text-sm text-muted">
-                No minutes generated yet
+                {{ t('no_minutes_generated_yet') }}
               </p>
             </div>
 
@@ -416,7 +418,7 @@ onMounted(load)
                   class="flex flex-wrap items-center gap-2 text-sm"
                   data-testid="admin-recording-item"
                 >
-                  <span class="text-foreground">{{ recording.name || 'Unknown' }}</span>
+                  <span class="text-foreground">{{ recording.name || t('unknown') }}</span>
                   <span class="text-xs text-muted font-mono">{{ recording.userId.slice(0, 8) }}</span>
                   <span class="text-xs text-muted">{{ formatStart(recording.startedAt) }}</span>
                   <span class="ml-auto flex gap-2">
@@ -426,7 +428,7 @@ onMounted(load)
                       data-testid="admin-recording-play"
                       @click="playRecording(recording)"
                     >
-                      {{ playbackKey === recording.recordDir ? 'Stop' : 'Play' }}
+                      {{ playbackKey === recording.recordDir ? t('stop') : t('play') }}
                     </button>
                     <button
                       class="rounded-lg px-3 py-1 text-xs transition-colors"
@@ -435,14 +437,14 @@ onMounted(load)
                       data-testid="admin-recording-delete"
                       @click="removeRecording(recording)"
                     >
-                      {{ confirmDeleteRecording === recording.recordDir ? 'Confirm' : 'Delete' }}
+                      {{ confirmDeleteRecording === recording.recordDir ? t('confirm') : t('delete') }}
                     </button>
                   </span>
                 </div>
-                <p v-if="playbackError" class="text-xs text-danger" data-testid="admin-playback-error">{{ playbackError }}</p>
+                <p v-if="playbackError" class="text-xs text-danger" data-testid="admin-playback-error">{{ errorText(playbackError) }}</p>
                 <DashPlayer v-if="playbackSrc" :key="playbackKey" :src="playbackSrc" />
               </template>
-              <p v-else class="text-sm text-muted">No recordings</p>
+              <p v-else class="text-sm text-muted">{{ t('no_recordings') }}</p>
             </div>
 
             <AdminReplay v-else :record="detail" />
@@ -456,7 +458,7 @@ onMounted(load)
                 @click="remove(summary.meetingNo)"
               >
                 <Loading v-if="deleting && confirmDelete === summary.meetingNo" />
-                {{ confirmDelete === summary.meetingNo ? 'Confirm delete' : 'Delete record' }}
+                {{ confirmDelete === summary.meetingNo ? t('confirm_delete') : t('delete_record') }}
               </button>
             </div>
           </template>

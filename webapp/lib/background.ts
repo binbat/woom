@@ -6,12 +6,12 @@ import officeUrl from '@/assets/backgrounds/office.svg?url'
 import studioUrl from '@/assets/backgrounds/studio.svg?url'
 
 const virtualBackgrounds = [
-  { id: 'studio', name: 'Bright studio', url: studioUrl },
-  { id: 'office', name: 'Modern office', url: officeUrl },
-  { id: 'library', name: 'Quiet library', url: libraryUrl },
-  { id: 'mountains', name: 'Mountain lake', url: mountainsUrl },
-  { id: 'forest', name: 'Forest light', url: forestUrl },
-  { id: 'blue-waves', name: 'Blue waves', url: blueWavesUrl },
+  { id: 'studio', name: 'bright_studio', url: studioUrl },
+  { id: 'office', name: 'modern_office', url: officeUrl },
+  { id: 'library', name: 'quiet_library', url: libraryUrl },
+  { id: 'mountains', name: 'mountain_lake', url: mountainsUrl },
+  { id: 'forest', name: 'forest_light', url: forestUrl },
+  { id: 'blue-waves', name: 'blue_waves', url: blueWavesUrl },
 ] as const
 
 type VirtualBackgroundId = (typeof virtualBackgrounds)[number]['id']

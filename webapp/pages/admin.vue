@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import AdminRecords from '../components/admin-records.vue'
+import LanguageSelect from '../components/language-select.vue'
 import Loading from '../components/svg/loading.vue'
 import { ApiError, adminLogin, adminToken, setAdminToken } from '../lib/api'
+import { errorText, t } from '../lib/i18n'
 
 const ADMIN_USER_KEY = 'woom-admin-user'
 
@@ -11,7 +13,7 @@ const password = ref('')
 const signedInUser = ref(sessionStorage.getItem(ADMIN_USER_KEY) ?? '')
 const signedIn = ref(!!adminToken)
 const busy = ref(false)
-const loginError = ref('')
+const loginError = ref<unknown>('')
 const notEnabled = ref(false)
 
 const signIn = async () => {
@@ -30,7 +32,7 @@ const signIn = async () => {
     } else if (e instanceof ApiError && e.status === 401) {
       loginError.value = 'Invalid username or password'
     } else {
-      loginError.value = e instanceof Error ? e.message : String(e)
+      loginError.value = e
     }
   } finally {
     busy.value = false
@@ -48,11 +50,12 @@ const signOut = () => {
 
 <template>
   <div class="min-h-screen flex flex-col items-center px-4 py-10" data-testid="admin-page">
+    <LanguageSelect class="self-end" />
     <template v-if="!signedIn">
       <div class="my-auto flex flex-col items-center gap-8 w-full">
         <div class="text-center">
-          <h1 class="text-heading text-4xl font-extrabold tracking-tight">WOOM Admin</h1>
-          <p class="mt-2 text-muted">Meeting records console</p>
+          <h1 class="text-heading text-4xl font-extrabold tracking-tight">{{ t('woom_admin') }}</h1>
+          <p class="mt-2 text-muted">{{ t('meeting_records_console') }}</p>
         </div>
         <form
           class="panel w-full max-w-sm p-6 sm:p-8 flex flex-col gap-4"
@@ -61,14 +64,14 @@ const signOut = () => {
         >
           <template v-if="notEnabled">
             <p class="text-sm text-muted" data-testid="admin-disabled">
-              The admin console is not enabled on this server
+              {{ t('admin_disabled') }}
             </p>
           </template>
           <template v-else>
             <input
               v-model="username"
               class="input-control"
-              placeholder="Username"
+              :placeholder="t('username')"
               autocomplete="username"
               data-testid="admin-username"
             />
@@ -76,7 +79,7 @@ const signOut = () => {
               v-model="password"
               class="input-control"
               type="password"
-              placeholder="Password"
+              :placeholder="t('password')"
               autocomplete="current-password"
               data-testid="admin-password"
             />
@@ -87,10 +90,10 @@ const signOut = () => {
               data-testid="admin-sign-in"
             >
               <Loading v-if="busy" />
-              Sign in
+              {{ t('sign_in') }}
             </button>
             <p v-if="loginError" class="text-sm text-danger" data-testid="admin-login-error">
-              {{ loginError }}
+              {{ errorText(loginError) }}
             </p>
           </template>
         </form>
@@ -101,9 +104,9 @@ const signOut = () => {
       <div class="w-full max-w-5xl flex flex-col gap-6">
         <header class="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 class="text-heading text-2xl font-bold tracking-tight">Admin Console</h1>
+            <h1 class="text-heading text-2xl font-bold tracking-tight">{{ t('admin_console') }}</h1>
             <p class="text-sm text-muted" data-testid="admin-identity">
-              Signed in as {{ signedInUser }}
+              {{ t('signed_in_as', { name: signedInUser }) }}
             </p>
           </div>
           <button
@@ -111,7 +114,7 @@ const signOut = () => {
             data-testid="admin-sign-out"
             @click="signOut"
           >
-            Sign out
+            {{ t('sign_out') }}
           </button>
         </header>
         <AdminRecords @auth-expired="signOut" />

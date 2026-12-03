@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { t } from '../../lib/i18n'
 import {
   isFullscreenSupported,
   isPictureInPictureSupported,
@@ -40,7 +41,7 @@ const mediaEnabled = computed(() => props.audio || props.video)
 const mediaDisabledTip = computed(
   () =>
     props.disabledTip ||
-    `All ${props.self ? 'your' : 'their'} media are disabled`
+    t(props.self ? 'all_your_media_disabled' : 'all_their_media_disabled')
 )
 const initial = computed(() => (props.name || '?').charAt(0).toUpperCase())
 
@@ -242,7 +243,7 @@ https://webkit.org/blog/6784/new-video-policies-for-ios/ -->
       <div class="flex items-center gap-1">
         <button
           class="inline-grid place-items-center w-8 h-8 rounded-lg text-white transition-colors hover:bg-white/15 disabled:hidden"
-          :aria-label="isFullscreened ? 'Exit fullscreen' : 'Enter fullscreen'"
+          :aria-label="isFullscreened ? t('exit_fullscreen') : t('enter_fullscreen')"
           data-testid="fullscreen-toggle"
           :disabled="!isFullscreenSupported || isPictureInPictured"
           @click="toggleFullscreen"

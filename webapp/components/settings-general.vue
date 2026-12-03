@@ -1,43 +1,30 @@
 <script setup lang="ts">
+import { type MessageKey, t } from '../lib/i18n'
 import { setting, type Theme } from '../store/setting'
+import LanguageSelect from './language-select.vue'
 import SettingItem from './setting-item.vue'
 
-const languageOptions = ['English']
-const themeOptions: { label: string; value: Theme }[] = [
-  { label: 'Light', value: 'light' },
-  { label: 'Dark', value: 'dark' },
+const themeOptions: { label: MessageKey; value: Theme }[] = [
+  { label: 'light', value: 'light' },
+  { label: 'dark', value: 'dark' },
 ]
-
-const onChangeLanguage = (language: string) => {
-  setting.language = language
-
-  // todo: add support of more languages
-}
 </script>
 
 <template>
   <div class="flex flex-col">
-    <SettingItem label="Theme">
+    <SettingItem :label="t('theme')">
       <select
         v-model="setting.theme"
         class="input-control px-3 py-1.5 text-sm"
         data-testid="theme-select"
       >
         <option v-for="option in themeOptions" :key="option.value" :value="option.value">
-          {{ option.label }}
+          {{ t(option.label) }}
         </option>
       </select>
     </SettingItem>
-    <SettingItem label="Language">
-      <select
-        class="input-control px-3 py-1.5 text-sm"
-        :value="setting.language"
-        @change="onChangeLanguage(($event.target as HTMLSelectElement).value)"
-      >
-        <option v-for="option in languageOptions" :key="option" :value="option">
-          {{ option }}
-        </option>
-      </select>
+    <SettingItem :label="t('language')">
+      <LanguageSelect />
     </SettingItem>
   </div>
 </template>
