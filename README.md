@@ -64,6 +64,29 @@ The choice applies immediately and is saved in this browser. Interface labels,
 errors and dates follow the selected language; participant names, chat, captions
 and generated meeting content retain their original text.
 
+## Meeting layouts
+
+Use the layout selector above the meeting stage (also in **Settings → General**):
+
+- **Auto** uses a grid until someone shares their screen, then gives the shared
+  screen the main stage.
+- **Grid** keeps every visible stream, including shared screens, in the grid.
+- **Speaker** gives one participant the main stage, with a strip on the right on
+  desktop or below on mobile. Automatic focus prioritizes shared screens, then
+  the designated presenter, then the first remote participant (or yourself).
+
+Pin a tile or choose a participant from the main-participant selector to keep
+that person on the main stage, including while someone else shares a screen.
+Unpin to return to automatic focus. A pin clears when the person leaves or you
+switch layouts; only the layout preference is saved for future meetings.
+Speaker view selects a participant rather than following microphone activity.
+
+The main stage reuses the tile's existing media stream and plays no additional
+copy of the audio. The nine-participant tile limit still applies; selecting a
+hidden participant brings them into that set. Focused video is enabled despite
+the default six-video limit, while explicit per-participant video choices are
+preserved.
+
 ## Configuration
 
 | Variable | Default | Purpose |

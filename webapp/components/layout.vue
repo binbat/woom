@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import copy from 'copy-to-clipboard'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   ApiError,
   type Caption,
@@ -29,9 +29,11 @@ import {
   roomParticipants,
   type UserStatus,
 } from '../store/atoms'
+import { setting } from '../store/setting'
 import Captions from './captions.vue'
 import Chat from './chat.vue'
 import DeviceBar from './device.vue'
+import LayoutSelect from './layout-select.vue'
 import MeetingPanel from './meeting-panel.vue'
 import Members from './members.vue'
 import Player from './player/player.vue'
@@ -79,12 +81,74 @@ const orderedRemoteIds = computed(() =>
     })
     .map(({ id }) => id)
 )
-const visibleRemoteIds = computed(() =>
-  orderedRemoteIds.value.slice(0, MAX_VISIBLE_TILES - 1)
+// Only the layout preference persists. Pins belong to this meeting instance.
+const pinnedStreamId = ref('')
+const tileStreams = shallowRef<Record<string, MediaStream>>({})
+const emptyStream = new MediaStream()
+const setTileStream = (id: string, stream: MediaStream) => {
+  tileStreams.value = { ...tileStreams.value, [id]: stream }
+}
+const togglePin = (id: string) => {
+  if (pinnedStreamId.value === id) {
+    pinnedStreamId.value = ''
+  } else {
+    setting.layout = 'speaker'
+    pinnedStreamId.value = id
+  }
+}
+watch(
+  () => setting.layout,
+  layout => {
+    if (layout !== 'speaker') pinnedStreamId.value = ''
+  }
 )
+watch(remoteUserStatus, status => {
+  if (pinnedStreamId.value !== localStreamId && !status[pinnedStreamId.value])
+    pinnedStreamId.value = ''
+})
+const showPresentation = computed(
+  () =>
+    enabledPresentation.value &&
+    setting.layout !== 'grid' &&
+    !pinnedStreamId.value
+)
+const showMain = computed(
+  () => showPresentation.value || setting.layout === 'speaker'
+)
+const focusedStreamId = computed(() => {
+  if (setting.layout !== 'speaker' || showPresentation.value) return ''
+  if (pinnedStreamId.value) return pinnedStreamId.value
+  const presenter = roomInfo.value.presenter
+  if (presenter === localStreamId || remoteUserStatus.value[presenter])
+    return presenter
+  return orderedRemoteIds.value[0] ?? localStreamId
+})
+const focusedStatus = computed(() =>
+  focusedStreamId.value === localStreamId
+    ? whip.value.userStatus
+    : remoteUserStatus.value[focusedStreamId.value]
+)
+const focusedStream = computed(
+  () => tileStreams.value[focusedStreamId.value] ?? emptyStream
+)
+const visibleRemoteIds = computed(() => {
+  const ids = orderedRemoteIds.value.slice(0, MAX_VISIBLE_TILES - 1)
+  const focused = focusedStreamId.value
+  if (focused && focused !== localStreamId && !ids.includes(focused)) {
+    ids.splice(MAX_VISIBLE_TILES - 2, 1, focused)
+  }
+  return ids
+})
 const hiddenRemoteIds = computed(() =>
-  orderedRemoteIds.value.slice(MAX_VISIBLE_TILES - 1)
+  orderedRemoteIds.value.filter(id => !visibleRemoteIds.value.includes(id))
 )
+watch(visibleRemoteIds, ids => {
+  tileStreams.value = Object.fromEntries(
+    Object.entries(tileStreams.value).filter(
+      ([id]) => id === localStreamId || ids.includes(id)
+    )
+  )
+})
 
 const videoGrid = ref<HTMLDivElement>()
 const videoGridSize = ref({ width: 0, height: 0 })
@@ -119,7 +183,7 @@ const galleryLayout = computed(() => {
   }
 })
 const tileWidth = computed(() =>
-  enabledPresentation.value ? '160px' : galleryLayout.value.width
+  showMain.value ? '160px' : galleryLayout.value.width
 )
 
 watch(
@@ -173,6 +237,7 @@ const isRemoteVideoEnabled = (id: string) => {
   if (remoteUserStatus.value[id]?.screen) return true
   const override = videoOverrides.value[id]
   if (override !== undefined) return override
+  if (id === focusedStreamId.value) return true
   return (
     activeCount.value <= MAX_DEFAULT_VIDEO_TILES ||
     orderedRemoteIds.value.slice(0, MAX_DEFAULT_VIDEO_TILES - 1).includes(id)
@@ -545,47 +610,71 @@ onUnmounted(() => {
 <template>
   <div class="flex h-dvh flex-col overflow-hidden">
     <div class="flex-1 min-h-0 flex overflow-hidden">
-      <div class="relative flex-1 min-h-0 flex gap-4 p-4 overflow-hidden" :class="enabledPresentation ? 'flex-col lg:flex-row justify-center-safe' : 'flex-col'" :style="{ paddingTop: 'max(1rem, env(safe-area-inset-top, 0px))' }" data-testid="video-stage">
-        <!-- presenter mode: shared screen takes the main stage -->
-        <div v-if="enabledPresentation" class="flex-none lg:flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
-          <Player
-            data-testid="presentation-player"
-            :stream="presentationStream.stream"
-            :muted="true"
-            :video="true"
-            :audio="false"
-            width="100%"
-            :self="false"
-            class="h-auto lg:h-full max-w-full"
-          />
+      <div class="flex min-w-0 flex-1 flex-col">
+        <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pt-2" data-testid="layout-controls">
+          <LayoutSelect />
+          <select v-if="setting.layout === 'speaker'" :value="pinnedStreamId" class="input-control min-w-0 max-w-48 px-2 py-1.5 text-sm" :aria-label="t('focus_participant')" data-testid="focus-participant" @change="pinnedStreamId = ($event.target as HTMLSelectElement).value">
+            <option value="">{{ t('automatic_focus') }}</option>
+            <option :value="localStreamId">{{ whip.userStatus.name }}{{ t('me_suffix') }}</option>
+            <option v-for="id in orderedRemoteIds" :key="id" :value="id">{{ remoteUserStatus[id].name }}</option>
+          </select>
         </div>
+        <div class="relative flex-1 min-h-0 flex gap-4 p-4 overflow-hidden" :class="showMain ? 'flex-col lg:flex-row justify-center-safe' : 'flex-col'" :style="{ paddingTop: 'max(1rem, env(safe-area-inset-top, 0px))' }" data-testid="video-stage">
+          <!-- Main video is a muted view of an existing tile stream. Tiles retain
+               ownership of signaling and audio across every layout change. -->
+          <div v-if="showMain" class="flex-none lg:flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
+            <Player
+              v-if="showPresentation"
+              data-testid="presentation-player"
+              :stream="presentationStream.stream"
+              :muted="true"
+              :video="true"
+              :audio="false"
+              width="100%"
+              :self="false"
+              class="h-auto lg:h-full max-w-full"
+            />
+            <Player
+              v-else
+              data-testid="speaker-player"
+              :data-stream-id="focusedStreamId"
+              :stream="focusedStream"
+              :muted="true"
+              :audio="focusedStatus?.audio"
+              :video="!!focusedStatus?.video && (focusedStreamId === localStreamId || isRemoteVideoEnabled(focusedStreamId))"
+              :name="focusedStatus?.name"
+              :self="focusedStreamId === localStreamId"
+              width="100%"
+              class="h-auto lg:h-full max-w-full"
+            />
+          </div>
 
-        <!-- the tiles never change parent across layout switches: remounting
-             a WhepPlayer would clear the presentation stream and restart the
-             WHEP connection, which flips the layout back and loops -->
-        <div ref="videoGrid" :class="enabledPresentation
-          ? 'flex lg:flex-col flex-row gap-3 shrink-0 overflow-auto lg:w-40'
-          : 'flex-1 min-h-0 w-full self-center flex flex-wrap items-center justify-center content-center-safe gap-4 overflow-y-auto'" :style="{ maxWidth: enabledPresentation ? undefined : galleryLayout.maxWidth }" data-testid="video-grid">
-          <WhipPlayer class="shrink-0" :style="{ width: tileWidth }" :stream-id="localStreamId" width="100%" />
-          <WhepPlayer v-for="i in visibleRemoteIds" :key="i" class="shrink-0" :style="{ width: tileWidth }" :stream-id="i" :user-status="remoteUserStatus[i]" width="100%" :video-enabled="isRemoteVideoEnabled(i)" :video-overridden="isRemoteVideoOverridden(i)" @toggle-video="toggleRemoteVideo(i)" />
+          <!-- the tiles never change parent across layout switches: remounting
+               a WhepPlayer would clear the presentation stream and restart the
+               WHEP connection, which flips the layout back and loops -->
+          <div ref="videoGrid" :class="showMain
+            ? 'flex lg:flex-col flex-row gap-3 shrink-0 overflow-auto lg:w-40'
+            : 'flex-1 min-h-0 w-full self-center flex flex-wrap items-center justify-center content-center-safe gap-4 overflow-y-auto'" :style="{ maxWidth: showMain ? undefined : galleryLayout.maxWidth }" data-testid="video-grid">
+            <WhipPlayer class="shrink-0" :style="{ width: tileWidth }" :stream-id="localStreamId" width="100%" :pinned="pinnedStreamId === localStreamId" :show-screen="!showPresentation" @toggle-pin="togglePin(localStreamId)" @stream-change="setTileStream(localStreamId, $event)" />
+            <WhepPlayer v-for="i in visibleRemoteIds" :key="i" class="shrink-0" :style="{ width: tileWidth }" :stream-id="i" :user-status="remoteUserStatus[i]" width="100%" :video-enabled="isRemoteVideoEnabled(i)" :video-overridden="isRemoteVideoOverridden(i) || focusedStreamId === i" @toggle-video="toggleRemoteVideo(i)" :pinned="pinnedStreamId === i" :show-screen="!showPresentation" @toggle-pin="togglePin(i)" @stream-change="setTileStream(i, $event)" />
 
-          <div v-if="hiddenRemoteIds.length" class="aspect-ratio-[4/3] shrink-0 flex flex-col justify-center items-center rounded-2xl bg-control ring-1 ring-line" :style="{ width: tileWidth }" :title="hiddenRemoteIds.map(i => remoteUserStatus[i].name).join(', ')" data-testid="overflow-tile">
-            <p class="text-3xl font-bold text-foreground">+{{ hiddenRemoteIds.length }}</p>
-            <p class="mt-1 text-sm text-muted">{{ hiddenRemoteIds.length === 1 ? t('other') : t('others') }}</p>
+            <div v-if="hiddenRemoteIds.length" class="aspect-ratio-[4/3] shrink-0 flex flex-col justify-center items-center rounded-2xl bg-control ring-1 ring-line" :style="{ width: tileWidth }" :title="hiddenRemoteIds.map(i => remoteUserStatus[i].name).join(', ')" data-testid="overflow-tile">
+              <p class="text-3xl font-bold text-foreground">+{{ hiddenRemoteIds.length }}</p>
+              <p class="mt-1 text-sm text-muted">{{ hiddenRemoteIds.length === 1 ? t('other') : t('others') }}</p>
+            </div>
+          </div>
+          <Captions :captions="captions" />
+          <div
+            v-if="recordingAt"
+            class="chip absolute left-4 z-10 text-rose-300"
+            :style="{ top: 'max(1rem, env(safe-area-inset-top, 0px))' }"
+            data-testid="recording-indicator"
+          >
+            <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
+            {{ t('recording_badge') }}
           </div>
         </div>
-        <Captions :captions="captions" />
-        <div
-          v-if="recordingAt"
-          class="chip absolute left-4 z-10 text-rose-300"
-          :style="{ top: 'max(1rem, env(safe-area-inset-top, 0px))' }"
-          data-testid="recording-indicator"
-        >
-          <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
-          {{ t('recording_badge') }}
-        </div>
       </div>
-
       <MeetingPanel v-if="chatOpen" kind="chat" @close="chatOpen = false">
         <Chat :meeting-id="meetingId" :messages="messages" @close="chatOpen = false" />
       </MeetingPanel>

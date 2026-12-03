@@ -86,6 +86,15 @@ WOOM is a self-hosted meeting service built on the
   Welcome/Meeting views are switched by `meetingId` in `webapp/app.vue`; the
   admin console (`pages/admin.vue`) is a third top-level view gated by
   `adminMode` (path `/admin`), with its token in sessionStorage.
+- Meeting layouts (`webapp/components/layout.vue`): persisted `setting.layout`
+  selects auto, grid or speaker. Pins are local to the meeting; shared screens
+  take the main stage unless grid is selected or a participant is pinned.
+  Speaker focus falls back to the designated presenter, first remote, then self;
+  it does not follow microphone activity. A muted main `Player` reuses the stream
+  emitted by a stable tile, with no additional WHEP subscription or audio output.
+  Never reparent/remount tiles just to change layouts. A focused hidden remote
+  replaces the last visible remote within the nine-tile limit; default video
+  limits yield to focus, but explicit video overrides remain effective.
 - WHIP/WHEP clients are framework-agnostic classes exposed through
   composables. Asynchronous start/stop/restart operations use generations so
   stale sessions cannot update current state. Both publishing and subscribing

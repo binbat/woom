@@ -2,6 +2,7 @@
 import { type MessageKey, t } from '../lib/i18n'
 import { setting, type Theme } from '../store/setting'
 import LanguageSelect from './language-select.vue'
+import LayoutSelect from './layout-select.vue'
 import SettingItem from './setting-item.vue'
 
 const themeOptions: { label: MessageKey; value: Theme }[] = [
@@ -12,6 +13,9 @@ const themeOptions: { label: MessageKey; value: Theme }[] = [
 
 <template>
   <div class="flex flex-col">
+    <SettingItem :label="t('meeting_layout')">
+      <LayoutSelect />
+    </SettingItem>
     <SettingItem :label="t('theme')">
       <select
         v-model="setting.theme"

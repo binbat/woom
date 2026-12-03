@@ -40,7 +40,7 @@ onUnmounted(stop)
 
 <template>
   <div
-    class="absolute top-0 right-0 rounded-xl p-1 m-2 transition-opacity duration-300"
+    class="absolute top-10 right-0 rounded-xl p-1 m-2 transition-opacity duration-300"
     :style="{
       background: `linear-gradient(to bottom, white ${rest}%, red ${volumeValue}%)`,
       opacity: volumeValue > 3 ? '1' : '0'

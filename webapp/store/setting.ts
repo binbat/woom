@@ -8,8 +8,10 @@ import { type Locale, locale, normalizeLocale } from '../lib/i18n'
 const STORAGE_KEY = 'setting-storage'
 
 type Theme = 'light' | 'dark'
+type MeetingLayout = 'auto' | 'grid' | 'speaker'
 
 interface SettingState {
+  layout: MeetingLayout
   language: Locale
   theme: Theme
   virtualBackground: VirtualBackgroundId
@@ -19,6 +21,7 @@ interface SettingState {
 }
 
 const defaultState = (): SettingState => ({
+  layout: 'auto',
   language: 'en',
   theme: 'dark',
   virtualBackground: 'studio',
@@ -44,6 +47,9 @@ function load(): SettingState {
     return {
       ...defaultState(),
       ...stored,
+      layout: ['auto', 'grid', 'speaker'].includes(stored.layout)
+        ? stored.layout
+        : 'auto',
       language: normalizeLocale(stored.language),
       theme,
       virtualBackground,
@@ -83,6 +89,7 @@ watch(
       localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
+          layout: s.layout,
           language: s.language,
           theme: s.theme,
           virtualBackground: s.virtualBackground,
