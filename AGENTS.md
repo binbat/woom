@@ -69,7 +69,8 @@ WOOM is a self-hosted meeting service built on the
   one-hour tickets (DASH players cannot send Authorization headers), streaming
   bodies and forwarding Range. Admin deletion also removes the Live777 index
   row and, on Live777 builds with the `delete_files` fix, the media files.
-  Publishers prefer VP9 over VP8 because the recorder rejects VP8 at start.
+  Publishers prefer H264, then VP9, retaining all other supported codecs as
+  fallbacks, including H265 and AV1 (the recorder rejects VP8 at start).
 - `src/events.rs` — Per-room broadcast channels. Subscribe before taking the
   initial snapshot, deduplicate by revision, and recover from lag with a full
   snapshot. All state-changing API operations publish in commit order.
@@ -137,6 +138,8 @@ server), or `docker compose --profile captions up -d --build`; see
 ## Testing
 
 - Rust format, Clippy and tests: `npm run test:rust`
+- Browser codec and recovery regression tests: `npm run test:webrtc` (starts
+  Vite and uses browser-local WebRTC peers; no Live777 or backend required).
 - E2E (Playwright, Chromium only):
 
 ```bash

@@ -183,6 +183,8 @@
   "all_your_media_disabled": "你的音视频均已关闭",
   "all_their_media_disabled": "对方的音视频均已关闭",
   "audio_only": "仅音频",
+  "remote_video_unavailable": "视频暂不可用，音频可继续播放。",
+  "recovery_exhausted": "无法恢复连接，请点击重新连接再试。",
   "playback_failed": "播放失败",
   "background_timeout": "虚拟背景启动超时，请重试。",
   "background_unavailable": "此设备暂不支持虚拟背景",

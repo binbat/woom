@@ -10,6 +10,7 @@ import {
   deviceSegmenter,
 } from '../../lib/device'
 import { log } from '../../lib/log'
+import { preferPublishCodecs, sampleRtp } from '../../lib/rtp'
 import { setting } from '../../store/setting'
 import { VirtualBackgroundStream } from './imageSegmentation'
 import { Context, type Data, event } from './whxp'
@@ -42,6 +43,8 @@ interface PublishSession {
   onStateChange: () => void
   publish?: Promise<void>
   cleanup?: Promise<void>
+  rtpLogged?: boolean
+  checking?: boolean
 }
 
 const stopTracks = (stream: MediaStream, kind?: 'audio' | 'video') => {
@@ -208,38 +211,7 @@ class WHIPContext extends Context {
     } else {
       pc.addTransceiver('video', { direction: 'sendonly' })
     }
-    this.preferRecordableVideoCodecs(pc)
-  }
-
-  // The Live777 recorder cannot store VP8; prefer VP9, then H264, keeping the
-  // remaining codecs as fallbacks so negotiation never breaks on ordering.
-  private preferRecordableVideoCodecs(pc: RTCPeerConnection) {
-    const capabilities = RTCRtpSender.getCapabilities?.('video')
-    if (!capabilities) return
-    const rank = (mimeType: string) => {
-      const normalized = mimeType.toUpperCase()
-      if (normalized === 'VIDEO/VP9') return 0
-      if (normalized === 'VIDEO/H264') return 1
-      return 2
-    }
-    const codecs = capabilities.codecs
-      .filter(
-        codec => !/^VIDEO\/(RTX|ULPFEC|RED|FLEXFEC)/i.test(codec.mimeType)
-      )
-      .map((codec, index) => ({ codec, index }))
-      .sort(
-        (a, b) =>
-          rank(a.codec.mimeType) - rank(b.codec.mimeType) || a.index - b.index
-      )
-      .map(entry => entry.codec)
-    for (const transceiver of pc.getTransceivers()) {
-      if (transceiver.receiver.track.kind !== 'video') continue
-      try {
-        transceiver.setCodecPreferences(codecs)
-      } catch {
-        // engines without setCodecPreferences keep the default ordering
-      }
-    }
+    preferPublishCodecs(pc)
   }
 
   private createSession(generation: number): PublishSession {
@@ -267,7 +239,12 @@ class WHIPContext extends Context {
       this.syncUserStatus(this.userStatus)
     }
     pc.addEventListener('connectionstatechange', session.onStateChange)
-    this.addPublishTracks(pc)
+    try {
+      this.addPublishTracks(pc)
+    } catch (error) {
+      pc.close()
+      throw error
+    }
     return session
   }
 
@@ -612,6 +589,31 @@ class WHIPContext extends Context {
 
   run() {
     if (!this.wantsRunning || this.startOperation) return
+    const session = this.session
+    if (
+      session &&
+      this.userStatus.state === StreamState.Connected &&
+      !session.rtpLogged &&
+      !session.checking
+    ) {
+      session.checking = true
+      void sampleRtp(session.pc).then(
+        rtp => {
+          session.checking = false
+          if (
+            this.session === session &&
+            this.isRunningGeneration(session.generation) &&
+            rtp.some(sample => sample.packets > 0)
+          ) {
+            log('info', 'whip_rtp', '', { id: this.id, rtp })
+            session.rtpLogged = true
+          }
+        },
+        () => {
+          session.checking = false
+        }
+      )
+    }
     const restartStates = [
       StreamState.Disconnected,
       StreamState.Closed,

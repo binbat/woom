@@ -183,6 +183,8 @@
   "all_your_media_disabled": "All your media are disabled",
   "all_their_media_disabled": "All their media are disabled",
   "audio_only": "Audio only",
+  "remote_video_unavailable": "Video is unavailable. Audio can continue.",
+  "recovery_exhausted": "Unable to restore the connection. Reconnect to try again.",
   "playback_failed": "Playback failed",
   "background_timeout": "Virtual background startup timed out. Please try again.",
   "background_unavailable": "Virtual background is not available on this device",
