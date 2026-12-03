@@ -77,7 +77,10 @@ jobs:
           cache-from: type=gha,scope=liveion-e2e
           cache-to: type=gha,mode=max,scope=liveion-e2e
       - name: Start live777
-        run: docker run -d --name live777 -p 7777:7777 liveion:local
+        run: |
+          docker run -d --name live777 -p 7777:7777 \
+            -v "$PWD/conf/live777.toml:/etc/live777/live777.toml:ro" \
+            liveion:local
       - name: Run e2e tests
         run: npm run test:e2e
         env:

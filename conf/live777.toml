@@ -1,0 +1,14 @@
+# WOOM defaults; other settings use Live777's built-in defaults.
+[http]
+cors = ["*"]
+
+[webrtc]
+ice_udp_addrs = ["auto"]
+
+[sdp]
+video_codecs = ["H264"]
+audio_codecs = ["OPUS"]
+
+[recorder.storage]
+type = "fs"
+root = "./storage"

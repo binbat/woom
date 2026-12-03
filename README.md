@@ -28,6 +28,10 @@ Start Liveion:
 docker compose up -d
 ```
 
+Docker Compose loads [`conf/live777.toml`](./conf/live777.toml), which restricts
+video to H264 and audio to Opus for both WHIP publishing and WHEP subscribing.
+CI E2E tests use the same configuration.
+
 ## Development
 
 Generate a secret once and keep it stable across restarts. Existing user tokens and room ownership depend on it.
