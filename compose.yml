@@ -18,6 +18,7 @@ services:
     # image). WOOM playback reads objects by path, so the volume keeps
     # recordings usable across container restarts.
     volumes:
+      - ./conf/live777.toml:/etc/live777/live777.toml:ro
       - live777-storage:/storage
 
   stt:
