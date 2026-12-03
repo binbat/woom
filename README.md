@@ -32,6 +32,11 @@ Docker Compose loads [`conf/live777.toml`](./conf/live777.toml), which restricts
 video to H264 and audio to Opus for both WHIP publishing and WHEP subscribing.
 CI E2E tests use the same configuration.
 
+The WebApp also prefers H264 when publishing, with VP9 and VP8 fallbacks for
+browsers without H264, and excludes H265 and AV1 from its publishing offers.
+If using a separately managed Live777 instance, apply the same codec whitelist;
+WOOM does not transcode streams from other publishers.
+
 ## Development
 
 Generate a secret once and keep it stable across restarts. Existing user tokens and room ownership depend on it.
@@ -92,6 +97,15 @@ curl -H "Authorization: Bearer $LOG_READ_TOKEN" \
 
 Filters include `meetingId`, `sessionId`, `level`, `since` (epoch milliseconds) and `limit`. The NDJSON output contains session and meeting identifiers, timestamps, event data, page URL and user agent, so it can be supplied directly to an AI assistant for troubleshooting.
 
+`whip_rtp` and `whep_rtp` report the first active RTP sample per connection,
+including negotiated codecs, payload types, packet/byte counters and encoded
+or decoded frame counts. `whep_video_unavailable` reports rejected or stalled
+video without repeatedly disconnecting working audio. Transport failures and
+media stalls without working audio have at most three automatic reconnects,
+with 10s and 20s between retries. A warning offers manual reconnect after
+exhaustion; retries reset after 30s of healthy media or an explicit reconnect.
+These diagnostics contain no SDP or ICE credentials.
+
 `GET /log` is disabled when `LOG_READ_TOKEN` is unset and never accepts an ordinary user JWT. The in-memory buffer retains the most recent 5000 entries and is cleared on restart; long-term history remains available through the existing `client_log` service-log output. Exported data is redacted, but should still be treated as sensitive diagnostic material.
 
 ### Live captions
@@ -128,7 +142,7 @@ The admin API answers 404 while the variables are unset, and the credentials are
 
 WOOM records meetings through the Live777 recorder (the bundled `liveion-main:local` image has it compiled in). The room owner toggles recording in the meeting controls; every publishing participant's stream is recorded to Live777 storage as fragmented MP4 with a DASH manifest, and participants joining or publishing mid-recording are picked up automatically. Everyone in the meeting sees a REC indicator while it runs. Recording stops when the owner toggles it off, when a publisher leaves, or when the meeting ends.
 
-Recordings are attached to the archived meeting record: the room owner can play them from the room's meeting history, and admins from the console's Recordings tab (where entries can also be deleted). Playback runs through WOOM-authorized DASH proxies (`/room/{id}/records/{no}/playback/*`, admin variant under `/api/admin/`) gated by one-hour tickets. Publishers prefer VP9 over VP8 because the recorder cannot store VP8.
+Recordings are attached to the archived meeting record: the room owner can play them from the room's meeting history, and admins from the console's Recordings tab (where entries can also be deleted). Playback runs through WOOM-authorized DASH proxies (`/room/{id}/records/{no}/playback/*`, admin variant under `/api/admin/`) gated by one-hour tickets. Publishers prefer H264, then VP9; the VP8 fallback cannot be recorded by Live777.
 
 Storage notes: the Live777 container writes `./storage` (compose mounts a `live777-storage` volume); S3-compatible storage is configured on the Live777 side (`[recorder.storage]`). Deleting a recording in WOOM removes its metadata, its Live777 index row, and the media files (via `delete_files`; Live777 versions before that fix keep the files, so deployment-side retention like bucket lifecycle rules is still recommended).
 

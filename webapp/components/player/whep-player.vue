@@ -82,6 +82,20 @@ watch(
   <div class="relative flex flex-col" data-testid="video-tile">
     <Player :stream="whep.stream" :muted="false" :width="width" :audio="userStatus.audio" :video="videoEnabled && userStatus.video && !userStatus.screen" :self="false" :name="userStatus.name" :show-avatar-name="videoEnabled" :disabled-tip="!videoEnabled && userStatus.video ? t('audio_only') : undefined" />
     <Detail :stream-id="streamId" :conn-status="whep.connStatus" :user-status="userStatus" :restart="whep.restart" />
+    <div
+      v-if="whep.playbackIssue"
+      role="status"
+      class="absolute inset-x-2 top-12 z-10 rounded-lg bg-black/80 p-2 text-center text-xs text-white"
+      data-testid="remote-playback-issue"
+    >
+      <p>{{ t(whep.playbackIssue === 'video' ? 'remote_video_unavailable' : 'recovery_exhausted') }}</p>
+      <button
+        type="button"
+        class="mt-1 rounded px-2 py-1 underline hover:bg-white/15"
+        data-testid="remote-playback-reconnect"
+        @click="whep.restart"
+      >{{ t('reconnect') }}</button>
+    </div>
     <button
       v-if="userStatus.video && !userStatus.screen && (!videoEnabled || videoOverridden)"
       type="button"

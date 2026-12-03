@@ -2,10 +2,12 @@ import { onScopeDispose, type ShallowRef, shallowRef } from 'vue'
 import { WHEPClient } from 'whip-whep/whep'
 import { type Stream, StreamState, token } from '../../lib/api'
 import { log } from '../../lib/log'
+import { type RtpSample, sampleRtp } from '../../lib/rtp'
 import { Context, type Data, event } from './whxp'
 
 interface WHEPData extends Data {
   connStatus: string
+  playbackIssue: 'video' | 'recovery' | undefined
   setRemoteStatus: (userStatus: Stream) => void
   setVideoEnabled: (enabled: boolean) => Promise<void>
 }
@@ -17,9 +19,17 @@ interface ViewSession {
   onStateChange: () => void
   view?: Promise<void>
   cleanup?: Promise<void>
+  checking?: boolean
+  audioPackets?: number
+  videoFrames?: number
+  rtpLogged?: boolean
 }
 
-class WHEPContext extends Context {
+const MAX_RECOVERY_ATTEMPTS = 3
+const RECOVERY_BASE_DELAY = 10_000
+const HEALTHY_RESET_DELAY = 30_000
+
+export class WHEPContext extends Context {
   cache: WHEPData
   remoteStatus: Stream
   connStatus: string = StreamState.New
@@ -32,6 +42,10 @@ class WHEPContext extends Context {
     | undefined
   private mutedTicks = 0
   private videoEnabled = true
+  private recoveryAttempts = 0
+  private nextRecoveryAt = 0
+  private healthySince: number | undefined
+  private playbackIssue: WHEPData['playbackIssue']
 
   constructor(id: string) {
     super(id)
@@ -40,6 +54,12 @@ class WHEPContext extends Context {
   }
 
   setRemoteStatus = (userStatus: Stream) => {
+    if (
+      userStatus.video !== this.remoteStatus.video ||
+      userStatus.screen !== this.remoteStatus.screen
+    ) {
+      this.resetRecovery()
+    }
     this.remoteStatus = userStatus
   }
 
@@ -54,6 +74,7 @@ class WHEPContext extends Context {
       id: this.id,
       stream: this.stream,
       connStatus: this.connStatus,
+      playbackIssue: this.playbackIssue,
       userStatus: this.userStatus,
       stop: () => this.stop(),
       start: () => this.start(),
@@ -99,6 +120,7 @@ class WHEPContext extends Context {
       this.userStatus.state = pc.connectionState as StreamState
       this.connStatus = pc.connectionState
       this.mutedTicks = 0
+      if (pc.connectionState !== 'connected') this.healthySince = undefined
       if (
         this.userStatus.state === StreamState.Failed ||
         this.userStatus.state === StreamState.Disconnected
@@ -163,7 +185,9 @@ class WHEPContext extends Context {
     if (!force && this.wantsRunning && (this.session || this.startOperation)) {
       return this.startOperation?.promise || Promise.resolve()
     }
+    if (!this.wantsRunning) this.resetRecovery()
     this.wantsRunning = true
+    this.healthySince = undefined
     const generation = ++this.generation
     const previous = this.session
     this.session = undefined
@@ -220,7 +244,7 @@ class WHEPContext extends Context {
   async stop() {
     this.wantsRunning = false
     this.generation++
-    this.mutedTicks = 0
+    this.resetRecovery()
     if (this.timer !== undefined) {
       clearInterval(this.timer)
       this.timer = undefined
@@ -236,48 +260,162 @@ class WHEPContext extends Context {
   }
 
   restart(): Promise<void> {
+    this.resetRecovery()
     return this.start(true)
   }
 
-  run() {
-    if (!this.wantsRunning || this.startOperation) return
+  private resetRecovery() {
+    this.recoveryAttempts = 0
+    this.nextRecoveryAt = 0
+    this.healthySince = undefined
+    this.mutedTicks = 0
+    this.setPlaybackIssue(undefined)
+  }
+
+  private setPlaybackIssue(issue: WHEPData['playbackIssue']) {
+    if (this.playbackIssue === issue) return
+    this.playbackIssue = issue
+    this.sync()
+  }
+
+  private recover(reason: string, rtp?: RtpSample[]) {
+    this.healthySince = undefined
+    if (this.recoveryAttempts >= MAX_RECOVERY_ATTEMPTS) {
+      if (this.playbackIssue !== 'recovery') {
+        log('warn', 'whep_recovery_exhausted', reason, {
+          id: this.id,
+          attempts: this.recoveryAttempts,
+          rtp,
+        })
+        this.setPlaybackIssue('recovery')
+      }
+      return
+    }
+    if (Date.now() < this.nextRecoveryAt) return
+    const delay = RECOVERY_BASE_DELAY * 2 ** this.recoveryAttempts
+    this.recoveryAttempts++
+    this.nextRecoveryAt = Date.now() + delay
+    log('warn', 'whep_watchdog_restart', reason, {
+      id: this.id,
+      attempt: this.recoveryAttempts,
+      nextDelayMs:
+        this.recoveryAttempts < MAX_RECOVERY_ATTEMPTS ? delay : undefined,
+      rtp,
+    })
+    // Keep the budget across replacement sessions. Only explicit reconnect,
+    // publisher changes or sustained media recovery may reset it.
+    void this.start(true)
+  }
+
+  private async checkMedia(session: ViewSession) {
+    session.checking = true
+    let rtp: RtpSample[] | undefined
+    try {
+      rtp = await sampleRtp(session.pc)
+    } catch {
+      // Some browsers omit RTP stats; track state still provides a fallback.
+    } finally {
+      session.checking = false
+    }
+    if (
+      this.session !== session ||
+      !this.isRunningGeneration(session.generation) ||
+      this.userStatus.state !== StreamState.Connected
+    )
+      return
+
+    if (!session.rtpLogged && rtp?.some(sample => sample.packets > 0)) {
+      log('info', 'whep_rtp', '', { id: this.id, rtp })
+      session.rtpLogged = true
+    }
+    const inbound = rtp?.filter(sample => sample.direction === 'inbound')
+    const audio = inbound?.filter(sample => sample.kind === 'audio')
+    const audioPackets = audio?.length
+      ? audio.reduce((sum, sample) => sum + sample.packets, 0)
+      : undefined
+    const video = inbound?.filter(sample => sample.kind === 'video')
+    const videoFrames = video?.some(sample => sample.frames !== undefined)
+      ? video.reduce((sum, sample) => sum + (sample.frames ?? 0), 0)
+      : undefined
+    const audioReceiving =
+      audioPackets !== undefined
+        ? audioPackets > (session.audioPackets ?? 0)
+        : this.stream.getAudioTracks().some(track => !track.muted)
+    const videoReceiving =
+      videoFrames !== undefined
+        ? videoFrames > (session.videoFrames ?? 0)
+        : this.stream.getVideoTracks().some(track => !track.muted)
+    session.audioPackets = audioPackets
+    session.videoFrames = videoFrames
+
+    const expectsVideo = this.videoEnabled && this.remoteStatus.video
+    const videoRejected =
+      expectsVideo &&
+      session.pc.getTransceivers().some(transceiver => {
+        const direction = transceiver.currentDirection
+        return (
+          transceiver.receiver.track.kind === 'video' &&
+          direction !== null &&
+          direction !== 'recvonly' &&
+          direction !== 'sendrecv'
+        )
+      })
+    if (expectsVideo && (!videoReceiving || videoRejected)) {
+      this.healthySince = undefined
+      this.mutedTicks++
+      if (this.mutedTicks < 2) return
+      if (!this.playbackIssue) {
+        log('warn', 'whep_video_unavailable', '', {
+          id: this.id,
+          reason: videoRejected ? 'video_rejected' : 'video_not_decoding',
+          audioReceiving,
+          rtp,
+        })
+        this.setPlaybackIssue('video')
+      }
+      // A rejected video m-line is permanent for this negotiation. If audio
+      // is flowing, keep its PeerConnection and tracks intact even when video
+      // is muted or receives packets that the browser cannot decode.
+      if (!videoRejected && !audioReceiving) this.recover('media_stalled', rtp)
+      return
+    }
+    this.mutedTicks = 0
+    if (this.playbackIssue === 'video' || videoReceiving) {
+      this.setPlaybackIssue(undefined)
+    }
+    if (expectsVideo || !this.remoteStatus.audio || audioReceiving) {
+      this.healthySince ??= Date.now()
+      if (Date.now() - this.healthySince >= HEALTHY_RESET_DELAY) {
+        this.resetRecovery()
+      }
+    } else {
+      this.healthySince = undefined
+    }
+  }
+
+  async run() {
+    if (
+      !this.wantsRunning ||
+      this.startOperation ||
+      this.remoteStatus.state !== StreamState.Connected
+    )
+      return
     const restartStates = [
       StreamState.Disconnected,
       StreamState.Closed,
       StreamState.Failed,
     ]
+    if (restartStates.includes(this.userStatus.state)) {
+      this.recover(this.userStatus.state)
+      return
+    }
+    const session = this.session
     if (
-      restartStates.includes(this.userStatus.state) &&
-      this.remoteStatus.state === StreamState.Connected
+      this.userStatus.state === StreamState.Connected &&
+      session &&
+      !session.checking
     ) {
-      log('warn', 'whep_watchdog_restart', this.userStatus.state, {
-        id: this.id,
-      })
-      void this.restart()
-      return
-    }
-
-    if (this.userStatus.state !== StreamState.Connected) {
-      this.mutedTicks = 0
-      return
-    }
-    const expectsVideo =
-      this.videoEnabled &&
-      this.remoteStatus.state === StreamState.Connected &&
-      this.remoteStatus.video
-    const videoMuted = this.stream.getVideoTracks().some(track => track.muted)
-    const noVideoTrack = this.stream.getVideoTracks().length === 0
-    if (expectsVideo && (videoMuted || noVideoTrack)) {
-      this.mutedTicks++
-      if (this.mutedTicks >= 2) {
-        log('warn', 'whep_watchdog_muted_restart', this.userStatus.state, {
-          id: this.id,
-        })
-        this.mutedTicks = 0
-        void this.restart()
-      }
-    } else {
-      this.mutedTicks = 0
+      await this.checkMedia(session)
     }
   }
 }
