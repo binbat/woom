@@ -59,6 +59,11 @@ fn test_config(live777_url: &str) -> Config {
         minutes_fallback_model: None,
         minutes_fallback_api_key: None,
         asr_fallback_model: "deepseek-asr".to_string(),
+        realtime_asr_model: "fun-asr-realtime".to_string(),
+        realtime_asr_ws_url: None,
+        realtime_asr_format: "pcm".to_string(),
+        caption_stt_fallback_ws_url: None,
+        caption_correction_model: "qwen3-asr-flash".to_string(),
         admin_user: None,
         admin_password: None,
         events_cable: false,
@@ -906,6 +911,11 @@ async fn event_stream_recovers_a_full_snapshot_after_lag() {
         minutes_fallback_model: None,
         minutes_fallback_api_key: None,
         asr_fallback_model: "deepseek-asr".to_string(),
+        realtime_asr_model: "fun-asr-realtime".to_string(),
+        realtime_asr_ws_url: None,
+        realtime_asr_format: "pcm".to_string(),
+        caption_stt_fallback_ws_url: None,
+        caption_correction_model: "qwen3-asr-flash".to_string(),
         admin_user: None,
         admin_password: None,
         events_cable: false,
@@ -1062,6 +1072,20 @@ async fn caption_endpoints_require_a_configured_static_token() {
             None => get,
         };
         assert_eq!(get.send().await.unwrap().status(), ReqwestStatus::NOT_FOUND);
+        let ws = client.get(format!("{}/caption/asr", disabled.origin));
+        let ws = match token {
+            Some(token) => ws.bearer_auth(token),
+            None => ws,
+        };
+        assert_eq!(ws.send().await.unwrap().status(), ReqwestStatus::NOT_FOUND);
+        let correction = client
+            .post(format!("{}/caption/ai/correct", disabled.origin))
+            .bearer_auth(token.unwrap_or_default())
+            .body("bad");
+        assert_eq!(
+            correction.send().await.unwrap().status(),
+            ReqwestStatus::NOT_FOUND
+        );
     }
 
     let (server, _state) = spawn_app("http://127.0.0.1:9").await;
@@ -1086,6 +1110,24 @@ async fn caption_endpoints_require_a_configured_static_token() {
         };
         assert_eq!(
             get.send().await.unwrap().status(),
+            ReqwestStatus::UNAUTHORIZED
+        );
+        let ws = client.get(format!("{}/caption/asr", server.origin));
+        let ws = match token {
+            Some(token) => ws.bearer_auth(token),
+            None => ws,
+        };
+        assert_eq!(
+            ws.send().await.unwrap().status(),
+            ReqwestStatus::UNAUTHORIZED
+        );
+        let correction = client.post(format!("{}/caption/ai/correct", server.origin));
+        let correction = match token {
+            Some(token) => correction.bearer_auth(token),
+            None => correction,
+        };
+        assert_eq!(
+            correction.body("bad").send().await.unwrap().status(),
             ReqwestStatus::UNAUTHORIZED
         );
     }
@@ -1151,6 +1193,72 @@ async fn caption_is_broadcast_with_server_filled_name_and_timestamp() {
         translated.json::<Value>().await.unwrap()["translations"]["en"],
         "Hello world"
     );
+}
+
+#[tokio::test]
+async fn final_captions_are_translated_by_woom_for_opted_in_languages() {
+    let provider = serve(Router::new().route(
+        "/chat/completions",
+        axum::routing::post(|| async {
+            axum::Json(json!({
+                "choices": [{"message": {"content": "Hello"}}]
+            }))
+        }),
+    ))
+    .await;
+    let mut cfg = test_config("http://127.0.0.1:9");
+    cfg.caption_token = Some(TEST_CAPTION_TOKEN.to_string());
+    cfg.minutes_url = Some(provider.origin.clone());
+    cfg.minutes_model = Some("qwen-plus".to_string());
+    cfg.minutes_api_key = Some("provider-test-key".to_string());
+    let state = AppState::new(
+        Arc::new(crate::store::Store::memory()),
+        crate::events::new_bus(),
+        cfg,
+    );
+    let server = serve(router(state.clone())).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room_id, &owner).await;
+    let mut events = state.bus.subscribe(&room_id);
+    let enabled = bearer(
+        client.patch(format!(
+            "{}/room/{room_id}/caption-translation",
+            server.origin
+        )),
+        &owner,
+    )
+    .json(&json!({ "enabled": true, "language": "en" }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(enabled.status(), ReqwestStatus::NO_CONTENT);
+
+    let response = post_caption(
+        &client,
+        &server,
+        &room_id,
+        json!({ "userId": owner.stream_id, "text": "你好", "isFinal": true }),
+    )
+    .await;
+    assert_eq!(response.status(), ReqwestStatus::CREATED);
+    let initial = response.json::<Value>().await.unwrap();
+    assert!(initial["translations"]
+        .as_object()
+        .is_none_or(|values| values.is_empty()));
+    let translated = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            let payload: Value = serde_json::from_str(&event.payload_json()).unwrap();
+            if payload["caption"]["translations"]["en"] == "Hello" {
+                break payload["caption"].clone();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(translated["id"], initial["id"]);
 }
 
 #[tokio::test]

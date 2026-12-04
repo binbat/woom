@@ -21,7 +21,11 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
-use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, Message},
+    MaybeTlsStream, WebSocketStream,
+};
 
 /// Sample rate the STT server expects after [`crate::audio`] resampling.
 pub const STT_SAMPLE_RATE: u32 = 16_000;
@@ -103,12 +107,14 @@ pub trait SttReceiver: Send {
 /// [`SttConnector`] over a real WebSocket.
 pub struct WsSttConnector {
     url: String,
+    token: String,
 }
 
 impl WsSttConnector {
-    pub fn new(url: &str) -> Self {
+    pub fn new(url: &str, token: &str) -> Self {
         Self {
             url: url.to_string(),
+            token: token.to_string(),
         }
     }
 }
@@ -116,7 +122,18 @@ impl WsSttConnector {
 #[async_trait]
 impl SttConnector for WsSttConnector {
     async fn connect(&self) -> Result<(Box<dyn SttSender>, Box<dyn SttReceiver>)> {
-        let (ws, _response) = connect_async(&self.url)
+        let mut request = self
+            .url
+            .as_str()
+            .into_client_request()
+            .context("build STT websocket request")?;
+        request.headers_mut().insert(
+            tokio_tungstenite::tungstenite::http::header::AUTHORIZATION,
+            format!("Bearer {}", self.token)
+                .parse()
+                .context("build caption token header")?,
+        );
+        let (ws, _response) = connect_async(request)
             .await
             .with_context(|| format!("connect STT websocket {}", self.url))?;
         let (sink, stream) = ws.split();

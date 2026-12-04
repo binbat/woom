@@ -1,5 +1,6 @@
 mod api;
 mod cable;
+mod caption_ai;
 mod config;
 mod events;
 mod helper;

@@ -100,9 +100,14 @@ preserved.
 | `LOG_READ_TOKEN` | empty | Optional admin token for reading browser diagnostics; at least 32 bytes when set |
 | `CAPTION_TOKEN` | empty | Optional static token enabling the live-captions API used by `caption-bot/`; at least 32 bytes when set |
 | `EVENTS_CABLE` | empty (disabled) | Optional opt-in (any value except empty/`0`/`false`) dual-push of room events over a Live777 cable datachannel alongside SSE; requires the Live777 cable messages API (merged, no release yet — dev compose and CI build a pinned live777 commit) and a single-node Live777 (cables do not bridge liveman cascade nodes) |
-| `QWEN_API_KEY` | empty | Alibaba Cloud Model Studio key. Enables Qwen-backed meeting minutes and transcript cleanup. |
+| `QWEN_API_KEY` | empty | Alibaba Cloud Model Studio key. Enables Qwen meeting minutes, transcript cleanup, live streaming ASR, live translation and optional hosted caption correction. |
 | `QWEN_API_BASE_URL` | DashScope compatible endpoint when the key is set | OpenAI-compatible API base URL for Qwen text tasks. |
 | `QWEN_TEXT_MODEL` | `qwen-plus` | Model for meeting minutes and transcript cleanup. |
+| `QWEN_REALTIME_MODEL` | `fun-asr-realtime` | Model for live streaming captions. |
+| `QWEN_REALTIME_WS_URL` | DashScope realtime endpoint | Optional WebSocket override for live streaming ASR. |
+| `QWEN_REALTIME_FORMAT` | `pcm` | Audio encoding sent to the live ASR provider. |
+| `CAPTION_STT_FALLBACK_WS_URL` | empty | Optional sherpa-onnx streaming-STT WebSocket used when Qwen realtime is unavailable. |
+| `CAPTION_CORRECTION_MODEL` | `qwen3-asr-flash` | Optional hosted Qwen model used by `/caption/ai/correct`; local Paraformer remains the caption-bot default. |
 | `DEEPSEEK_API_KEY` | empty | Enables DeepSeek fallback for meeting minutes and transcript cleanup when Qwen fails. |
 | `MINUTES_FALLBACK_URL` | `https://api.deepseek.com/v1` | OpenAI-compatible fallback base URL. |
 | `MINUTES_FALLBACK_MODEL` | `deepseek-chat` | Fallback model name. |

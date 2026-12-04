@@ -54,7 +54,11 @@ WOOM is a self-hosted meeting service built on the
   over a Live777 cable datachannel (requires the cable messages API, on
   live777 main until 0.11.0 releases), and optional
   `QWEN_API_KEY`/`QWEN_API_BASE_URL`/`QWEN_TEXT_MODEL` enabling Qwen meeting
-  minutes and transcript cleanup, optional DeepSeek fallback via
+  minutes, transcript cleanup, live streaming ASR and live translation;
+  `QWEN_REALTIME_*` selects the streaming endpoint/model and
+  `CAPTION_STT_FALLBACK_WS_URL` selects the sherpa fallback. Live caption
+  correction defaults to local Paraformer in caption-bot; `/caption/ai/correct`
+  is the optional hosted Qwen correction endpoint. Optional DeepSeek fallback via
   `DEEPSEEK_API_KEY` or `MINUTES_FALLBACK_*`, legacy `MINUTES_*` primary
   overrides, post-meeting audio model selection via
   `POST_MEETING_ASR_MODEL`/`POST_MEETING_ASR_FALLBACK_MODEL`, and optional paired
@@ -116,10 +120,12 @@ WOOM is a self-hosted meeting service built on the
   `woom-caption`, the live-captions worker. It polls `GET /caption/streams`
   (static `CAPTION_TOKEN` bearer, never a user JWT), WHEP-subscribes each
   speaker's audio directly from Live777 (bypassing the WOOM proxy, which
-  requires participant auth), decodes Opus to 16 kHz PCM, streams it to an
-  external streaming-STT server over WebSocket
-  (`caption-bot/scripts/sherpa_ws_server.py` is the reference server), and
-  posts partial/final segments to `POST /room/{id}/caption`. The WebApp
+  requires participant auth), decodes Opus to 16 kHz PCM, streams it over an
+  authenticated WebSocket to WOOM's `/caption/asr` AI gateway, and posts
+  partial/final segments to `POST /room/{id}/caption`. WOOM calls Qwen realtime
+  ASR and can fall back to the sherpa reference server at
+  `caption-bot/scripts/sherpa_ws_server.py`; hosted correction/translation also
+  run in WOOM, so provider keys are never passed to caption-bot. The WebApp
   overlay lives in `webapp/components/captions.vue`. The Opus dependency is
   vendored (built via cmake, statically linked — no system libopus needed).
   The bot and the reference STT server have their own Dockerfiles and a
@@ -130,17 +136,18 @@ WOOM is a self-hosted meeting service built on the
   `CAPTION_CORRECTION_INTERVAL_MS`); revisions reuse the Zipformer caption id,
   and the store replaces matching
   final segments so meeting archives do not contain duplicate lines. The
-  captions compose profile routes live recognition through Qwen Fun-ASR-Realtime
-  with sherpa-onnx Zipformer fallback; final captions can be translated through
-  the Qwen text API with optional DeepSeek fallback. Live translation is off
-  by default; participants opt in and the bot translates only the unique
+  captions compose profile sends decoded PCM to WOOM's authenticated
+  `/caption/asr` gateway, which routes live recognition through Qwen
+  Fun-ASR-Realtime with sherpa-onnx Zipformer fallback. WOOM translates final
+  captions through Qwen with optional DeepSeek fallback. Live translation is off
+  by default; participants opt in and WOOM translates only the unique
   target languages requested in each meeting. Each attendee chooses which
   available translation to display in their personal settings, and
-  translations are attached to the caption event and archive record. Qwen
-  correction falls back to local sherpa-onnx Paraformer. Set
-  `CAPTION_CORRECTOR_URL=off` to disable correction, or point it at the local
-  MLX Qwen adapter (`qwen_corrector_server.py`) or DashScope/OpenAI-compatible
-  Qwen API adapter (`qwen_api_corrector_server.py`).
+  translations are attached to the caption event and archive record. Caption
+  correction uses local sherpa-onnx Paraformer by default. WOOM's
+  `/caption/ai/correct` endpoint makes hosted Qwen correction available without
+  exposing provider keys to caption-bot. A locally hosted Qwen3-ASR model
+  remains an optional correction service.
 - `tests/` — Playwright E2E tests, see below.
 
 ## Build and run

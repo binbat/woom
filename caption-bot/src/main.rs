@@ -18,14 +18,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::stt::{SttConnector, WsSttConnector};
-use crate::woom::{CaptionTranslator, RoomSpeakers, SpeakerInfo, WoomClient};
+use crate::woom::{RoomSpeakers, SpeakerInfo, WoomClient};
 
 /// Grace period for a stopped pipeline before its task is aborted.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
@@ -42,8 +41,6 @@ pub struct Config {
     pub live777_url: String,
     /// Optional static bearer token for Live777's WHIP/WHEP endpoints.
     pub live777_token: Option<String>,
-    /// Streaming-STT WebSocket URL, e.g. `ws://127.0.0.1:6006`.
-    pub stt_ws_url: String,
     /// How often to poll `GET /caption/streams`.
     pub poll_interval: Duration,
     /// Minimum interval between partial-caption posts per speaker.
@@ -54,12 +51,6 @@ pub struct Config {
     pub corrector_fallback_url: Option<String>,
     /// Interval for provisional prefix corrections; zero disables them.
     pub correction_interval: Duration,
-    /// Qwen-compatible text API settings used by live translation.
-    pub translation_base_url: Option<String>,
-    pub translation_api_key: Option<String>,
-    pub translation_model: String,
-    /// Optional DeepSeek fallback for live text translation.
-    pub translation_fallback: Option<(String, String, String)>,
 }
 
 impl Config {
@@ -71,11 +62,6 @@ impl Config {
             "CAPTION_TOKEN is too short ({} bytes; need at least {MIN_CAPTION_TOKEN_LEN})",
             caption_token.len()
         );
-        let stt_ws_url = env_or("STT_WS_URL", "ws://127.0.0.1:6006");
-        anyhow::ensure!(
-            stt_ws_url.starts_with("ws://") || stt_ws_url.starts_with("wss://"),
-            "STT_WS_URL must be a ws:// or wss:// URL, got {stt_ws_url:?}"
-        );
         Ok(Self {
             woom_url: env_or("WOOM_URL", "http://localhost:4000"),
             caption_token,
@@ -83,7 +69,6 @@ impl Config {
             live777_token: std::env::var("LIVE777_TOKEN")
                 .ok()
                 .filter(|token| !token.is_empty()),
-            stt_ws_url,
             poll_interval: Duration::from_secs(parse_env_u64("POLL_INTERVAL_SECS", 3)?),
             caption_min_interval: Duration::from_millis(parse_env_u64(
                 "CAPTION_MIN_INTERVAL_MS",
@@ -95,57 +80,15 @@ impl Config {
                 "CAPTION_CORRECTION_INTERVAL_MS",
                 0,
             )?),
-            translation_base_url: std::env::var("QWEN_API_BASE_URL")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .or_else(|| {
-                    (std::env::var("QWEN_API_KEY").is_ok()
-                        || std::env::var("DASHSCOPE_API_KEY").is_ok())
-                    .then(|| "https://dashscope.aliyuncs.com/compatible-mode/v1".to_string())
-                }),
-            translation_api_key: std::env::var("QWEN_API_KEY")
-                .ok()
-                .filter(|key| !key.is_empty())
-                .or_else(|| {
-                    std::env::var("DASHSCOPE_API_KEY")
-                        .ok()
-                        .filter(|key| !key.is_empty())
-                }),
-            translation_model: env_or("QWEN_TEXT_MODEL", "qwen-plus"),
-            translation_fallback: translation_fallback(),
         })
     }
 }
 
-fn translation_fallback() -> Option<(String, String, String)> {
-    let api_key = std::env::var("CAPTION_TRANSLATION_FALLBACK_API_KEY")
-        .ok()
-        .filter(|key| !key.is_empty())
-        .or_else(|| {
-            std::env::var("DEEPSEEK_API_KEY")
-                .ok()
-                .filter(|key| !key.is_empty())
-        })?;
-    let base_url = env_or(
-        "CAPTION_TRANSLATION_FALLBACK_URL",
-        "https://api.deepseek.com/v1",
-    );
-    let model = env_or("CAPTION_TRANSLATION_FALLBACK_MODEL", "deepseek-chat");
-    Some((base_url, api_key, model))
-}
-
 fn caption_corrector_url() -> Option<String> {
-    let configured = std::env::var("CAPTION_CORRECTOR_URL")
-        .ok()
-        .or_else(|| std::env::var("QWEN_CORRECTOR_URL").ok());
+    let configured = std::env::var("CAPTION_CORRECTOR_URL").ok();
     match configured {
         Some(url) if url.trim().is_empty() || url.trim().eq_ignore_ascii_case("off") => None,
         Some(url) => Some(url.trim_end_matches('/').to_string()),
-        None if std::env::var("QWEN_API_KEY").is_ok()
-            || std::env::var("DASHSCOPE_API_KEY").is_ok() =>
-        {
-            Some("http://127.0.0.1:6008".to_string())
-        }
         None => Some("http://127.0.0.1:6007".to_string()),
     }
 }
@@ -155,13 +98,10 @@ fn caption_corrector_fallback_url() -> Option<String> {
     match configured {
         Some(url) if url.trim().is_empty() || url.trim().eq_ignore_ascii_case("off") => None,
         Some(url) => Some(url.trim_end_matches('/').to_string()),
-        None if caption_corrector_url()
-            .as_deref()
-            .is_some_and(|url| url.contains(":6008")) =>
-        {
-            Some("http://127.0.0.1:6007".to_string())
-        }
-        None => None,
+        None => Some(format!(
+            "{}/caption/ai/correct",
+            env_or("WOOM_URL", "http://localhost:4000").trim_end_matches('/')
+        )),
     }
 }
 
@@ -212,11 +152,10 @@ async fn main() -> ExitCode {
     info!(
         woom_url = %cfg.woom_url,
         live777_url = %cfg.live777_url,
-        stt_ws_url = %cfg.stt_ws_url,
+        stt_ws_url = "WOOM caption gateway",
         poll_interval = ?cfg.poll_interval,
         caption_min_interval = ?cfg.caption_min_interval,
         caption_correction = cfg.corrector_url.is_some(),
-        live_translation_configured = cfg.translation_api_key.is_some(),
         "woom-caption starting"
     );
     match supervise(Arc::new(cfg)).await {
@@ -230,29 +169,27 @@ async fn main() -> ExitCode {
 
 async fn supervise(cfg: Arc<Config>) -> Result<()> {
     let woom = WoomClient::new(&cfg.woom_url, &cfg.caption_token)?;
-    let stt: Arc<dyn SttConnector> = Arc::new(WsSttConnector::new(&cfg.stt_ws_url));
+    let stt_url = format!(
+        "{}/caption/asr",
+        cfg.woom_url
+            .trim_end_matches('/')
+            .replace("http://", "ws://")
+            .replace("https://", "wss://")
+    );
+    let stt: Arc<dyn SttConnector> = Arc::new(WsSttConnector::new(&stt_url, &cfg.caption_token));
     let corrector = cfg
         .corrector_url
         .as_deref()
-        .map(|url| crate::woom::CaptionCorrector::new(url, cfg.corrector_fallback_url.as_deref()))
+        .map(|url| {
+            crate::woom::CaptionCorrector::new(
+                url,
+                cfg.corrector_fallback_url.as_deref(),
+                &cfg.caption_token,
+            )
+        })
         .transpose()?;
     let corrector = corrector.map(Arc::new);
-    let translator = match (
-        cfg.translation_base_url.as_deref(),
-        cfg.translation_api_key.as_deref(),
-    ) {
-        (Some(url), Some(key)) => Some(Arc::new(CaptionTranslator::new(
-            url,
-            key,
-            &cfg.translation_model,
-            cfg.translation_fallback
-                .as_ref()
-                .map(|(url, key, model)| (url.as_str(), key.as_str(), model.as_str())),
-        )?)),
-        _ => None,
-    };
     let mut running: HashMap<SpeakerKey, SpeakerTask> = HashMap::new();
-    let translation_targets: TranslationTargets = Arc::default();
     let mut poll = tokio::time::interval(cfg.poll_interval);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let shutdown = shutdown_signal();
@@ -293,10 +230,6 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
                 continue;
             }
         };
-        *translation_targets.write().await = rooms
-            .iter()
-            .map(|room| (room.room_id.clone(), room.translation_languages.clone()))
-            .collect();
         let desired = desired_speakers(rooms);
         let running_keys: HashSet<SpeakerKey> = running.keys().cloned().collect();
         let diff = diff_speakers(&running_keys, &desired);
@@ -318,8 +251,6 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
                 woom.clone(),
                 stt.clone(),
                 corrector.clone(),
-                translator.clone(),
-                translation_targets.clone(),
                 cancel.clone(),
             ));
             running.insert(key, SpeakerTask { cancel, join });
@@ -342,8 +273,6 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
     }
     Ok(())
 }
-
-pub type TranslationTargets = Arc<RwLock<HashMap<String, Vec<String>>>>;
 
 /// Await a stopped pipeline's task; abort it if it misses the grace period.
 fn spawn_reaper(key: SpeakerKey, mut join: JoinHandle<()>) {

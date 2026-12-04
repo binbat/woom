@@ -235,7 +235,7 @@ fn valid_media_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.%$".contains(&byte))
 }
 
-fn wav_from_pcm(pcm: &[u8]) -> Vec<u8> {
+pub(crate) fn wav_from_pcm(pcm: &[u8]) -> Vec<u8> {
     let mut wav = Vec::with_capacity(44 + pcm.len());
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&(36_u32 + pcm.len() as u32).to_le_bytes());
@@ -474,6 +474,11 @@ mod tests {
             minutes_fallback_model: Some("deepseek-chat".to_string()),
             minutes_fallback_api_key: Some("deepseek-secret".to_string()),
             asr_fallback_model: "deepseek-asr".to_string(),
+            realtime_asr_model: "fun-asr-realtime".to_string(),
+            realtime_asr_ws_url: None,
+            realtime_asr_format: "pcm".to_string(),
+            caption_stt_fallback_ws_url: None,
+            caption_correction_model: "qwen3-asr-flash".to_string(),
             admin_user: None,
             admin_password: None,
             events_cable: false,

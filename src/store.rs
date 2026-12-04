@@ -1011,6 +1011,43 @@ impl Store {
         .await
     }
 
+    /// Attach translations to the same final caption only if its text has not
+    /// changed since translation started. This prevents slow provider results
+    /// from replacing a newer second-pass correction.
+    pub async fn update_caption_translations(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        segment_id: &str,
+        expected_text: &str,
+        translations: HashMap<String, String>,
+    ) -> Result<Command<Option<Caption>>, StoreError> {
+        let room_id = room_id.to_string();
+        let user_id = user_id.to_string();
+        let segment_id = segment_id.to_string();
+        let expected_text = expected_text.to_string();
+        self.persistent_command(move |inner| {
+            let Some(meeting_no) = inner.data.current.get(&room_id).cloned() else {
+                return Ok((None, Change::None));
+            };
+            let Some(captions) = inner.data.captions.get_mut(&meeting_no) else {
+                return Ok((None, Change::None));
+            };
+            let Some(caption) = captions.iter_mut().find(|caption| {
+                caption.id == segment_id
+                    && caption.user_id == user_id
+                    && caption.text == expected_text
+                    && caption.is_final
+            }) else {
+                return Ok((None, Change::None));
+            };
+            caption.translations.extend(translations);
+            let caption = caption.clone();
+            Ok((Some(caption.clone()), Change::Caption(room_id, caption)))
+        })
+        .await
+    }
+
     pub async fn caption_rooms(&self) -> Vec<CaptionRoom> {
         let inner = self.inner.read().await;
         let now = now_secs();

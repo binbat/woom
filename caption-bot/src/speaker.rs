@@ -22,8 +22,8 @@ use uuid::Uuid;
 use crate::audio::{Chunker, OpusToPcm};
 use crate::stt::{ServerMessage, SttConnector, SttReceiver, SttSender};
 use crate::whep::WhepSubscriber;
-use crate::woom::{CaptionCorrector, CaptionSegment, CaptionTranslator, WoomClient};
-use crate::{Config, SpeakerKey, TranslationTargets};
+use crate::woom::{CaptionCorrector, CaptionSegment, WoomClient};
+use crate::{Config, SpeakerKey};
 
 /// PCM frame sent to the STT server: 100 ms of 16 kHz mono s16le.
 const PCM_CHUNK_BYTES: usize = 1600 * 2;
@@ -43,8 +43,6 @@ pub async fn run(
     woom: WoomClient,
     stt: Arc<dyn SttConnector>,
     corrector: Option<Arc<CaptionCorrector>>,
-    translator: Option<Arc<CaptionTranslator>>,
-    translation_targets: TranslationTargets,
     cancel: CancellationToken,
 ) {
     let span = info_span!(
@@ -53,18 +51,9 @@ pub async fn run(
         user_id = %key.user_id,
         name = %speaker_name,
     );
-    run_inner(
-        cfg,
-        key,
-        woom,
-        stt,
-        corrector,
-        translator,
-        translation_targets,
-        cancel,
-    )
-    .instrument(span)
-    .await;
+    run_inner(cfg, key, woom, stt, corrector, cancel)
+        .instrument(span)
+        .await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -74,8 +63,6 @@ async fn run_inner(
     woom: WoomClient,
     stt: Arc<dyn SttConnector>,
     corrector: Option<Arc<CaptionCorrector>>,
-    translator: Option<Arc<CaptionTranslator>>,
-    translation_targets: TranslationTargets,
     cancel: CancellationToken,
 ) {
     let Some(mut subscriber) = connect_whep_loop(&cfg, &key.user_id, &cancel).await else {
@@ -200,14 +187,6 @@ async fn run_inner(
                             debug!("ignoring empty final transcript");
                         } else {
                             post_caption(&woom, &key, &segment_id, &text, true).await;
-                            spawn_translation(
-                                translator.clone(),
-                                translation_languages(&translation_targets, &key.room_id).await,
-                                woom.clone(),
-                                key.clone(),
-                                segment_id.clone(),
-                                text.clone(),
-                            );
                         }
 
                         let audio = std::mem::take(&mut utterance_pcm);
@@ -228,8 +207,6 @@ async fn run_inner(
                             let correction_id = segment_id.clone();
                             let correction_key = key.clone();
                             let correction_woom = woom.clone();
-                            let correction_translator = translator.clone();
-                            let correction_targets = translation_targets.clone();
                             let zipformer_text = text.clone();
                             if !audio.is_empty() {
                                 tokio::spawn(async move {
@@ -247,18 +224,6 @@ async fn run_inner(
                                                 true,
                                             )
                                             .await;
-                                            spawn_translation(
-                                                correction_translator.clone(),
-                                                translation_languages(
-                                                    &correction_targets,
-                                                    &correction_key.room_id,
-                                                )
-                                                .await,
-                                                correction_woom.clone(),
-                                                correction_key.clone(),
-                                                correction_id.clone(),
-                                                corrected.clone(),
-                                            );
                                         }
                                         Ok(_) => {}
                                         Err(error) => {
@@ -443,53 +408,6 @@ async fn post_caption(
     if let Err(error) = woom.post_caption(&key.room_id, &segment).await {
         warn!(is_final, "posting caption failed (dropped): {error:#}");
     }
-}
-
-fn spawn_translation(
-    translator: Option<Arc<CaptionTranslator>>,
-    languages: Vec<String>,
-    woom: WoomClient,
-    key: SpeakerKey,
-    segment_id: String,
-    text: String,
-) {
-    let Some(translator) = translator else { return };
-    if languages.is_empty() {
-        return;
-    }
-    tokio::spawn(async move {
-        let mut translations = std::collections::HashMap::new();
-        for language in languages {
-            match translator.translate(&text, &language).await {
-                Ok(value) => {
-                    translations.insert(language, value);
-                }
-                Err(error) => warn!("live caption translation failed: {error:#}"),
-            }
-        }
-        if translations.is_empty() {
-            return;
-        }
-        let segment = CaptionSegment {
-            id: segment_id,
-            user_id: key.user_id.clone(),
-            text,
-            translations,
-            is_final: true,
-        };
-        if let Err(error) = woom.post_caption(&key.room_id, &segment).await {
-            warn!("posting live caption translation failed: {error:#}");
-        }
-    });
-}
-
-async fn translation_languages(targets: &TranslationTargets, room_id: &str) -> Vec<String> {
-    targets
-        .read()
-        .await
-        .get(room_id)
-        .cloned()
-        .unwrap_or_default()
 }
 
 fn new_segment_id() -> String {

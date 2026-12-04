@@ -146,6 +146,12 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/room/{roomId}/caption", post(create_caption))
         .route("/caption/streams", get(caption_streams))
+        .route("/caption/ai/correct", post(correct_caption_audio))
+        .route(
+            "/caption/asr",
+            get(crate::caption_ai::stream_asr)
+                .route_layer(middleware::from_fn_with_state(state.clone(), caption_auth)),
+        )
         .route("/room/{roomId}/events", get(room_events))
         .route(
             "/room/{roomId}/records/{meetingNo}/playback/{*path}",
@@ -1434,7 +1440,7 @@ struct CaptionRequest {
     is_final: bool,
 }
 
-fn caption_token_error(state: &AppState, headers: &HeaderMap) -> Option<Response> {
+pub(crate) fn caption_token_error(state: &AppState, headers: &HeaderMap) -> Option<Response> {
     let Some(expected_token) = state.cfg.caption_token.as_deref() else {
         return Some(StatusCode::NOT_FOUND.into_response());
     };
@@ -1442,6 +1448,18 @@ fn caption_token_error(state: &AppState, headers: &HeaderMap) -> Option<Response
         return Some(error(StatusCode::UNAUTHORIZED, "invalid caption token"));
     }
     None
+}
+
+async fn caption_auth(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+    next: Next,
+) -> Response {
+    if let Some(response) = caption_token_error(&state, &headers) {
+        return response;
+    }
+    next.run(request).await
 }
 
 async fn create_caption(
@@ -1471,6 +1489,19 @@ async fn create_caption(
         .id
         .map(|id| id.chars().take(MAX_CAPTION_ID_LEN).collect::<String>())
         .filter(|id| !id.is_empty());
+    let translations = body.translations.unwrap_or_default();
+    let translation_languages = if body.is_final && translations.is_empty() {
+        state
+            .store
+            .caption_rooms()
+            .await
+            .into_iter()
+            .find(|room| room.room_id == room_id)
+            .map(|room| room.translation_languages)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let _guard = state.write_gate.lock().await;
     match state
         .store
@@ -1479,8 +1510,7 @@ async fn create_caption(
             &user_id,
             segment_id,
             text,
-            body.translations
-                .unwrap_or_default()
+            translations
                 .into_iter()
                 .take(8)
                 .filter_map(|(language, value)| {
@@ -1495,9 +1525,108 @@ async fn create_caption(
     {
         Ok(command) => {
             publish(&state, &command).await;
-            (StatusCode::CREATED, Json(command.value)).into_response()
+            let response_caption = command.value.clone();
+            drop(_guard);
+            if !translation_languages.is_empty() {
+                spawn_live_translations(
+                    state,
+                    room_id,
+                    user_id,
+                    response_caption.id.clone(),
+                    response_caption.text.clone(),
+                    translation_languages,
+                );
+            }
+            (StatusCode::CREATED, Json(response_caption)).into_response()
         }
         Err(error) => store_error(error),
+    }
+}
+
+fn spawn_live_translations(
+    state: AppState,
+    room_id: String,
+    user_id: String,
+    segment_id: String,
+    expected_text: String,
+    languages: Vec<String>,
+) {
+    tokio::spawn(async move {
+        let mut jobs = tokio::task::JoinSet::new();
+        for language in languages.into_iter().take(8) {
+            let state = state.clone();
+            let text = expected_text.clone();
+            jobs.spawn(async move {
+                let result = crate::caption_ai::translate(&state, &text, &language).await;
+                (language, result)
+            });
+        }
+        let mut translations = HashMap::new();
+        while let Some(result) = jobs.join_next().await {
+            match result {
+                Ok((language, Ok(value))) => {
+                    translations.insert(language, value);
+                }
+                Ok((_, Err(error))) => tracing::warn!("live caption translation failed: {error}"),
+                Err(error) => tracing::warn!("live caption translation task failed: {error}"),
+            }
+        }
+        if translations.is_empty() {
+            return;
+        }
+        let _guard = state.write_gate.lock().await;
+        match state
+            .store
+            .update_caption_translations(
+                &room_id,
+                &user_id,
+                &segment_id,
+                &expected_text,
+                translations,
+            )
+            .await
+        {
+            Ok(command) => publish(&state, &command).await,
+            Err(error) => tracing::warn!("saving live caption translations failed: {error}"),
+        }
+    });
+}
+
+async fn correct_caption_audio(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(response) = caption_token_error(&state, &headers) {
+        return response;
+    }
+    // The first four bytes encode the UTF-8 context length, followed by the
+    // context and raw 16 kHz mono s16le PCM. The cloud provider only receives
+    // the audio; context remains available to local correction models.
+    if body.len() < 6 {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "caption correction audio is incomplete",
+        );
+    }
+    let context_len = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
+    let pcm_start = 4usize.saturating_add(context_len);
+    if context_len > 4096 || pcm_start >= body.len() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "caption correction context is invalid",
+        );
+    }
+    if std::str::from_utf8(&body[4..pcm_start]).is_err() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "caption correction context must be UTF-8",
+        );
+    }
+    let context = std::str::from_utf8(&body[4..pcm_start]).unwrap_or_default();
+    match crate::caption_ai::correct_pcm(&state, &body[pcm_start..], context).await {
+        Ok(text) => Json(json!({ "text": text })).into_response(),
+        Err(message) => error(StatusCode::BAD_GATEWAY, &message),
     }
 }
 
