@@ -69,6 +69,13 @@ test.describe('live captions', () => {
           '你好，世界',
           { timeout: 1_000 }
         )
+        await expect(alice.getByTestId('caption-translation-en')).toContainText(
+          'Hello, world',
+          { timeout: 1_000 }
+        )
+        await expect(
+          bob.getByTestId('caption-translation-zh-CN')
+        ).toContainText('你好，世界', { timeout: 1_000 })
       }).toPass({ timeout: 15_000 })
 
       await expect(alice.getByTestId('caption-translation-en')).toContainText(
