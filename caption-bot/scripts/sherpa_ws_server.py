@@ -60,9 +60,15 @@ DEFAULT_MODEL_DIR = "./sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-2
 # Endpoint rules: seconds of trailing silence before an utterance is committed
 # as a final transcript. Tuned snappier than the sherpa-onnx defaults because
 # these transcripts are live captions.
-RULE1_MIN_TRAILING_SILENCE = 1.2  # utterance ended after a decoded sentence
-RULE2_MIN_TRAILING_SILENCE = 0.6  # mid-utterance pause
-RULE3_MIN_UTTERANCE_LENGTH = 20.0  # force-commit very long utterances
+RULE1_MIN_TRAILING_SILENCE = float(
+    os.environ.get("SHERPA_RULE1_MIN_TRAILING_SILENCE", "0.8")
+)  # decoded sentence end
+RULE2_MIN_TRAILING_SILENCE = float(
+    os.environ.get("SHERPA_RULE2_MIN_TRAILING_SILENCE", "0.25")
+)  # mid-utterance pause
+RULE3_MIN_UTTERANCE_LENGTH = float(
+    os.environ.get("SHERPA_RULE3_MIN_UTTERANCE_LENGTH", "20.0")
+)  # force-commit long utterances
 
 
 def _fatal(message):

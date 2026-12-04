@@ -65,6 +65,7 @@ pub struct AppState {
     pub(crate) write_gate: Arc<Mutex<()>>,
     tickets: Arc<Mutex<HashMap<String, EventTicket>>>,
     playback_tickets: Arc<Mutex<HashMap<String, PlaybackTicket>>>,
+    transcription_tasks: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl AppState {
@@ -84,6 +85,7 @@ impl AppState {
             write_gate: Arc::new(Mutex::new(())),
             tickets: Arc::new(Mutex::new(HashMap::new())),
             playback_tickets: Arc::new(Mutex::new(HashMap::new())),
+            transcription_tasks: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
     }
 }
@@ -101,6 +103,10 @@ pub fn router(state: AppState) -> Router {
             delete(remove_participant),
         )
         .route("/room/{roomId}/presence", patch(set_presence))
+        .route(
+            "/room/{roomId}/caption-translation",
+            patch(set_caption_translation),
+        )
         .route("/room/{roomId}/message", post(create_message))
         .route(
             "/room/{roomId}/recording",
@@ -118,6 +124,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/room/{roomId}/records/{meetingNo}/cleanup",
             post(cleanup_transcript),
+        )
+        .route(
+            "/room/{roomId}/records/{meetingNo}/transcription",
+            post(start_audio_transcription),
         )
         .route("/room/{roomId}/events/ticket", post(create_event_ticket))
         .route("/user/records", get(user_records))
@@ -695,6 +705,14 @@ fn transcript_of(captions: &[crate::model::Caption]) -> String {
     transcript
 }
 
+fn transcript_for_record(record: &Record) -> String {
+    if record.audio_transcript.trim().is_empty() {
+        transcript_of(&record.captions)
+    } else {
+        record.audio_transcript.clone()
+    }
+}
+
 fn cap_transcript(mut transcript: String, limit: usize) -> String {
     if transcript.len() > limit {
         let mut start = transcript.len() - limit;
@@ -736,10 +754,11 @@ fn transcript_chunks(transcript: &str, limit: usize) -> Vec<&str> {
     chunks
 }
 
-async fn call_minutes_upstream(
+async fn call_minutes_endpoint(
     state: &AppState,
     base_url: &str,
     model: &str,
+    api_key: Option<&str>,
     system: &str,
     user: &str,
 ) -> Result<String, Box<Response>> {
@@ -760,7 +779,7 @@ async fn call_minutes_upstream(
         .timeout(MINUTES_TIMEOUT)
         .header(header::CONTENT_TYPE, "application/json")
         .body(request.to_string());
-    if let Some(api_key) = state.cfg.minutes_api_key.as_deref() {
+    if let Some(api_key) = api_key {
         upstream = upstream.bearer_auth(api_key);
     }
     let response = upstream.send().await.map_err(|error| {
@@ -801,6 +820,42 @@ async fn call_minutes_upstream(
         })
 }
 
+async fn call_minutes_upstream(
+    state: &AppState,
+    base_url: &str,
+    model: &str,
+    system: &str,
+    user: &str,
+) -> Result<String, Box<Response>> {
+    match call_minutes_endpoint(
+        state,
+        base_url,
+        model,
+        state.cfg.minutes_api_key.as_deref(),
+        system,
+        user,
+    )
+    .await
+    {
+        Ok(content) => Ok(content),
+        Err(primary_error) => {
+            let fallback = match (
+                state.cfg.minutes_fallback_url.as_deref(),
+                state.cfg.minutes_fallback_model.as_deref(),
+                state.cfg.minutes_fallback_api_key.as_deref(),
+            ) {
+                (Some(url), Some(model), Some(api_key)) => Some((url, model, api_key)),
+                _ => None,
+            };
+            let Some((url, model, api_key)) = fallback else {
+                return Err(primary_error);
+            };
+            tracing::warn!("primary meeting AI provider failed; trying fallback provider");
+            call_minutes_endpoint(state, url, model, Some(api_key), system, user).await
+        }
+    }
+}
+
 fn minutes_config(state: &AppState) -> Option<(&str, &str)> {
     match (
         state.cfg.minutes_url.as_deref(),
@@ -824,14 +879,14 @@ async fn generate_artifact(
     let Some((base_url, model)) = minutes_config(state) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if record.captions.is_empty() {
+    let transcript = transcript_for_record(record);
+    if transcript.trim().is_empty() {
         return error(StatusCode::BAD_REQUEST, "no transcript");
     }
     let cached = kind.cached_of(record);
     if !force && !cached.is_empty() {
         return Json(json!({ kind.response_key(): cached, "cached": true })).into_response();
     }
-    let transcript = transcript_of(&record.captions);
     let generated = match kind {
         ArtifactKind::Minutes => {
             call_minutes_upstream(
@@ -934,6 +989,114 @@ async fn cleanup_transcript(
     .await
 }
 
+#[derive(Deserialize)]
+struct TranscriptionQuery {
+    force: Option<bool>,
+}
+
+async fn start_audio_transcription(
+    State(state): State<AppState>,
+    Path((room_id, meeting_no)): Path<(String, String)>,
+    Query(query): Query<TranscriptionQuery>,
+    axum::Extension(user): axum::Extension<UserId>,
+) -> Response {
+    if state.cfg.minutes_url.is_none() && state.cfg.minutes_fallback_api_key.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let record = match state
+        .store
+        .record_for_minutes(&room_id, &meeting_no, &user.0)
+        .await
+    {
+        Ok(record) => record,
+        Err(error) => return store_error(error),
+    };
+    if record.recordings.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "no recordings");
+    }
+    if !query.force.unwrap_or(false) && record.audio_transcription_status == "completed" {
+        return Json(json!({
+            "status": "completed",
+            "audioTranscript": record.audio_transcript,
+            "cached": true,
+        }))
+        .into_response();
+    }
+    let task_key = format!("{}:{}", room_id, meeting_no);
+    let mut tasks = state.transcription_tasks.lock().await;
+    if tasks.contains(&task_key) {
+        return (
+            StatusCode::ACCEPTED,
+            Json(json!({ "status": "processing" })),
+        )
+            .into_response();
+    }
+    if tasks.len() >= 2 {
+        return error(StatusCode::TOO_MANY_REQUESTS, "transcription queue is busy");
+    }
+    if let Err(error) = state
+        .store
+        .update_audio_transcription(
+            &room_id,
+            &meeting_no,
+            "processing",
+            Some(String::new()),
+            None,
+        )
+        .await
+    {
+        return store_error(error);
+    }
+    tasks.insert(task_key.clone());
+    drop(tasks);
+
+    let worker_state = state.clone();
+    tokio::spawn(async move {
+        let result = crate::transcription::transcribe_recordings(&worker_state, &record).await;
+        match result {
+            Ok(transcript) => {
+                if let Err(error) = worker_state
+                    .store
+                    .update_audio_transcription(
+                        &room_id,
+                        &meeting_no,
+                        "completed",
+                        Some(transcript),
+                        None,
+                    )
+                    .await
+                {
+                    tracing::error!("could not save post-meeting transcript: {error}");
+                }
+            }
+            Err(message) => {
+                tracing::warn!("post-meeting audio transcription failed: {message}");
+                let _ = worker_state
+                    .store
+                    .update_audio_transcription(
+                        &room_id,
+                        &meeting_no,
+                        "failed",
+                        None,
+                        Some(message),
+                    )
+                    .await;
+            }
+        }
+        worker_state
+            .transcription_tasks
+            .lock()
+            .await
+            .remove(&task_key);
+    });
+
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "status": "processing" })),
+    )
+        .into_response()
+}
+
 // ---------- presence ----------
 
 async fn set_presence(
@@ -948,6 +1111,29 @@ async fn set_presence(
             publish(&state, &command).await;
             StatusCode::NO_CONTENT.into_response()
         }
+        Err(error) => store_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptionTranslationRequest {
+    enabled: bool,
+    language: String,
+}
+
+async fn set_caption_translation(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+    Json(body): Json<CaptionTranslationRequest>,
+) -> Response {
+    match state
+        .store
+        .set_caption_translation(&room_id, &user.0, body.enabled, &body.language)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => store_error(error),
     }
 }
@@ -1244,6 +1430,7 @@ struct CaptionRequest {
     id: Option<String>,
     user_id: Option<String>,
     text: Option<String>,
+    translations: Option<HashMap<String, String>>,
     is_final: bool,
 }
 
@@ -1287,7 +1474,23 @@ async fn create_caption(
     let _guard = state.write_gate.lock().await;
     match state
         .store
-        .caption(&room_id, &user_id, segment_id, text, body.is_final)
+        .caption_translated(
+            &room_id,
+            &user_id,
+            segment_id,
+            text,
+            body.translations
+                .unwrap_or_default()
+                .into_iter()
+                .take(8)
+                .filter_map(|(language, value)| {
+                    let language = language.chars().take(16).collect::<String>();
+                    let value = value.chars().take(MAX_CAPTION_LEN).collect::<String>();
+                    (!language.is_empty() && !value.trim().is_empty()).then_some((language, value))
+                })
+                .collect(),
+            body.is_final,
+        )
         .await
     {
         Ok(command) => {

@@ -20,6 +20,7 @@ A self-hosted meeting service built on the [Live777](https://github.com/binbat/l
 - Node.js 26 and npm
 - Stable Rust with rustfmt and Clippy
 - Live777/Liveion on port 7777
+- `ffmpeg` for background transcription of recorded meeting audio
 - Docker for the default Liveion service and container builds
 
 Start Liveion:
@@ -99,9 +100,16 @@ preserved.
 | `LOG_READ_TOKEN` | empty | Optional admin token for reading browser diagnostics; at least 32 bytes when set |
 | `CAPTION_TOKEN` | empty | Optional static token enabling the live-captions API used by `caption-bot/`; at least 32 bytes when set |
 | `EVENTS_CABLE` | empty (disabled) | Optional opt-in (any value except empty/`0`/`false`) dual-push of room events over a Live777 cable datachannel alongside SSE; requires the Live777 cable messages API (merged, no release yet — dev compose and CI build a pinned live777 commit) and a single-node Live777 (cables do not bridge liveman cascade nodes) |
-| `MINUTES_URL` | empty | Optional OpenAI-compatible chat-completions base URL (e.g. Ollama `http://localhost:11434/v1`) enabling `POST /room/{id}/records/{meetingNo}/minutes` |
-| `MINUTES_MODEL` | empty | Model name for the minutes endpoint; required when `MINUTES_URL` is set |
-| `MINUTES_API_KEY` | empty | Optional bearer token for the minutes upstream |
+| `QWEN_API_KEY` | empty | Alibaba Cloud Model Studio key. Enables Qwen-backed meeting minutes and transcript cleanup. |
+| `QWEN_API_BASE_URL` | DashScope compatible endpoint when the key is set | OpenAI-compatible API base URL for Qwen text tasks. |
+| `QWEN_TEXT_MODEL` | `qwen-plus` | Model for meeting minutes and transcript cleanup. |
+| `DEEPSEEK_API_KEY` | empty | Enables DeepSeek fallback for meeting minutes and transcript cleanup when Qwen fails. |
+| `MINUTES_FALLBACK_URL` | `https://api.deepseek.com/v1` | OpenAI-compatible fallback base URL. |
+| `MINUTES_FALLBACK_MODEL` | `deepseek-chat` | Fallback model name. |
+| `MINUTES_FALLBACK_API_KEY` | `DEEPSEEK_API_KEY` | Optional explicit fallback bearer key. |
+| `POST_MEETING_ASR_MODEL` | `qwen3-asr-flash` | Qwen audio model for background transcription of archived Live777 recordings. |
+| `POST_MEETING_ASR_FALLBACK_MODEL` | `deepseek-asr` | DeepSeek audio model used when Qwen transcription fails. |
+| `MINUTES_URL` / `MINUTES_MODEL` / `MINUTES_API_KEY` | empty | Legacy override for the primary minutes/cleanup provider; `MINUTES_MODEL` remains required when `MINUTES_URL` is set. |
 | `ADMIN_USER` | empty | Optional admin console username; both `ADMIN_USER` and `ADMIN_PASSWORD` must be set to enable the console |
 | `ADMIN_PASSWORD` | empty | Admin console password; at least 16 bytes when set |
 
@@ -145,7 +153,7 @@ docker compose --profile captions up -d --build
 
 The caption endpoints are disabled when `CAPTION_TOKEN` is unset and never accept an ordinary user JWT.
 
-With `MINUTES_URL`/`MINUTES_MODEL` configured, any meeting participant can generate two LLM artifacts from an archived transcript: Markdown minutes via `POST /room/{roomId}/records/{meetingNo}/minutes`, and a polished transcript (ASR errors fixed, punctuation restored, topic-segmented) via `POST /room/{roomId}/records/{meetingNo}/cleanup`. Each artifact is generated once and cached in the meeting record (`?force=true` regenerates). Any OpenAI-compatible endpoint works — for example DeepSeek (`MINUTES_URL=https://api.deepseek.com/v1`, `MINUTES_MODEL=deepseek-flash`) or a self-hosted Ollama — so transcripts never have to leave your infrastructure.
+With recordings enabled, a meeting participant can start background audio transcription from the meeting history. WOOM fetches the audio-only DASH fragments from Live777, decodes Opus to PCM with `ffmpeg`, sends 25-second WAV chunks to Qwen, and falls back to DeepSeek per chunk when Qwen fails. The job status and transcript are persisted on the meeting record; minutes and transcript cleanup use this recording transcript when available, otherwise they use live captions. With `QWEN_API_KEY` configured, minutes and transcript cleanup use Qwen with DeepSeek fallback as well. Artifacts are cached (`?force=true` regenerates). Existing `MINUTES_*` settings continue to override the primary provider. Audio and transcript text are sent to the configured hosted providers.
 
 ### Admin console
 

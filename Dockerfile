@@ -26,7 +26,7 @@ RUN cargo build --release --locked
 
 FROM alpine:3.23 AS bin
 
-RUN mkdir -p /data
+RUN apk add --no-cache ffmpeg && mkdir -p /data
 
 COPY --from=builder /app/target/release/woom /usr/bin/woom
 

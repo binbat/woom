@@ -12,6 +12,14 @@ pub struct Config {
     pub minutes_url: Option<String>,
     pub minutes_model: Option<String>,
     pub minutes_api_key: Option<String>,
+    /// Audio model used for post-meeting recording transcription.
+    pub asr_model: String,
+    /// Optional secondary OpenAI-compatible endpoint for meeting artifacts.
+    pub minutes_fallback_url: Option<String>,
+    pub minutes_fallback_model: Option<String>,
+    pub minutes_fallback_api_key: Option<String>,
+    /// Audio model for the DeepSeek fallback transcription endpoint.
+    pub asr_fallback_model: String,
     pub admin_user: Option<String>,
     pub admin_password: Option<String>,
     pub events_cable: bool,
@@ -68,9 +76,17 @@ impl fmt::Debug for Config {
             )
             .field("minutes_url", &self.minutes_url)
             .field("minutes_model", &self.minutes_model)
+            .field("asr_model", &self.asr_model)
             .field(
                 "minutes_api_key",
                 &self.minutes_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("minutes_fallback_url", &self.minutes_fallback_url)
+            .field("minutes_fallback_model", &self.minutes_fallback_model)
+            .field("asr_fallback_model", &self.asr_fallback_model)
+            .field(
+                "minutes_fallback_api_key",
+                &self.minutes_fallback_api_key.as_ref().map(|_| "[REDACTED]"),
             )
             .field("admin_user", &self.admin_user)
             .field(
@@ -137,6 +153,40 @@ impl Config {
             Some(key) => Some(key),
             None => None,
         };
+        // Keep the original MINUTES_* variables as an override for existing
+        // deployments. New installs use Qwen as primary and DeepSeek as the
+        // fallback for meeting minutes and post-meeting transcript cleanup.
+        let qwen_api_key = lookup("QWEN_API_KEY").filter(|value| !value.is_empty());
+        let qwen_api_url = lookup("QWEN_API_BASE_URL")
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                qwen_api_key
+                    .as_ref()
+                    .map(|_| "https://dashscope.aliyuncs.com/compatible-mode/v1".to_string())
+            });
+        let qwen_api_enabled = qwen_api_url.is_some();
+        let minutes_url = minutes_url.or(qwen_api_url);
+        let minutes_model = minutes_model.or_else(|| {
+            lookup("QWEN_TEXT_MODEL")
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| qwen_api_enabled.then(|| "qwen-plus".to_string()))
+        });
+        let minutes_api_key = minutes_api_key.or(qwen_api_key);
+        let minutes_fallback_url = lookup("MINUTES_FALLBACK_URL")
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| Some("https://api.deepseek.com/v1".to_string()));
+        let minutes_fallback_model = lookup("MINUTES_FALLBACK_MODEL")
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| Some("deepseek-chat".to_string()));
+        let minutes_fallback_api_key = lookup("MINUTES_FALLBACK_API_KEY")
+            .filter(|value| !value.is_empty())
+            .or_else(|| lookup("DEEPSEEK_API_KEY").filter(|value| !value.is_empty()));
+        let asr_model = lookup("POST_MEETING_ASR_MODEL")
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "qwen3-asr-flash".to_string());
+        let asr_fallback_model = lookup("POST_MEETING_ASR_FALLBACK_MODEL")
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "deepseek-asr".to_string());
         let admin_user = match lookup("ADMIN_USER") {
             Some(user) if user.is_empty() => None,
             Some(user) if user.trim().is_empty() => return Err(ConfigError::WeakAdminConfig),
@@ -170,6 +220,11 @@ impl Config {
             minutes_url,
             minutes_model,
             minutes_api_key,
+            asr_model,
+            minutes_fallback_url,
+            minutes_fallback_model,
+            minutes_fallback_api_key,
+            asr_fallback_model,
             admin_user,
             admin_password,
             events_cable,
@@ -308,6 +363,32 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cfg.minutes_api_key, None);
+    }
+
+    #[test]
+    fn qwen_and_deepseek_meeting_ai_providers_are_configured_independently() {
+        let secret = ("SECRET", "0123456789abcdef0123456789abcdef");
+        let cfg = config(&[
+            secret,
+            ("QWEN_API_KEY", "qwen-test-key"),
+            ("DEEPSEEK_API_KEY", "deepseek-test-key"),
+        ])
+        .unwrap();
+        assert_eq!(
+            cfg.minutes_url.as_deref(),
+            Some("https://dashscope.aliyuncs.com/compatible-mode/v1")
+        );
+        assert_eq!(cfg.minutes_model.as_deref(), Some("qwen-plus"));
+        assert_eq!(cfg.minutes_api_key.as_deref(), Some("qwen-test-key"));
+        assert_eq!(
+            cfg.minutes_fallback_url.as_deref(),
+            Some("https://api.deepseek.com/v1")
+        );
+        assert_eq!(cfg.minutes_fallback_model.as_deref(), Some("deepseek-chat"));
+        assert_eq!(
+            cfg.minutes_fallback_api_key.as_deref(),
+            Some("deepseek-test-key")
+        );
     }
 
     #[test]

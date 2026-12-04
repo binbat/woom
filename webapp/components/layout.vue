@@ -13,6 +13,7 @@ import {
   type RoomSnapshot,
   type Stream,
   StreamState,
+  setCaptionTranslation,
   setPresence,
 } from '../lib/api'
 import { t } from '../lib/i18n'
@@ -277,6 +278,19 @@ let restorePromise: Promise<void> | undefined
 let sseOpenedOnce = false
 let lastMuteAllAt: number | null = null
 
+watch(
+  [
+    () => meetingJoined.value,
+    () => setting.captionTranslationEnabled,
+    () => setting.captionLanguage,
+  ],
+  ([joined, enabled, language]) => {
+    if (joined && active)
+      void setCaptionTranslation(props.meetingId, enabled, language)
+  },
+  { immediate: true }
+)
+
 const isCurrent = (generation: number) => active && generation === lifecycle
 
 // shared dispatch for both room-event transports (SSE and cable): per-room
@@ -480,6 +494,8 @@ const restoreMeeting = (): Promise<void> => {
 const heartbeatPresence = async () => {
   if (!navigator.onLine) return
   const generation = lifecycle
+  if (setting.captionTranslationEnabled)
+    void setCaptionTranslation(props.meetingId, true, setting.captionLanguage)
   const present = await setPresence(props.meetingId, whip.value.userStatus)
   if (isCurrent(generation) && !present) await restoreMeeting()
 }

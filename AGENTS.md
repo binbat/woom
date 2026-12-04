@@ -31,14 +31,17 @@ WOOM is a self-hosted meeting service built on the
   events when full — loss converges via the full-state snapshots. Live-subtitle `caption`
   events share the same revision counter: partial segments are ephemeral,
   final segments persist per meeting (capped at 2000) and archive into
-  records. Records also cache LLM artifacts generated from the transcript:
-  `minutes` and `polishedTranscript` (`POST .../records/{no}/minutes` and
-  `/cleanup`, `?force=true` regenerates).
+  records. Records also cache LLM artifacts and background ASR generated from
+  recorded audio: `minutes`, `polishedTranscript`, and `audioTranscript`
+  (`POST .../records/{no}/minutes`, `/cleanup`, and `/transcription`). Audio
+  transcription runs in a background task, decodes Live777 DASH audio with
+  `ffmpeg`, uses Qwen with DeepSeek fallback, and persists task status; minutes
+  and cleanup prefer it when present. `?force=true` regenerates cached text.
 - `src/store.rs` — Atomic domain commands and a single-process durable JSON
   store. Rooms, meeting instances, participants, chat, final caption
   segments and archived records are persisted with clone-on-write and
-  atomic file replacement. The data file is versioned (currently 3);
-  version 1 and 2 files are migrated on open. Presence is ephemeral with a
+  atomic file replacement. The data file is versioned (currently 4);
+  versions 1–3 are migrated on open. Presence is ephemeral with a
   45s TTL; participant offline reclamation uses a separate 24h TTL.
   `DATA_FILE=:memory:` is available for tests. Do not run multiple
   processes against one JSON file.
@@ -50,8 +53,11 @@ WOOM is a self-hosted meeting service built on the
   `EVENTS_CABLE` (unset/empty/`0`/`false` = off) dual-pushing room events
   over a Live777 cable datachannel (requires the cable messages API, on
   live777 main until 0.11.0 releases), and optional
-  `MINUTES_URL`/`MINUTES_MODEL`/`MINUTES_API_KEY` enabling LLM meeting
-  minutes through any OpenAI-compatible endpoint, and optional paired
+  `QWEN_API_KEY`/`QWEN_API_BASE_URL`/`QWEN_TEXT_MODEL` enabling Qwen meeting
+  minutes and transcript cleanup, optional DeepSeek fallback via
+  `DEEPSEEK_API_KEY` or `MINUTES_FALLBACK_*`, legacy `MINUTES_*` primary
+  overrides, post-meeting audio model selection via
+  `POST_MEETING_ASR_MODEL`/`POST_MEETING_ASR_FALLBACK_MODEL`, and optional paired
   `ADMIN_USER` + `ADMIN_PASSWORD` enabling the admin console. Never log
   secrets, JWTs, SSE ticket query strings or room passwords.
 - Admin console: `/admin` (SPA page) + `/api/admin/*` (API), both 404 while
@@ -118,7 +124,23 @@ WOOM is a self-hosted meeting service built on the
   vendored (built via cmake, statically linked — no system libopus needed).
   The bot and the reference STT server have their own Dockerfiles and a
   `captions` compose profile. Biome/ESLint exclude `caption-bot/`; format,
-  lint and test it with cargo inside that directory.
+  lint and test it with cargo inside that directory. By default, a local
+  int8 Paraformer service revises each finalized PCM utterance asynchronously
+  by default (provisional prefix revisions are opt-in via
+  `CAPTION_CORRECTION_INTERVAL_MS`); revisions reuse the Zipformer caption id,
+  and the store replaces matching
+  final segments so meeting archives do not contain duplicate lines. The
+  captions compose profile routes live recognition through Qwen Fun-ASR-Realtime
+  with sherpa-onnx Zipformer fallback; final captions can be translated through
+  the Qwen text API with optional DeepSeek fallback. Live translation is off
+  by default; participants opt in and the bot translates only the unique
+  target languages requested in each meeting. Each attendee chooses which
+  available translation to display in their personal settings, and
+  translations are attached to the caption event and archive record. Qwen
+  correction falls back to local sherpa-onnx Paraformer. Set
+  `CAPTION_CORRECTOR_URL=off` to disable correction, or point it at the local
+  MLX Qwen adapter (`qwen_corrector_server.py`) or DashScope/OpenAI-compatible
+  Qwen API adapter (`qwen_api_corrector_server.py`).
 - `tests/` — Playwright E2E tests, see below.
 
 ## Build and run

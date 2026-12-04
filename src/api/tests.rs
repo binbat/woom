@@ -54,6 +54,11 @@ fn test_config(live777_url: &str) -> Config {
         minutes_url: None,
         minutes_model: None,
         minutes_api_key: None,
+        asr_model: "qwen3-asr-flash".to_string(),
+        minutes_fallback_url: None,
+        minutes_fallback_model: None,
+        minutes_fallback_api_key: None,
+        asr_fallback_model: "deepseek-asr".to_string(),
         admin_user: None,
         admin_password: None,
         events_cable: false,
@@ -896,6 +901,11 @@ async fn event_stream_recovers_a_full_snapshot_after_lag() {
         minutes_url: None,
         minutes_model: None,
         minutes_api_key: None,
+        asr_model: "qwen3-asr-flash".to_string(),
+        minutes_fallback_url: None,
+        minutes_fallback_model: None,
+        minutes_fallback_api_key: None,
+        asr_fallback_model: "deepseek-asr".to_string(),
         admin_user: None,
         admin_password: None,
         events_cable: false,
@@ -1122,6 +1132,25 @@ async fn caption_is_broadcast_with_server_filled_name_and_timestamp() {
     assert_eq!(payload["caption"]["id"], caption_id);
     assert_eq!(payload["caption"]["text"], "hello world");
     assert_eq!(payload["caption"]["isFinal"], true);
+
+    let translated = post_caption(
+        &client,
+        &server,
+        &room_id,
+        json!({
+            "id": caption_id,
+            "userId": owner.stream_id,
+            "text": "hello world",
+            "translations": { "en": "Hello world" },
+            "isFinal": true,
+        }),
+    )
+    .await;
+    assert_eq!(translated.status(), ReqwestStatus::CREATED);
+    assert_eq!(
+        translated.json::<Value>().await.unwrap()["translations"]["en"],
+        "Hello world"
+    );
 }
 
 #[tokio::test]
@@ -1308,6 +1337,7 @@ async fn caption_streams_lists_audio_speakers_for_rooms_with_meetings() {
     let rooms = body["rooms"].as_array().unwrap();
     assert_eq!(rooms.len(), 2);
     let room = rooms.iter().find(|room| room["roomId"] == room_id).unwrap();
+    assert!(room["translationLanguages"].as_array().unwrap().is_empty());
     let speakers = room["speakers"].as_array().unwrap();
     assert_eq!(speakers.len(), 1);
     assert_eq!(speakers[0]["userId"], owner.stream_id);
@@ -1317,7 +1347,60 @@ async fn caption_streams_lists_audio_speakers_for_rooms_with_meetings() {
         .find(|room| room["roomId"] == other_room)
         .unwrap();
     assert!(quiet["speakers"].as_array().unwrap().is_empty());
+    assert!(quiet["translationLanguages"].as_array().unwrap().is_empty());
     assert!(rooms.iter().all(|room| room["roomId"] != lobby_room));
+
+    for (user, language) in [(&owner, "en"), (&guest, "zh-CN")] {
+        let response = bearer(
+            client.patch(format!(
+                "{}/room/{room_id}/caption-translation",
+                server.origin
+            )),
+            user,
+        )
+        .json(&json!({ "enabled": true, "language": language }))
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(response.status(), ReqwestStatus::NO_CONTENT);
+    }
+    let body = get_caption_streams(&client, &server)
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let room = body["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|room| room["roomId"] == room_id)
+        .unwrap();
+    assert_eq!(room["translationLanguages"], json!(["en", "zh-CN"]));
+
+    let response = bearer(
+        client.patch(format!(
+            "{}/room/{room_id}/caption-translation",
+            server.origin
+        )),
+        &owner,
+    )
+    .json(&json!({ "enabled": false, "language": "en" }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::NO_CONTENT);
+    let body = get_caption_streams(&client, &server)
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let room = body["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|room| room["roomId"] == room_id)
+        .unwrap();
+    assert_eq!(room["translationLanguages"], json!(["zh-CN"]));
 }
 
 #[tokio::test]

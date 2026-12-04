@@ -9,6 +9,7 @@ mod proxy;
 mod recorder;
 mod spa;
 mod store;
+mod transcription;
 
 use std::sync::Arc;
 
