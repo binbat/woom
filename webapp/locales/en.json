@@ -1,4 +1,12 @@
 {
+  "meeting_layout": "Meeting layout",
+  "layout_auto": "Auto",
+  "layout_grid": "Grid",
+  "layout_speaker": "Speaker",
+  "pin_participant": "Pin {name}",
+  "unpin_participant": "Unpin {name}",
+  "focus_participant": "Main participant",
+  "automatic_focus": "Automatic focus",
   "meeting_records": "Meeting records",
   "refresh": "Refresh",
   "no_meeting_records_yet": "No meeting records yet",

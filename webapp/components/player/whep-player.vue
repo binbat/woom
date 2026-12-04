@@ -6,18 +6,31 @@ import { registerPresentation, unregisterPresentation } from '../../store/atoms'
 import SvgVideo from '../svg/video.vue'
 import useWhepClient from '../use/whep'
 import Detail from './detail.vue'
+import Pin from './pin.vue'
 import Player from './player.vue'
 
 const props = defineProps<{
+  pinned?: boolean
+  showScreen?: boolean
   streamId: string
   userStatus: Stream
   width: string
   videoEnabled: boolean
   videoOverridden: boolean
 }>()
-const emit = defineEmits<{ toggleVideo: [] }>()
+const emit = defineEmits<{
+  toggleVideo: []
+  togglePin: []
+  streamChange: [stream: MediaStream]
+}>()
 
 const whep = useWhepClient(props.streamId)
+
+watch(
+  () => whep.value.stream,
+  stream => emit('streamChange', stream),
+  { immediate: true }
+)
 
 watch(
   () => props.videoEnabled,
@@ -79,8 +92,9 @@ watch(
 </script>
 
 <template>
-  <div class="relative flex flex-col" data-testid="video-tile">
-    <Player :stream="whep.stream" :muted="false" :width="width" :audio="userStatus.audio" :video="videoEnabled && userStatus.video && !userStatus.screen" :self="false" :name="userStatus.name" :show-avatar-name="videoEnabled" :disabled-tip="!videoEnabled && userStatus.video ? t('audio_only') : undefined" />
+  <div class="relative flex flex-col" data-testid="video-tile" :data-stream-id="streamId">
+    <Player :stream="whep.stream" :muted="false" :width="width" :audio="userStatus.audio" :video="videoEnabled && userStatus.video && (!userStatus.screen || showScreen)" :self="false" :name="userStatus.name" :show-avatar-name="videoEnabled" :disabled-tip="!videoEnabled && userStatus.video ? t('audio_only') : undefined" />
+    <Pin :pinned="pinned" :name="userStatus.name" @toggle="emit('togglePin')" />
     <Detail :stream-id="streamId" :conn-status="whep.connStatus" :user-status="userStatus" :restart="whep.restart" />
     <div
       v-if="whep.playbackIssue"

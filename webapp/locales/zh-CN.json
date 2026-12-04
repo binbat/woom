@@ -1,4 +1,12 @@
 {
+  "meeting_layout": "会议布局",
+  "layout_auto": "自动",
+  "layout_grid": "网格",
+  "layout_speaker": "演讲者",
+  "pin_participant": "固定 {name}",
+  "unpin_participant": "取消固定 {name}",
+  "focus_participant": "主画面参会者",
+  "automatic_focus": "自动选择主画面",
   "meeting_records": "会议记录",
   "refresh": "刷新",
   "no_meeting_records_yet": "暂无会议记录",
