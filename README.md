@@ -103,7 +103,7 @@ preserved.
 | `MINUTES_MODEL` | empty | Model name for the minutes endpoint; required when `MINUTES_URL` is set |
 | `MINUTES_API_KEY` | empty | Optional bearer token for the minutes upstream |
 | `ADMIN_USER` | empty | Optional admin console username; both `ADMIN_USER` and `ADMIN_PASSWORD` must be set to enable the console |
-| `ADMIN_PASSWORD` | empty | Admin console password; at least 16 bytes when set |
+| `ADMIN_PASSWORD` | empty | Admin console password; must not be blank when set |
 
 WOOM requires membership authorization for room events, chat, presence and media signaling. Room passwords and secrets are never included in API responses or startup logs.
 

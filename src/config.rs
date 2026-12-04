@@ -43,7 +43,7 @@ impl fmt::Display for ConfigError {
             }
             Self::WeakAdminConfig => write!(
                 f,
-                "ADMIN_USER and ADMIN_PASSWORD must be set together, with a password of at least 16 bytes"
+                "ADMIN_USER and ADMIN_PASSWORD must be set together and must not be blank"
             ),
         }
     }
@@ -145,7 +145,7 @@ impl Config {
         };
         let admin_password = match lookup("ADMIN_PASSWORD") {
             Some(password) if password.is_empty() => None,
-            Some(password) if password.trim().is_empty() || password.len() < 16 => {
+            Some(password) if password.trim().is_empty() => {
                 return Err(ConfigError::WeakAdminConfig)
             }
             Some(password) => Some(password),
@@ -332,17 +332,17 @@ mod tests {
             Some(ConfigError::WeakAdminConfig)
         );
 
-        // Blank user / short or blank password are rejected.
-        for (user, password) in [
-            ("  ", "0123456789abcdef"),
-            ("admin", "   "),
-            ("admin", "short"),
-        ] {
+        // Blank user or password are rejected.
+        for (user, password) in [("  ", "0123456789abcdef"), ("admin", "   ")] {
             assert_eq!(
                 config(&[secret, ("ADMIN_USER", user), ("ADMIN_PASSWORD", password)]).err(),
                 Some(ConfigError::WeakAdminConfig)
             );
         }
+
+        let short =
+            config(&[secret, ("ADMIN_USER", "admin"), ("ADMIN_PASSWORD", "short")]).unwrap();
+        assert_eq!(short.admin_password.as_deref(), Some("short"));
 
         let cfg = config(&[
             secret,
