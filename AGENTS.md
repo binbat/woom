@@ -35,9 +35,11 @@ WOOM is a self-hosted meeting service built on the
   recorded audio: `minutes`, `polishedTranscript`, and `audioTranscript`
   (`POST .../records/{no}/minutes`, `/cleanup`, and `/transcription`). Audio
   transcription runs in a background task, extracts Live777 DASH Opus packets
-  with `mp4-atom` and remuxes 25-second Ogg/Opus chunks in Rust, uses Qwen with
+  with `mp4-atom` and remuxes up to 5-second Ogg/Opus chunks with timestamps in Rust, uses Qwen with
   DeepSeek fallback (no local decoder or ffmpeg), and persists task status; minutes
-  and cleanup prefer it when present. `?force=true` regenerates cached text.
+  and cleanup prefer it when present. Chunks are merged by meeting time (not
+  word timestamps). Transcript updates invalidate text artifacts and guard
+  against stale in-flight generation. `?force=true` regenerates cached text.
 - `src/store.rs` — Atomic domain commands and a single-process durable JSON
   store. Rooms, meeting instances, participants, chat, final caption
   segments and archived records are persisted with clone-on-write and
@@ -116,7 +118,9 @@ WOOM is a self-hosted meeting service built on the
   uses Earshot VAD on a decoded side copy, streams original Ogg/Opus through
   WOOM's authenticated `/caption/asr`, and posts captions. VAD defaults to
   300 ms pre-roll, 64 ms onset and 800 ms silence. Speech tasks buffer up to
-  10 seconds while connecting/flushing. Provider keys and model logic are absent.
+  10 seconds while connecting. Stopped ASR sessions drain independently of the
+  next utterance (15 s, max 16 per speaker). Discovery/posts bind to a meeting
+  number so late results cannot cross meetings. Provider keys and model logic are absent.
   Revised events reuse the same segment ID and release deferred translation;
   disconnect recovery releases pending original finals. Opus is vendored via
   CMake. Run cargo fmt, Clippy and tests in this separate workspace.
@@ -129,7 +133,13 @@ WOOM is a self-hosted meeting service built on the
   reuse segment IDs and finish before translation. Optional local Qwen Python
   scripts live here. Native services need neither Python nor FFmpeg. Local
   model ports are trusted-network interfaces; gateway routes require AI token.
-  Run fmt, Clippy, default and no-default-feature tests separately. See README
+  MINUTES overrides affect meeting text only, never speech or translation.
+  Per-meeting DashScope hotword tables persist in WOOM_AI_VOCABULARY_FILE;
+  registration happens outside the audio path and ended tables are pruned.
+  Local Paraformer ignores contextual hints. `src/asr_keywords.rs` schedules
+  terminology extraction every 30 s from changed final captions; owner manual
+  terms take priority. Run fmt, Clippy, default and no-default-feature tests
+  separately. See README
   for API, environment variables and opt-in real-model tests.
 - `crates/woom-audio/` — Shared pure Rust Opus duration parsing, Ogg streaming
   muxing/validation and bounded utterance buffers. The root Rust workspace

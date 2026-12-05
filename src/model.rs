@@ -28,10 +28,26 @@ pub struct Meeting {
     pub started_at: i64,
     pub ended_at: Option<i64>,
     pub max_concurrent: usize,
+    #[serde(default)]
+    pub asr_keywords: Vec<String>,
+    #[serde(default)]
+    pub generated_asr_keywords: Vec<String>,
     /// When the owner last started recording; `None` means not recording.
     /// Default keeps pre-recording data files loadable.
     #[serde(default)]
     pub recording_at: Option<i64>,
+}
+
+impl Meeting {
+    pub fn merged_asr_keywords(&self) -> Vec<String> {
+        woom_ai::normalize_keywords(
+            self.asr_keywords
+                .iter()
+                .chain(&self.generated_asr_keywords)
+                .cloned()
+                .collect(),
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -107,6 +123,7 @@ pub struct CaptionSpeaker {
 #[serde(rename_all = "camelCase")]
 pub struct CaptionRoom {
     pub room_id: String,
+    pub meeting_no: String,
     pub speakers: Vec<CaptionSpeaker>,
     /// Unique target languages requested by active participants.
     #[serde(default)]
@@ -128,6 +145,17 @@ pub struct RecordingInfo {
     /// `None` while the recording is (or was believed) still in flight;
     /// Live777 finalizes the files asynchronously when a stream stops
     pub ended_at: Option<i64>,
+}
+
+/// Recording ASR chunk aligned to the meeting clock (milliseconds from start).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioTranscriptSegment {
+    pub user_id: String,
+    pub name: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
 }
 
 /// Archived meeting: the "meeting record" listed in history.
@@ -155,6 +183,13 @@ pub struct Record {
     /// ASR regenerated from the meeting's recorded audio.
     #[serde(default)]
     pub audio_transcript: String,
+    #[serde(default)]
+    pub audio_transcript_segments: Vec<AudioTranscriptSegment>,
+    #[serde(default)]
+    pub asr_keywords: Vec<String>,
+    /// Bumped when the transcript source changes, including regeneration.
+    #[serde(default)]
+    pub transcript_revision: u64,
     /// idle, processing, completed, failed, or interrupted.
     #[serde(default)]
     pub audio_transcription_status: String,

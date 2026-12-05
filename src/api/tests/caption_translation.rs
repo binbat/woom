@@ -18,8 +18,8 @@ async fn translation_waits_for_correction_even_when_text_is_unchanged() {
         .await;
         let mut cfg = test_config("http://127.0.0.1:9");
         cfg.caption_token = Some(TEST_CAPTION_TOKEN.to_string());
-        cfg.ai.minutes_url = Some(upstream.origin.clone());
-        cfg.ai.minutes_api_key = Some("translation-test-key".to_string());
+        cfg.ai.qwen_url = Some(upstream.origin.clone());
+        cfg.ai.qwen_api_key = Some("translation-test-key".to_string());
         let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
         let server = serve(router(state.clone())).await;
         let client = reqwest::Client::new();

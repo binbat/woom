@@ -1,6 +1,8 @@
 //! Meeting AI providers and their independent HTTP/WebSocket service.
 mod client;
 mod config;
+mod keywords;
+pub use keywords::{normalize as normalize_keywords, SpeechHints};
 #[cfg(feature = "local-speech")]
 pub mod local;
 mod providers;

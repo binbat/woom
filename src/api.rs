@@ -114,6 +114,7 @@ pub fn router(state: AppState) -> Router {
             "/room/{roomId}/caption-translation",
             patch(set_caption_translation),
         )
+        .route("/room/{roomId}/asr-keywords", patch(set_asr_keywords))
         .route("/room/{roomId}/message", post(create_message))
         .route(
             "/room/{roomId}/recording",
@@ -836,6 +837,7 @@ async fn generate_artifact(
             &record.meeting_no,
             kind.store_artifact(),
             content.clone(),
+            record.transcript_revision,
         )
         .await
     {
@@ -950,13 +952,7 @@ async fn start_audio_transcription(
     }
     if let Err(error) = state
         .store
-        .update_audio_transcription(
-            &room_id,
-            &meeting_no,
-            "processing",
-            Some(String::new()),
-            None,
-        )
+        .update_audio_transcription(&room_id, &meeting_no, "processing", None, None, None)
         .await
     {
         return store_error(error);
@@ -968,7 +964,7 @@ async fn start_audio_transcription(
     tokio::spawn(async move {
         let result = crate::transcription::transcribe_recordings(&worker_state, &record).await;
         match result {
-            Ok(transcript) => {
+            Ok((transcript, segments)) => {
                 if let Err(error) = worker_state
                     .store
                     .update_audio_transcription(
@@ -977,6 +973,7 @@ async fn start_audio_transcription(
                         "completed",
                         Some(transcript),
                         None,
+                        Some(segments),
                     )
                     .await
                 {
@@ -993,6 +990,7 @@ async fn start_audio_transcription(
                         "failed",
                         None,
                         Some(message),
+                        None,
                     )
                     .await;
             }
@@ -1341,6 +1339,7 @@ const MAX_CAPTION_ID_LEN: usize = 64;
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct CaptionRequest {
+    meeting_no: Option<String>,
     id: Option<String>,
     user_id: Option<String>,
     text: Option<String>,
@@ -1414,6 +1413,14 @@ async fn create_caption(
             Vec::new()
         };
     let _guard = state.write_gate.lock().await;
+    // Ending/rejoining a room must not attach a slow revision from the old
+    // meeting to the new one. Meeting transitions use this same write gate.
+    if let Some(expected) = body.meeting_no.as_deref() {
+        let current = state.store.keyword_context(&room_id).await;
+        if current.is_none_or(|(meeting, _)| meeting.meeting_no != expected) {
+            return error(StatusCode::CONFLICT, "caption belongs to an ended meeting");
+        }
+    }
     match state
         .store
         .caption_translated(
@@ -1949,3 +1956,44 @@ async fn room_events(
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeywordRequest {
+    meeting_no: String,
+    keywords: Vec<String>,
+}
+async fn set_asr_keywords(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+    Json(body): Json<KeywordRequest>,
+) -> Response {
+    if body.keywords.len() > 32
+        || body
+            .keywords
+            .iter()
+            .any(|s| s.chars().count() > 40 || s.chars().any(char::is_control))
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "at most 32 keywords, each at most 40 characters",
+        );
+    }
+    match state
+        .store
+        .set_asr_keywords(&room_id, &body.meeting_no, Some(&user.0), body.keywords)
+        .await
+    {
+        Ok(()) => {
+            if let Some((meeting, _)) = state.store.keyword_context(&room_id).await {
+                let ai = state.ai.clone();
+                tokio::spawn(async move {
+                    let _ = ai.set_keywords(crate::asr_keywords::hints(&meeting)).await;
+                });
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => store_error(e),
+    }
+}

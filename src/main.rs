@@ -1,4 +1,5 @@
 mod api;
+mod asr_keywords;
 mod cable;
 mod caption_ai;
 mod config;
@@ -37,6 +38,7 @@ async fn main() {
             .unwrap_or_else(|error| panic!("failed to open data file: {error}")),
     );
     let state = AppState::new(store, events::new_bus(), cfg.clone());
+    asr_keywords::spawn(state.clone());
 
     {
         let state = state.clone();

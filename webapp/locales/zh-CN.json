@@ -1,4 +1,9 @@
 {
+  "asr_keywords": "会议识别关键词",
+  "asr_keywords_hint": "人名和专业术语，用逗号分隔，最多 32 个",
+  "asr_keywords_auto": "自动提取",
+  "asr_keywords_save": "保存关键词",
+  "asr_keywords_saved": "已保存，将用于后续语音",
   "meeting_layout": "会议布局",
   "layout_auto": "自动",
   "layout_grid": "网格",

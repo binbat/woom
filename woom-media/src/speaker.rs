@@ -107,10 +107,12 @@ async fn run_inner(
                             }
                         }
                         ServerMessage::Final { text, segment_id: id, defer_translation } => {
-                            throttle.on_final();flush_at=None;
                             let id=id.unwrap_or_else(||segment_id.clone());
+                            if id == segment_id {
+                                throttle.on_final();flush_at=None;
+                                segment_id=new_segment_id();
+                            }
                             if !text.trim().is_empty(){post_caption(&woom,&key,&id,text.trim(),true,defer_translation).await;}
-                            segment_id=new_segment_id();
                         }
                         ServerMessage::Revised { text, segment_id: id } => {
                             if !text.trim().is_empty(){post_caption(&woom,&key,&id,text.trim(),true,false).await;}
@@ -183,6 +185,7 @@ async fn post_caption(
     defer_translation: bool,
 ) {
     let segment = CaptionSegment {
+        meeting_no: key.meeting_no.clone(),
         id: segment_id.to_string(),
         user_id: key.user_id.clone(),
         text: text.to_string(),

@@ -3,18 +3,25 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
+pub(crate) const CORRECTION_TIMEOUT: Duration = Duration::from_secs(8);
+const CORRECTION_ATTEMPT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub struct Engine {
     pub cfg: Config,
     pub http: reqwest::Client,
+    pub(crate) vocabulary_updates: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) vocabularies: crate::keywords::Vocabularies,
     pub(crate) correction_capacity: Arc<Semaphore>,
 }
 impl Engine {
     pub fn new(cfg: Config) -> Self {
+        let vocabularies = crate::keywords::load(cfg.vocabulary_file.as_deref());
         Self {
             cfg,
             http: reqwest::Client::new(),
+            vocabularies: Arc::new(tokio::sync::Mutex::new(vocabularies)),
+            vocabulary_updates: Default::default(),
             correction_capacity: Arc::new(Semaphore::new(2)),
         }
     }
@@ -104,15 +111,27 @@ impl Engine {
         )
     }
     pub async fn translate(&self, text: &str, language: &str) -> Result<String, String> {
-        self.complete(&format!("Translate this meeting caption into {language}. Preserve names and meaning. Return only the translation."),text).await
+        let mut cfg = self.cfg.clone();
+        cfg.minutes_url = cfg.qwen_url.clone();
+        cfg.minutes_api_key = cfg.qwen_api_key.clone();
+        cfg.minutes_model = Some(cfg.translation_model.clone());
+        cfg.minutes_fallback_url = cfg.deepseek_url.clone();
+        cfg.minutes_fallback_api_key = cfg.deepseek_api_key.clone();
+        cfg.minutes_fallback_model = Some("deepseek-chat".into());
+        Engine { cfg, ..self.clone() }.complete(&format!("Translate this meeting caption into {language}. Preserve names and meaning. Return only the translation."),text).await
     }
     pub async fn correct(&self, ogg: &[u8], context: &str) -> Result<String, String> {
-        woom_audio::validate_ogg(ogg, 30).map_err(|e| e.to_string())?;
-        let _permit = self
-            .correction_capacity
-            .acquire()
+        tokio::time::timeout(CORRECTION_TIMEOUT, self.correct_bounded(ogg, context))
             .await
-            .map_err(|_| "correction service stopped")?;
+            .map_err(|_| "correction deadline exceeded".to_string())?
+    }
+    async fn correct_bounded(&self, ogg: &[u8], context: &str) -> Result<String, String> {
+        woom_audio::validate_ogg(ogg, 30).map_err(|e| e.to_string())?;
+        let _permit =
+            tokio::time::timeout(Duration::from_secs(1), self.correction_capacity.acquire())
+                .await
+                .map_err(|_| "correction queue busy")?
+                .map_err(|_| "correction service stopped")?;
         let Some(url) = self.cfg.corrector_url.as_deref() else {
             return Ok(String::new());
         };
@@ -125,6 +144,16 @@ impl Engine {
         }
     }
     async fn correct_at(&self, url: &str, ogg: &[u8], context: &str) -> Result<String, String> {
+        tokio::time::timeout(CORRECTION_ATTEMPT, self.correct_request(url, ogg, context))
+            .await
+            .map_err(|_| "correction provider timed out".to_string())?
+    }
+    async fn correct_request(
+        &self,
+        url: &str,
+        ogg: &[u8],
+        context: &str,
+    ) -> Result<String, String> {
         if url == "qwen" {
             return correct_cloud_audio(self, ogg, context).await;
         }
@@ -156,7 +185,14 @@ impl Engine {
         nonempty(body["text"].as_str().unwrap_or_default().to_string())
     }
     pub async fn transcribe(&self, ogg: &[u8]) -> Result<String, String> {
-        transcribe_audio_chunk(self, ogg).await
+        self.transcribe_with_context(ogg, "").await
+    }
+    pub async fn transcribe_with_context(
+        &self,
+        ogg: &[u8],
+        context: &str,
+    ) -> Result<String, String> {
+        transcribe_audio_chunk(self, ogg, context).await
     }
 }
 fn nonempty(text: String) -> Result<String, String> {
@@ -174,8 +210,8 @@ pub async fn correct_cloud_audio(
 ) -> Result<String, String> {
     woom_audio::validate_ogg(ogg, 30).map_err(|error| error.to_string())?;
     let (Some(url), Some(key)) = (
-        state.cfg.minutes_url.as_deref(),
-        state.cfg.minutes_api_key.as_deref(),
+        state.cfg.qwen_url.as_deref(),
+        state.cfg.qwen_api_key.as_deref(),
     ) else {
         return Err("Qwen caption correction is not configured".into());
     };
@@ -232,21 +268,25 @@ fn response_text(payload: &Value) -> String {
 }
 
 const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(120);
-async fn transcribe_audio_chunk(state: &Engine, ogg: &[u8]) -> Result<String, String> {
+async fn transcribe_audio_chunk(
+    state: &Engine,
+    ogg: &[u8],
+    context: &str,
+) -> Result<String, String> {
     woom_audio::validate_ogg(ogg, 120).map_err(|error| error.to_string())?;
     let mut primary_error = None;
     if let (Some(url), Some(model)) = (
-        state.cfg.minutes_url.as_deref(),
+        state.cfg.qwen_url.as_deref(),
         Some(state.cfg.asr_model.as_str()),
     ) {
-        match call_qwen_asr(state, url, model, ogg).await {
+        match call_qwen_asr(state, url, model, ogg, context).await {
             Ok(text) => return Ok(text),
             Err(error) => primary_error = Some(error),
         }
     }
     if let (Some(url), Some(key)) = (
-        state.cfg.minutes_fallback_url.as_deref(),
-        state.cfg.minutes_fallback_api_key.as_deref(),
+        state.cfg.deepseek_url.as_deref(),
+        state.cfg.deepseek_api_key.as_deref(),
     ) {
         tracing::warn!("primary post-meeting ASR failed; trying DeepSeek fallback");
         return call_deepseek_asr(state, url, key, ogg).await;
@@ -259,9 +299,10 @@ async fn call_qwen_asr(
     base_url: &str,
     model: &str,
     ogg: &[u8],
+    context: &str,
 ) -> Result<String, String> {
     let audio = base64::engine::general_purpose::STANDARD.encode(ogg);
-    let body = json!({
+    let mut body = json!({
         "model": model,
         "messages": [{
             "role": "user",
@@ -272,6 +313,12 @@ async fn call_qwen_asr(
         }],
         "stream": false
     });
+    if !context.is_empty() {
+        body["messages"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"role":"system","content":context}));
+    }
     let mut request = state
         .http
         .post(format!(
@@ -280,7 +327,7 @@ async fn call_qwen_asr(
         ))
         .timeout(TRANSCRIBE_TIMEOUT)
         .json(&body);
-    if let Some(key) = state.cfg.minutes_api_key.as_deref() {
+    if let Some(key) = state.cfg.qwen_api_key.as_deref() {
         request = request.bearer_auth(key);
     }
     let response = request

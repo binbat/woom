@@ -14,6 +14,8 @@ interface Meeting {
   startedAt: number
   endedAt?: number
   maxConcurrent: number
+  asrKeywords?: string[]
+  generatedAsrKeywords?: string[]
   /** set while the meeting is being recorded */
   recordingAt?: number | null
 }
@@ -69,6 +71,14 @@ interface MeetingRecord {
   minutes: string
   polishedTranscript: string
   audioTranscript: string
+  transcriptRevision?: number
+  audioTranscriptSegments?: {
+    userId: string
+    name: string
+    startMs: number
+    endMs: number
+    text: string
+  }[]
   audioTranscriptionStatus:
     | 'idle'
     | 'processing'
@@ -281,6 +291,19 @@ async function setPresence(id: string, status: Stream): Promise<boolean> {
     console.warn('presence request failed:', e)
     return false
   }
+}
+
+async function setAsrKeywords(
+  id: string,
+  meetingNo: string,
+  keywords: string[]
+): Promise<void> {
+  const res = await fetch(`/room/${id}/asr-keywords`, {
+    headers: authHeaders(),
+    method: 'PATCH',
+    body: JSON.stringify({ meetingNo, keywords }),
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
 }
 
 async function setCaptionTranslation(
@@ -621,6 +644,7 @@ export {
   sendMessage,
   setAdminToken,
   setApiToken,
+  setAsrKeywords,
   setCaptionTranslation,
   setPresence,
   startAudioTranscription,

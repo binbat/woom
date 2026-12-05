@@ -41,6 +41,8 @@ pub fn router(engine: Engine, token: String) -> anyhow::Result<Router> {
     };
     let protected = Router::new()
         .route("/v1/asr", get(asr))
+        .route("/v1/asr/keywords", post(set_keywords))
+        .route("/v1/asr/keywords/prune", post(prune_keywords))
         .route("/v1/text/completions", post(complete))
         .route("/v1/translations", post(translate))
         .route("/v1/audio/corrections", post(correct))
@@ -134,7 +136,7 @@ async fn correct(State(s): State<Service>, data: Multipart) -> Response {
 }
 async fn transcribe(State(s): State<Service>, data: Multipart) -> Response {
     match audio(data, 120).await {
-        Ok((audio, _)) => result(s.engine.transcribe(&audio).await),
+        Ok((audio, context)) => result(s.engine.transcribe_with_context(&audio, &context).await),
         Err(e) => e.into_response(),
     }
 }
@@ -148,4 +150,23 @@ async fn asr(State(s): State<Service>, ws: WebSocketUpgrade) -> Response {
             crate::stream::serve_asr(socket, s.engine).await;
         })
         .into_response()
+}
+
+async fn set_keywords(State(s): State<Service>, Json(hints): Json<crate::SpeechHints>) -> Response {
+    if hints.keywords.len() > 32 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    result(s.engine.set_keywords(hints).await.map(|_| String::new()))
+}
+
+async fn prune_keywords(State(s): State<Service>, Json(active): Json<Vec<String>>) -> Response {
+    if active.len() > 128 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    result(
+        s.engine
+            .prune_keywords(&active)
+            .await
+            .map(|_| String::new()),
+    )
 }

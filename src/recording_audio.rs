@@ -3,7 +3,7 @@
 
 use std::io::Cursor;
 
-use mp4_atom::{Atom, Codec, Decode, Header, Moof, Moov, Mvex, Stsd, Tkhd};
+use mp4_atom::{Atom, Codec, Decode, Header, Mdhd, Moof, Moov, Mvex, Stsd, Tkhd};
 use woom_audio::OpusHead;
 
 type Result<T> = std::result::Result<T, String>;
@@ -56,6 +56,8 @@ pub struct RecordingAudio {
     pub head: OpusHead,
     track_id: u32,
     default_size: u32,
+    timescale: u32,
+    default_duration: u32,
 }
 
 impl RecordingAudio {
@@ -82,6 +84,13 @@ impl RecordingAudio {
         let tkhd = Tkhd::decode(&mut Cursor::new(tkhd.bytes))
             .map_err(|_| "invalid recording track header")?;
         let mdia = child(body, mp4_atom::Mdia::KIND)?;
+        let mdhd = child(mdia.body(), Mdhd::KIND)?;
+        let timescale = Mdhd::decode(&mut Cursor::new(mdhd.bytes))
+            .map_err(|_| "invalid recording timescale")?
+            .timescale;
+        if timescale == 0 {
+            return Err("invalid recording timescale".into());
+        }
         let minf = child(mdia.body(), mp4_atom::Minf::KIND)?;
         let stbl = child(minf.body(), mp4_atom::Stbl::KIND)?;
         let stsd = child(stbl.body(), Stsd::KIND)?;
@@ -96,9 +105,15 @@ impl RecordingAudio {
             return Err("recording Opus channel mapping is unsupported".into());
         }
         let mut default_size = 0;
+        let mut default_duration = 0;
         if let Some(mvex) = children.iter().find(|atom| atom.kind == Mvex::KIND) {
             let mvex = Mvex::decode(&mut Cursor::new(mvex.bytes))
                 .map_err(|_| "invalid recording sample defaults")?;
+            default_duration = mvex
+                .trex
+                .iter()
+                .find(|trex| trex.track_id == tkhd.track_id)
+                .map_or(0, |trex| trex.default_sample_duration);
             default_size = mvex
                 .trex
                 .iter()
@@ -116,10 +131,22 @@ impl RecordingAudio {
             },
             track_id: tkhd.track_id,
             default_size,
+            timescale,
+            default_duration,
         })
     }
 
+    #[cfg(test)]
     pub fn packets<'a>(&self, fragment: &'a [u8]) -> Result<Vec<&'a [u8]>> {
+        Ok(self
+            .timed_packets(fragment)?
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect())
+    }
+
+    /// Decode timestamps stay in the original track clock, including RTP/DTX gaps.
+    pub fn timed_packets<'a>(&self, fragment: &'a [u8]) -> Result<Vec<(u64, &'a [u8])>> {
         let atoms = boxes(fragment)?;
         let mut packets = Vec::new();
         for atom in atoms.iter().filter(|atom| atom.kind == Moof::KIND) {
@@ -135,6 +162,11 @@ impl RecordingAudio {
             if traf.senc.is_some() {
                 return Err("encrypted recording audio is unsupported".into());
             }
+            let mut timestamp = traf
+                .tfdt
+                .as_ref()
+                .ok_or("recording fragment timestamp is missing")?
+                .base_media_decode_time;
             let mut offset = None;
             for run in &traf.trun {
                 if let Some(relative) = run.data_offset {
@@ -162,7 +194,27 @@ impl RecordingAudio {
                     let packet = &fragment[position..end];
                     woom_audio::packet_samples(packet)
                         .map_err(|_| "invalid recorded Opus packet")?;
-                    packets.push(packet);
+                    let start = (u128::from(timestamp) * 48_000 / u128::from(self.timescale))
+                        .try_into()
+                        .map_err(|_| "recording timestamp overflow")?;
+                    packets.push((start, packet));
+                    let duration = sample
+                        .duration
+                        .or(traf.tfhd.default_sample_duration)
+                        .filter(|d| *d > 0)
+                        .unwrap_or(self.default_duration);
+                    let duration = if duration == 0 {
+                        u64::from(
+                            woom_audio::packet_samples(packet)
+                                .map_err(|_| "invalid Opus duration")?,
+                        ) * u64::from(self.timescale)
+                            / 48_000
+                    } else {
+                        u64::from(duration)
+                    };
+                    timestamp = timestamp
+                        .checked_add(duration)
+                        .ok_or("recording timestamp overflow")?;
                     position = end;
                 }
                 offset = Some(position);
@@ -216,6 +268,9 @@ mod tests {
                     default_base_is_moof: true,
                     ..Default::default()
                 },
+                tfdt: Some(mp4_atom::Tfdt {
+                    base_media_decode_time: 480_000,
+                }),
                 trun: vec![Trun {
                     data_offset: Some(0),
                     samples: vec![TrunEntry {
@@ -237,12 +292,20 @@ mod tests {
         encoded.extend_from_slice(b"mdat");
         encoded.extend_from_slice(&packet);
         assert_eq!(audio.packets(&encoded).unwrap(), vec![packet.as_slice()]);
+        assert_eq!(audio.timed_packets(&encoded).unwrap()[0].0, 480_000);
         assert!(audio.packets(&encoded[..encoded.len() - 1]).is_err());
         moof.traf[0].trun[0].data_offset = Some(0);
         let mut invalid = Vec::new();
         moof.encode(&mut invalid).unwrap();
         invalid.extend_from_slice(&encoded[encoded.len() - 11..]);
         assert!(audio.packets(&invalid).is_err());
+        moof.traf[0].tfdt = None;
+        let mut missing_timestamp = Vec::new();
+        moof.encode(&mut missing_timestamp).unwrap();
+        assert!(audio
+            .timed_packets(&missing_timestamp)
+            .unwrap_err()
+            .contains("timestamp"));
         assert!(RecordingAudio::new(&INIT[..INIT.len() - 1]).is_err());
     }
 

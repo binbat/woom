@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep, timeout, Sleep};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn, Instrument};
@@ -21,6 +21,7 @@ use crate::vad::{GateEvent, SpeechGate, VadConfig, VoiceDetector};
 const MAX_PENDING_SAMPLES: u64 = 48_000 * 10;
 // Allow the gateway to drain the provider and finish its bounded revision.
 const FINAL_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_DRAINING: usize = 16;
 type Connection = (Box<dyn SttSender>, Box<dyn SttReceiver>);
 type Connecting = Pin<Box<dyn Future<Output = Result<Connection>> + Send>>;
 type Timer = Option<Pin<Box<Sleep>>>;
@@ -35,6 +36,7 @@ struct Session {
     tx: Box<dyn SttSender>,
     rx: Box<dyn SttReceiver>,
     partial: String,
+    partial_id: Option<String>,
     pending_revisions: HashMap<String, String>,
     finishing: bool,
     samples: u64,
@@ -46,6 +48,7 @@ impl Session {
             tx,
             rx,
             partial: String::new(),
+            partial_id: None,
             pending_revisions: HashMap::new(),
             finishing: false,
             samples: 0,
@@ -119,7 +122,10 @@ async fn transcript(
     events: &mpsc::Sender<InputEvent>,
 ) {
     match &message {
-        ServerMessage::Partial { text, .. } => session.partial.clone_from(text),
+        ServerMessage::Partial { text, segment_id } => {
+            session.partial.clone_from(text);
+            session.partial_id.clone_from(segment_id);
+        }
         ServerMessage::Final {
             text,
             segment_id,
@@ -146,7 +152,7 @@ async fn close_session(session: &mut Option<Session>, events: &mpsc::Sender<Inpu
         if !session.partial.is_empty() {
             let _ = events
                 .send(InputEvent::Transcript(ServerMessage::Final {
-                    segment_id: None,
+                    segment_id: session.partial_id.take(),
                     defer_translation: false,
                     text: std::mem::take(&mut session.partial),
                 }))
@@ -169,6 +175,29 @@ async fn close_session(session: &mut Option<Session>, events: &mpsc::Sender<Inpu
     }
 }
 
+// Own each stopped connection until its finals/revisions arrive, independently
+// of the next live connection. IDs keep delayed results attached to their utterance.
+async fn drain_session(mut session: Session, events: mpsc::Sender<InputEvent>) {
+    let _ = timeout(FINAL_TIMEOUT, async {
+        loop {
+            match session.rx.next().await? {
+                Some(ServerMessage::Done) | None => break,
+                Some(message) => {
+                    if let ServerMessage::Partial { text, segment_id } = message {
+                        session.partial = text;
+                        session.partial_id = segment_id;
+                    } else {
+                        transcript(&mut session, message, &events).await;
+                    }
+                }
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    close_session(&mut Some(session), &events).await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run(
     mut audio: mpsc::Receiver<Vec<u8>>,
@@ -186,7 +215,7 @@ async fn run(
     let mut connection: Option<Connecting> = None;
     let mut retry_at: Timer = None;
     let mut idle_at: Timer = None;
-    let mut final_at: Timer = None;
+    let mut draining = JoinSet::new();
     let mut backoff = Backoff::new(Duration::from_millis(500), Duration::from_secs(10));
     let mut packet_errors = 0u64;
 
@@ -208,7 +237,6 @@ async fn run(
                     Ok(Some(ServerMessage::Done)) | Ok(None) | Err(_) => {
                         let interrupted = session.as_ref().is_some_and(|s| !s.finishing);
                         close_session(&mut session, &events).await;
-                        final_at = None;
                         if interrupted {
                             warn!("ASR stream interrupted; reconnecting");
                             retry_at = Some(Box::pin(sleep(backoff.next_delay())));
@@ -217,17 +245,12 @@ async fn run(
                     Ok(Some(ServerMessage::Error { .. })) => {
                         warn!("ASR task failed; retrying buffered audio");
                         close_session(&mut session, &events).await;
-                        final_at = None;
                         retry_at = Some(Box::pin(sleep(backoff.next_delay())));
                     }
                     Ok(Some(message)) => transcript(session.as_mut().unwrap(), message, &events).await,
                 }
             }
-            _ = timer(&mut final_at), if final_at.is_some() => {
-                warn!("ASR final result timed out");
-                close_session(&mut session, &events).await;
-                final_at = None;
-            }
+            _ = draining.join_next(), if !draining.is_empty() => {},
             result = connecting(&mut connection), if connection.is_some() => {
                 connection = None;
                 match result {
@@ -308,15 +331,21 @@ async fn run(
                     }
                     GateEvent::End => {
                         s.finishing = true;
-                        final_at = Some(Box::pin(sleep(FINAL_TIMEOUT)));
                         timeout(Duration::from_secs(2), s.tx.stop()).await
                     }
                 };
                 if !matches!(result, Ok(Ok(()))) {
                     warn!("ASR send failed; reconnecting");
                     close_session(&mut session, &events).await;
-                    final_at = None;
                     retry_at = Some(Box::pin(sleep(backoff.next_delay())));
+                } else if session.as_ref().is_some_and(|s| s.finishing) {
+                    let stopped = session.take().unwrap();
+                    if draining.len() < MAX_DRAINING {
+                        draining.spawn(drain_session(stopped, events.clone()));
+                    } else {
+                        warn!("too many pending ASR revisions; keeping original captions");
+                        close_session(&mut Some(stopped), &events).await;
+                    }
                 }
             }
         }
@@ -351,6 +380,11 @@ async fn run(
     })
     .await;
     close_session(&mut session, &events).await;
+    let _ = timeout(FINAL_TIMEOUT, async {
+        while draining.join_next().await.is_some() {}
+    })
+    .await;
+    draining.abort_all();
 }
 
 #[cfg(test)]
@@ -368,6 +402,7 @@ mod tests {
         stops: AtomicUsize,
         packets: Mutex<Vec<Vec<u8>>>,
         delay: Duration,
+        finish_delay: Duration,
         failures: AtomicUsize,
         send_failures: AtomicUsize,
     }
@@ -427,8 +462,9 @@ mod tests {
         async fn stop(&mut self) -> Result<()> {
             self.state.stops.fetch_add(1, Ordering::SeqCst);
             let messages = self.messages.clone();
+            let delay = self.state.finish_delay.max(Duration::from_millis(20));
             tokio::spawn(async move {
-                sleep(Duration::from_millis(20)).await;
+                sleep(delay).await;
                 let _ = messages.send(ServerMessage::Final {
                     segment_id: None,
                     defer_translation: false,
@@ -584,7 +620,35 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(order, ["reset", "final", "reset", "final"]);
+        assert_eq!(order, ["reset", "reset", "final", "final"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_revision_does_not_delay_the_next_speech_connection() {
+        let state = Arc::new(Mock {
+            finish_delay: Duration::from_secs(8),
+            ..Default::default()
+        });
+        let (audio, mut events, cancel, task) = worker(state.clone());
+        send(&audio, 4, true).await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        settle().await;
+        send(&audio, 40, false).await;
+        assert_eq!(state.stops.load(Ordering::SeqCst), 1);
+        send(&audio, 20, true).await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        settle().await;
+        assert_eq!(state.opens.load(Ordering::SeqCst), 2);
+        assert_eq!(state.packets.lock().unwrap().len(), 64);
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(
+                event,
+                InputEvent::Transcript(ServerMessage::Final { .. })
+            ));
+        }
+        cancel.cancel();
+        tokio::time::advance(Duration::from_secs(9)).await;
+        task.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

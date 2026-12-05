@@ -12,6 +12,10 @@ in process for compatibility, without native speech dependencies.
 
 Qwen settings (`QWEN_*`), DeepSeek fallback (`DEEPSEEK_API_KEY`,
 `MINUTES_FALLBACK_*`) and existing `MINUTES_*` overrides are supported.
+`MINUTES_*` configures meeting text only; speech uses `QWEN_API_BASE_URL` /
+`QWEN_API_KEY` and `DEEPSEEK_API_BASE_URL` / `DEEPSEEK_API_KEY` independently.
+Translation uses `QWEN_TRANSLATION_MODEL` (default `qwen-plus`) and falls back to
+`deepseek-chat`.
 For local text generation, set `OLLAMA_URL=http://127.0.0.1:11434` and
 `OLLAMA_MODEL` together. It uses Ollama's native `/api/chat` endpoint;
 configured cloud text providers remain fallbacks.
@@ -24,7 +28,9 @@ All `/v1/*` routes require the AI bearer token. `GET /health` is public.
 | --- | --- |
 | `GET /v1/asr` | WebSocket: start, binary Ogg/Opus frames, stop |
 | `POST /v1/audio/corrections` | Multipart `file` (Ogg/Opus), optional `context`; up to 30 seconds |
-| `POST /v1/audio/transcriptions` | Multipart `file` (Ogg/Opus); up to 120 seconds |
+| `POST /v1/audio/transcriptions` | Multipart `file` (Ogg/Opus), optional `context`; up to 120 seconds |
+| `POST /v1/asr/keywords` | JSON `meetingId`, `keywords`; register/update/delete a meeting's hotword table |
+| `POST /v1/asr/keywords/prune` | JSON array of active meeting IDs; delete other registered tables |
 | `POST /v1/text/completions` | JSON `system`, `user` |
 | `POST /v1/translations` | JSON `text`, `language` |
 | `GET /v1/capabilities` | Configured text, transcription and correction capabilities |
@@ -41,7 +47,9 @@ completed revision. Corrections are bounded and drained before `done`.
 The gateway retains original Opus packets and remuxes sentence audio without
 decoding. Configure `CAPTION_CORRECTOR_URL` (default localhost:6007), `off`
 to disable, or `qwen` for hosted correction; `CAPTION_CORRECTOR_FALLBACK_URL`
-selects an optional second service. Correction runs only after finalization.
+selects an optional second service. Correction runs only after finalization. Its total deadline is 8 seconds,
+including at most 1 second waiting for capacity and 3 seconds per provider
+attempt, leaving time for the fallback when the primary stalls.
 
 ## Native speech modes
 
@@ -177,3 +185,22 @@ PARAFORMER_MODEL_DIR=/path/to/paraformer \
 SHERPA_TEST_AUDIO=/path/to/speech.ogg \
   cargo test --locked real_ -- --ignored
 ```
+
+## Meeting terminology
+
+The gateway accepts optional `meetingId` and `keywords` in the ASR start frame.
+WOOM resolves these from server-owned meeting state, rather than trusting the
+media worker to choose terms. Update hotword tables through `/v1/asr/keywords`
+before starting tasks: table registration happens outside the audio path.
+Only the short cache lookup is performed while opening the Qwen WebSocket.
+Each meeting has its own table; new tasks use its `vocabulary_id`, and hosted
+Qwen correction/transcription also receive the terms as text context. Local
+Paraformer currently ignores these hints.
+
+Terms are normalized and deduplicated (32 terms, 40 characters per term,
+2048 UTF-8 bytes total). The registry holds at most 128 tables and is persisted
+atomically to `WOOM_AI_VOCABULARY_FILE` (standalone default
+`./data/asr-vocabularies.json`; compose mounts `/data`). WOOM resynchronizes
+keywords and prunes ended meetings every 30 seconds. Use a dedicated gateway
+and registry per WOOM deployment; pruning assumes its supplied active list is
+complete. Table persistence requires writable, persistent storage.

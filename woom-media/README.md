@@ -13,7 +13,13 @@ cloud keys, translation and text providers belong to woom-ai.
 Partials are throttled; finals are posted immediately. Server-provided
 `segmentId` values preserve identity across partial, final and revised events.
 A final may defer translation until its revision arrives. On a disconnect,
-the worker releases pending originals so translation can continue.
+the worker releases pending originals so translation can continue. A stopped
+session drains finals/revisions in parallel with the next speech session
+(15-second drain deadline, at most 16 drains per speaker); slow correction does
+not block new audio. Discovery and caption posts carry the meeting number, so
+a new meeting restarts pipelines and rejects late results from the old one.
+WOOM resolves meeting keyword hints when opening `/caption/asr`; the media
+worker contains no hotword extraction or provider registration logic.
 
 ## Configuration
 
@@ -32,8 +38,8 @@ Existing `CAPTION_*` media settings retain their names for compatibility.
 | `CAPTION_VAD_MIN_SPEECH_MS` | `64` | Onset confirmation |
 | `CAPTION_VAD_SILENCE_MS` | `800` | Trailing silence before finishing a task |
 
-Audio arriving during connection setup or final flushing is buffered for up
-to 10 seconds. VAD can miss quiet speech; tune it or disable it for comparisons.
+Audio arriving during connection setup is buffered for up to 10 seconds;
+previous sessions finalize independently. VAD can miss quiet speech; tune it or disable it for comparisons.
 Only speech tasks (including pre-roll and trailing silence) upload audio.
 Translation is off until participants opt in; WOOM requests only their unique
 target languages after final correction completes.

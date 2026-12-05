@@ -1,9 +1,16 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { kickParticipant, muteAll, Participant, Stream } from '../lib/api'
+import { computed, onMounted, ref } from 'vue'
+import {
+  getRoom,
+  kickParticipant,
+  muteAll,
+  Participant,
+  Stream,
+  setAsrKeywords,
+} from '../lib/api'
 import { errorText, t } from '../lib/i18n'
 import { getStorageStream } from '../lib/storage'
-import { roomInfo, roomParticipants } from '../store/atoms'
+import { joinedMeetingNo, roomInfo, roomParticipants } from '../store/atoms'
 import SvgAudio from './svg/audio.vue'
 import SvgClose from './svg/close.vue'
 import SvgVideo from './svg/video.vue'
@@ -19,6 +26,44 @@ const emit = defineEmits<{
 
 const localUserId = getStorageStream()
 const actionError = ref<unknown>('')
+const keywords = ref('')
+const generatedKeywords = ref<string[]>([])
+const keywordSaving = ref(false)
+const keywordLoading = ref(true)
+const keywordSaved = ref(false)
+onMounted(async () => {
+  try {
+    const detail = await getRoom(props.meetingId)
+    if (detail.meeting?.meetingNo === joinedMeetingNo.value) {
+      keywords.value = (detail.meeting.asrKeywords ?? []).join(', ')
+      generatedKeywords.value = detail.meeting.generatedAsrKeywords ?? []
+    }
+  } catch {
+    /* Room polling handles connectivity failures. */
+  } finally {
+    keywordLoading.value = false
+  }
+})
+const saveKeywords = async () => {
+  keywordSaving.value = true
+  keywordSaved.value = false
+  actionError.value = ''
+  try {
+    await setAsrKeywords(
+      props.meetingId,
+      joinedMeetingNo.value,
+      keywords.value
+        .split(/[,，\n]/u)
+        .map(s => s.trim())
+        .filter(Boolean)
+    )
+    keywordSaved.value = true
+  } catch (error) {
+    actionError.value = error
+  } finally {
+    keywordSaving.value = false
+  }
+}
 
 const activeParticipants = computed(() =>
   roomParticipants.value
@@ -71,6 +116,12 @@ const onKick = async (userId: string) => {
       <button class="w-full px-3 py-1.5 rounded-lg bg-control text-sm text-foreground transition-colors hover:bg-control-hover" data-testid="mute-all" @click="onMuteAll">
         {{ t('mute_all') }}
       </button>
+    </div>
+    <div v-if="isOwner" class="space-y-2 border-b border-line px-3 py-2">
+      <label class="block text-xs text-muted" for="asr-keywords">{{ t('asr_keywords') }}</label>
+      <textarea id="asr-keywords" v-model="keywords" :disabled="keywordLoading" class="input-control w-full px-2 py-1 text-sm" rows="2" :placeholder="t('asr_keywords_hint')" data-testid="asr-keywords-input" @input="keywordSaved = false" />
+      <p v-if="generatedKeywords.length" class="text-xs text-muted">{{ t('asr_keywords_auto') }}: {{ generatedKeywords.join(', ') }}</p>
+      <button class="btn-primary px-3 py-1 text-xs" :disabled="keywordSaving || keywordLoading" data-testid="asr-keywords-save" @click="saveKeywords">{{ t(keywordSaved ? 'asr_keywords_saved' : 'asr_keywords_save') }}</button>
     </div>
     <p v-if="actionError" class="text-xs text-danger px-3 py-1">{{ errorText(actionError) }}</p>
 

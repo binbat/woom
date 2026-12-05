@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 scripts/.venv/
 sherpa-onnx-*/
+
+/data/

@@ -90,6 +90,8 @@ async fn spawn_app_with_providers(
         log_read_token: None,
         caption_token: Some(TEST_CAPTION_TOKEN.to_string()),
         ai: woom_ai::Config {
+            qwen_url: minutes_url.map(str::to_string),
+            qwen_api_key: minutes_url.map(|_| TEST_MINUTES_API_KEY.to_string()),
             minutes_url: minutes_url.map(str::to_string),
             minutes_model: minutes_url.map(|_| TEST_MINUTES_MODEL.to_string()),
             minutes_api_key: minutes_url.map(|_| TEST_MINUTES_API_KEY.to_string()),
@@ -165,6 +167,7 @@ async fn minutes_use_the_transcript_regenerated_from_recordings_when_available()
             &meeting.meeting_no,
             "completed",
             Some("speaker: regenerated from the audio".to_string()),
+            None,
             None,
         )
         .await

@@ -96,6 +96,7 @@ fn parse_env_u64(key: &str, default: u64) -> Result<u64> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SpeakerKey {
     pub room_id: String,
+    pub meeting_no: String,
     pub user_id: String,
 }
 
@@ -147,7 +148,7 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
             .replace("http://", "ws://")
             .replace("https://", "wss://")
     );
-    let stt: Arc<dyn SttConnector> = Arc::new(WsSttConnector::new(&stt_url, &cfg.caption_token));
+
     let mut running: HashMap<SpeakerKey, SpeakerTask> = HashMap::new();
     let mut poll = tokio::time::interval(cfg.poll_interval);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -203,6 +204,12 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
         for (key, info) in diff.spawn {
             info!(room_id = %key.room_id, user_id = %key.user_id, name = %info.name, "starting caption pipeline");
             let cancel = CancellationToken::new();
+            let mut url = reqwest::Url::parse(&stt_url)?;
+            url.query_pairs_mut()
+                .append_pair("roomId", &key.room_id)
+                .append_pair("meetingNo", &info.meeting_no);
+            let stt: Arc<dyn SttConnector> =
+                Arc::new(WsSttConnector::new(url.as_str(), &cfg.caption_token));
             let join = tokio::spawn(speaker::run(
                 cfg.clone(),
                 key.clone(),
@@ -253,10 +260,12 @@ fn spawn_reaper(key: SpeakerKey, mut join: JoinHandle<()>) {
 fn desired_speakers(rooms: Vec<RoomSpeakers>) -> HashMap<SpeakerKey, SpeakerInfo> {
     let mut desired = HashMap::new();
     for room in rooms {
-        for speaker in room.speakers {
+        for mut speaker in room.speakers {
+            speaker.meeting_no = room.meeting_no.clone();
             desired.insert(
                 SpeakerKey {
                     room_id: room.room_id.clone(),
+                    meeting_no: room.meeting_no.clone(),
                     user_id: speaker.user_id.clone(),
                 },
                 speaker,
@@ -327,12 +336,14 @@ mod tests {
     fn key(room: &str, user: &str) -> SpeakerKey {
         SpeakerKey {
             room_id: room.to_string(),
+            meeting_no: String::new(),
             user_id: user.to_string(),
         }
     }
 
     fn info(user: &str) -> SpeakerInfo {
         SpeakerInfo {
+            meeting_no: String::new(),
             user_id: user.to_string(),
             name: format!("user-{user}"),
         }
@@ -378,6 +389,23 @@ mod tests {
     }
 
     #[test]
+    fn meeting_turnover_restarts_the_same_speaker_with_new_hints() {
+        let mut old = key("r1", "u1");
+        old.meeting_no = "old".into();
+        let desired = desired_speakers(vec![RoomSpeakers {
+            room_id: "r1".into(),
+            meeting_no: "new".into(),
+            speakers: vec![info("u1")],
+            translation_languages: vec![],
+        }]);
+        let diff = diff_speakers(&HashSet::from([old.clone()]), &desired);
+        assert_eq!(diff.stop, vec![old]);
+        assert_eq!(diff.spawn.len(), 1);
+        assert_eq!(diff.spawn[0].0.meeting_no, "new");
+        assert_eq!(diff.spawn[0].1.meeting_no, "new");
+    }
+
+    #[test]
     fn diff_treats_same_user_in_different_rooms_as_distinct() {
         let running = HashSet::from([key("r1", "u1")]);
         let desired = HashMap::from([(key("r2", "u1"), info("u1"))]);
@@ -405,11 +433,13 @@ mod tests {
     fn desired_speakers_flattens_rooms() {
         let rooms = vec![
             RoomSpeakers {
+                meeting_no: String::new(),
                 room_id: "r1".to_string(),
                 speakers: vec![info("u1"), info("u2")],
                 translation_languages: vec![],
             },
             RoomSpeakers {
+                meeting_no: String::new(),
                 room_id: "r2".to_string(),
                 speakers: vec![],
                 translation_languages: vec![],

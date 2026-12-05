@@ -96,7 +96,7 @@ impl Config {
         Self::from_lookup(|key| std::env::var(key).ok())
     }
 
-    fn from_lookup<F>(lookup: F) -> Result<Self, ConfigError>
+    pub(crate) fn from_lookup<F>(lookup: F) -> Result<Self, ConfigError>
     where
         F: Fn(&str) -> Option<String>,
     {
@@ -127,7 +127,7 @@ impl Config {
             Some(token) => Some(token),
             None => None,
         };
-        let ai = woom_ai::Config::from_lookup(&lookup).map_err(|e| match e {
+        let mut ai = woom_ai::Config::from_lookup(&lookup).map_err(|e| match e {
             woom_ai::ConfigError::WeakMinutesConfig => ConfigError::WeakMinutesConfig,
             woom_ai::ConfigError::InvalidCaptionSttProvider => {
                 ConfigError::InvalidCaptionSttProvider
@@ -179,6 +179,13 @@ impl Config {
                 && !value.eq_ignore_ascii_case("false")
         });
         let env = |key: &str, default: &str| lookup(key).unwrap_or_else(|| default.to_string());
+        let data_file = PathBuf::from(env("DATA_FILE", "./data/woom.json"));
+        if ai_url.is_none()
+            && ai.vocabulary_file.is_none()
+            && data_file != std::path::Path::new(":memory:")
+        {
+            ai.vocabulary_file = Some(data_file.with_extension("asr-vocabularies.json"));
+        }
         Ok(Self {
             secret,
             port: env("PORT", "4000"),
@@ -192,7 +199,7 @@ impl Config {
             admin_user,
             admin_password,
             events_cable,
-            data_file: PathBuf::from(env("DATA_FILE", "./data/woom.json")),
+            data_file,
         })
     }
 }

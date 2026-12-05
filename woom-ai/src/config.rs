@@ -8,6 +8,13 @@ pub enum CaptionSttProvider {
 
 #[derive(Clone)]
 pub struct Config {
+    /// Speech providers stay independent from legacy text-only MINUTES overrides.
+    pub qwen_url: Option<String>,
+    pub qwen_api_key: Option<String>,
+    pub deepseek_url: Option<String>,
+    pub deepseek_api_key: Option<String>,
+    pub translation_model: String,
+    pub vocabulary_file: Option<std::path::PathBuf>,
     pub minutes_url: Option<String>,
     pub minutes_model: Option<String>,
     pub minutes_api_key: Option<String>,
@@ -97,16 +104,20 @@ impl Config {
                     .map(|_| "https://dashscope.aliyuncs.com/compatible-mode/v1".to_string())
             });
         let qwen_api_enabled = qwen_api_url.is_some();
-        let minutes_url = minutes_url.or(qwen_api_url);
+        let minutes_url = minutes_url.or(qwen_api_url.clone());
         let minutes_model = minutes_model.or_else(|| {
             lookup("QWEN_TEXT_MODEL")
                 .filter(|value| !value.trim().is_empty())
                 .or_else(|| qwen_api_enabled.then(|| "qwen-plus".to_string()))
         });
-        let minutes_api_key = minutes_api_key.or(qwen_api_key);
+        let minutes_api_key = minutes_api_key.or(qwen_api_key.clone());
+        let deepseek_url = lookup("DEEPSEEK_API_BASE_URL")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| Some("https://api.deepseek.com/v1".into()));
+        let deepseek_api_key = lookup("DEEPSEEK_API_KEY").filter(|s| !s.is_empty());
         let minutes_fallback_url = lookup("MINUTES_FALLBACK_URL")
             .filter(|value| !value.trim().is_empty())
-            .or_else(|| Some("https://api.deepseek.com/v1".to_string()));
+            .or_else(|| deepseek_url.clone());
         let minutes_fallback_model = lookup("MINUTES_FALLBACK_MODEL")
             .filter(|value| !value.trim().is_empty())
             .or_else(|| Some("deepseek-chat".to_string()));
@@ -151,6 +162,14 @@ impl Config {
             return Err(ConfigError::InvalidOllamaConfig);
         }
         Ok(Self {
+            qwen_url: qwen_api_url,
+            qwen_api_key,
+            deepseek_url,
+            deepseek_api_key,
+            translation_model: env("QWEN_TRANSLATION_MODEL", "qwen-plus"),
+            vocabulary_file: lookup("WOOM_AI_VOCABULARY_FILE")
+                .filter(|s| !s.is_empty())
+                .map(Into::into),
             minutes_url,
             minutes_model,
             minutes_api_key,
@@ -170,9 +189,11 @@ impl Config {
         })
     }
     pub fn text_enabled(&self) -> bool {
-        self.ollama_url.is_some() || (self.minutes_url.is_some() && self.minutes_model.is_some())
+        self.ollama_url.is_some()
+            || (self.minutes_url.is_some() && self.minutes_model.is_some())
+            || self.minutes_fallback_api_key.is_some()
     }
     pub fn transcription_enabled(&self) -> bool {
-        self.minutes_url.is_some() || self.minutes_fallback_api_key.is_some()
+        self.qwen_url.is_some() || self.deepseek_api_key.is_some()
     }
 }

@@ -11,7 +11,10 @@ async fn main() -> Result<()> {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
     let (app, host, port) = match mode.as_str() {
         "serve" => {
-            let config = woom_ai::Config::from_env()?;
+            let mut config = woom_ai::Config::from_env()?;
+            if config.vocabulary_file.is_none() {
+                config.vocabulary_file = Some("./data/asr-vocabularies.json".into());
+            }
             let token = std::env::var("WOOM_AI_TOKEN").context("WOOM_AI_TOKEN is required")?;
             let app = woom_ai::router(woom_ai::Engine::new(config), token)?;
             let host = std::env::var("WOOM_AI_HOST").unwrap_or_else(|_| "127.0.0.1".into());

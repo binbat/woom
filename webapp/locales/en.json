@@ -1,4 +1,9 @@
 {
+  "asr_keywords": "Meeting ASR keywords",
+  "asr_keywords_hint": "Names and terms, separated by commas (up to 32)",
+  "asr_keywords_auto": "Automatically extracted",
+  "asr_keywords_save": "Save keywords",
+  "asr_keywords_saved": "Saved; applies to subsequent speech",
   "meeting_layout": "Meeting layout",
   "layout_auto": "Auto",
   "layout_grid": "Grid",

@@ -83,7 +83,7 @@ async fn streaming_gateway_preserves_ogg_for_qwen_and_sherpa() {
         .await;
         let mut cfg = test_config("http://127.0.0.1:9");
         cfg.caption_token = Some(TEST_CAPTION_TOKEN.to_string());
-        cfg.ai.minutes_api_key = qwen.then(|| "qwen-test".to_string());
+        cfg.ai.qwen_api_key = qwen.then(|| "qwen-test".to_string());
         cfg.ai.caption_stt_provider = provider;
         cfg.ai.realtime_asr_ws_url = Some(upstream.origin.replace("http://", "ws://") + "/qwen");
         cfg.ai.caption_stt_fallback_ws_url =
@@ -169,8 +169,8 @@ async fn hosted_correction_receives_ogg_and_rejects_pcm() {
     let (upstream, mock) = minutes::spawn_minutes_upstream(StatusCode::OK).await;
     let mut cfg = test_config("http://127.0.0.1:9");
     cfg.caption_token = Some(TEST_CAPTION_TOKEN.to_string());
-    cfg.ai.minutes_url = Some(format!("{}/v1", upstream.origin));
-    cfg.ai.minutes_api_key = Some("qwen-test".to_string());
+    cfg.ai.qwen_url = Some(format!("{}/v1", upstream.origin));
+    cfg.ai.qwen_api_key = Some("qwen-test".to_string());
     cfg.ai.corrector_url = Some("qwen".into());
     let server = serve(router(AppState::new(
         Arc::new(Store::memory()),
@@ -208,4 +208,101 @@ async fn hosted_correction_receives_ogg_and_rejects_pcm() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn meeting_keywords_require_owner_and_cannot_cross_meeting_generations() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut cfg = test_config("http://127.0.0.1:9");
+    cfg.caption_token = Some(TEST_CAPTION_TOKEN.into());
+    let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
+    let server = serve(router(state.clone())).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let guest = new_user(&client, &server).await;
+    let room = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room, &owner).await;
+    join(&client, &server, &room, &guest).await;
+    let no = state
+        .store
+        .keyword_context(&room)
+        .await
+        .unwrap()
+        .0
+        .meeting_no;
+    let endpoint = format!("{}/room/{room}/asr-keywords", server.origin);
+    for (user, meeting, words, status) in [
+        (&guest, no.as_str(), vec!["WOOM"], ReqwestStatus::FORBIDDEN),
+        (
+            &owner,
+            "previous-meeting",
+            vec!["WOOM"],
+            ReqwestStatus::NOT_FOUND,
+        ),
+        (
+            &owner,
+            no.as_str(),
+            vec!["WOOM", "Live777", "WOOM"],
+            ReqwestStatus::NO_CONTENT,
+        ),
+    ] {
+        let response = bearer(client.patch(&endpoint), user)
+            .json(&json!({"meetingNo":meeting,"keywords":words}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+    let hints = crate::asr_keywords::hints(&state.store.keyword_context(&room).await.unwrap().0);
+    assert_eq!(hints.keywords, vec!["WOOM", "Live777"]);
+    state
+        .store
+        .set_asr_keywords(&room, &no, None, vec!["Paraformer".into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::asr_keywords::hints(&state.store.keyword_context(&room).await.unwrap().0).keywords,
+        vec!["WOOM", "Live777", "Paraformer"]
+    );
+    let mut request = format!(
+        "{}/caption/asr?roomId={room}&meetingNo=previous-meeting",
+        server.origin.replace("http:", "ws:")
+    )
+    .into_client_request()
+    .unwrap();
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {TEST_CAPTION_TOKEN}").parse().unwrap(),
+    );
+    assert!(connect_async(request).await.is_err());
+}
+
+#[tokio::test]
+async fn delayed_caption_cannot_cross_into_a_new_meeting() {
+    let (server, state) = spawn_app("http://127.0.0.1:9").await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room, &owner).await;
+    let previous = state
+        .store
+        .keyword_context(&room)
+        .await
+        .unwrap()
+        .0
+        .meeting_no;
+    state.store.end(&room, &owner.stream_id).await.unwrap();
+    join(&client, &server, &room, &owner).await;
+    let response = client.post(format!("{}/room/{room}/caption", server.origin))
+        .bearer_auth(TEST_CAPTION_TOKEN)
+        .json(&json!({"meetingNo":previous,"userId":owner.stream_id,"text":"late old result","isFinal":true}))
+        .send().await.unwrap();
+    assert_eq!(response.status(), ReqwestStatus::CONFLICT);
+    assert!(state
+        .store
+        .keyword_context(&room)
+        .await
+        .unwrap()
+        .1
+        .is_empty());
 }

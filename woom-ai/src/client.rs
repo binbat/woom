@@ -46,7 +46,7 @@ impl Client {
             .http
             .post(format!("{url}{path}"))
             .bearer_auth(token)
-            .timeout(Duration::from_secs(125))
+            .timeout(Duration::from_secs(185))
             .json(body)
             .send()
             .await
@@ -113,7 +113,11 @@ impl Client {
             .http
             .post(format!("{url}{path}"))
             .bearer_auth(token)
-            .timeout(Duration::from_secs(125))
+            .timeout(if path.ends_with("/corrections") {
+                Duration::from_secs(10)
+            } else {
+                Duration::from_secs(245)
+            })
             .multipart(form)
             .send()
             .await
@@ -127,17 +131,43 @@ impl Client {
         }
     }
     pub async fn transcribe(&self, ogg: &[u8]) -> Result<String, String> {
+        self.transcribe_with_context(ogg, "").await
+    }
+    pub async fn transcribe_with_context(
+        &self,
+        ogg: &[u8],
+        context: &str,
+    ) -> Result<String, String> {
         match &self.backend {
-            Backend::Bundled(e) => e.transcribe(ogg).await,
-            _ => self.audio("/v1/audio/transcriptions", ogg, "").await,
+            Backend::Bundled(e) => e.transcribe_with_context(ogg, context).await,
+            _ => self.audio("/v1/audio/transcriptions", ogg, context).await,
         }
     }
-    pub async fn serve_asr(&self, mut client: WebSocket) {
+    pub async fn prune_keywords(&self, active: &[String]) -> Result<(), String> {
+        match &self.backend {
+            Backend::Bundled(e) => e.prune_keywords(active).await,
+            _ => self
+                .json("/v1/asr/keywords/prune", &active)
+                .await
+                .map(|_| ()),
+        }
+    }
+    pub async fn set_keywords(&self, hints: crate::SpeechHints) -> Result<(), String> {
+        match &self.backend {
+            Backend::Bundled(e) => e.set_keywords(hints).await,
+            _ => self.json("/v1/asr/keywords", &hints).await.map(|_| ()),
+        }
+    }
+    pub async fn serve_asr(&self, client: WebSocket) {
+        self.serve_asr_with_hints(client, crate::SpeechHints::default())
+            .await;
+    }
+    pub async fn serve_asr_with_hints(&self, mut client: WebSocket, hints: crate::SpeechHints) {
         let Backend::Remote { url, token } = &self.backend else {
             let Backend::Bundled(engine) = &self.backend else {
                 unreachable!()
             };
-            crate::stream::serve_asr(client, engine.as_ref().clone()).await;
+            crate::stream::serve_asr_with_hints(client, engine.as_ref().clone(), Some(hints)).await;
             return;
         };
         let Ok(mut url) = reqwest::Url::parse(&format!("{url}/v1/asr")) else {
@@ -167,7 +197,14 @@ impl Client {
         loop {
             tokio::select! {
                 message=client.recv()=>match message{
-                    Some(Ok(Message::Text(s)))=>if upstream.send(Frame::Text(s.to_string().into())).await.is_err(){break},
+                    Some(Ok(Message::Text(s)))=>{
+                        let mut value = serde_json::from_str::<Value>(&s).unwrap_or(Value::Null);
+                        if value["type"] == "start" && !hints.meeting_id.is_empty() {
+                            value["meetingId"] = hints.meeting_id.clone().into();
+                            value["keywords"] = serde_json::json!(hints.keywords);
+                        }
+                        if upstream.send(Frame::Text(value.to_string().into())).await.is_err(){break}
+                    },
                     Some(Ok(Message::Binary(b)))=>if upstream.send(Frame::Binary(b)).await.is_err(){break},
                     Some(Ok(Message::Ping(b)))=>{let _=client.send(Message::Pong(b)).await;},
                     Some(Ok(Message::Pong(_)))=>{},

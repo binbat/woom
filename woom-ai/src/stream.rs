@@ -3,7 +3,7 @@ use crate::{CaptionSttProvider, Engine};
 use axum::extract::ws::{Message as ClientFrame, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::{collections::HashMap, io::Cursor, time::Duration};
+use std::{collections::HashMap, io::Cursor};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{client::IntoClientRequest, http::header, Message as ProviderFrame},
@@ -17,6 +17,7 @@ struct Emitter {
     cut: u64,
     segment: String,
     context: String,
+    keywords: String,
     jobs: tokio::task::JoinSet<(String, String)>,
     pending: HashMap<String, String>,
     done: bool,
@@ -30,6 +31,7 @@ impl Emitter {
             cut: 0,
             segment: uuid::Uuid::new_v4().to_string(),
             context: String::new(),
+            keywords: String::new(),
             jobs: tokio::task::JoinSet::new(),
             pending: HashMap::new(),
             done: false,
@@ -68,16 +70,19 @@ impl Emitter {
                     let id = self.segment.clone();
                     let original = text.clone();
                     let audio = audio.unwrap().0;
-                    let context = self.context.clone();
+                    let mut context = format!("{}{}", self.keywords, self.context);
+                    if context.len() > 4096 {
+                        let mut end = 4096;
+                        while !context.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        context.truncate(end);
+                    }
                     self.pending.insert(id.clone(), text.clone());
                     self.jobs.spawn(async move {
-                        let result = tokio::time::timeout(
-                            Duration::from_secs(8),
-                            engine.correct(&audio, &context),
-                        )
-                        .await;
+                        let result = engine.correct(&audio, &context).await;
                         let text = match result {
-                            Ok(Ok(s)) if !s.trim().is_empty() => s,
+                            Ok(s) if !s.trim().is_empty() => s,
                             _ => {
                                 tracing::warn!(
                                     "caption correction unavailable; keeping streaming result"
@@ -183,6 +188,13 @@ fn utterance(bytes: &[u8], start: u64, end: Option<u64>) -> Option<(Vec<u8>, u64
     Some((audio, cut))
 }
 pub async fn serve_asr(socket: WebSocket, state: Engine) {
+    serve_asr_with_hints(socket, state, None).await;
+}
+pub(crate) async fn serve_asr_with_hints(
+    socket: WebSocket,
+    state: Engine,
+    hints: Option<crate::SpeechHints>,
+) {
     let mut client = Emitter::new(socket, state.clone());
     let Some(Ok(ClientFrame::Text(start))) = client.socket.recv().await else {
         return;
@@ -211,8 +223,27 @@ pub async fn serve_asr(socket: WebSocket, state: Engine) {
             .await;
         return;
     }
+    let hints = hints
+        .unwrap_or_else(|| crate::SpeechHints {
+            meeting_id: options["meetingId"].as_str().unwrap_or_default().into(),
+            keywords: options["keywords"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .take(32)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+        .normalized();
+    client.keywords = if hints.keywords.is_empty() {
+        String::new()
+    } else {
+        format!("Meeting terminology: {}.\n", hints.keywords.join(", "))
+    };
     let qwen = if state.cfg.caption_stt_provider == CaptionSttProvider::Qwen {
-        Some(open_qwen_stream(&state).await)
+        Some(open_qwen_stream(&state, &hints).await)
     } else {
         None
     };
@@ -406,6 +437,7 @@ pub async fn serve_asr(socket: WebSocket, state: Engine) {
 
 async fn open_qwen_stream(
     state: &Engine,
+    hints: &crate::SpeechHints,
 ) -> Result<
     (
         tokio_tungstenite::WebSocketStream<
@@ -417,11 +449,11 @@ async fn open_qwen_stream(
 > {
     let key = state
         .cfg
-        .minutes_api_key
+        .qwen_api_key
         .as_deref()
         .ok_or("QWEN_API_KEY is not configured")?;
     let url = state.cfg.realtime_asr_ws_url.clone().unwrap_or_else(|| {
-        if let Some(base) = state.cfg.minutes_url.as_deref() {
+        if let Some(base) = state.cfg.qwen_url.as_deref() {
             if let Ok(parsed) = reqwest::Url::parse(base) {
                 if let Some(host) = parsed.host_str() {
                     return format!("wss://{host}/api-ws/v1/inference");
@@ -443,10 +475,14 @@ async fn open_qwen_stream(
         .await
         .map_err(|_| "connect Qwen realtime websocket")?;
     let task_id = uuid::Uuid::new_v4().simple().to_string();
+    let mut parameters = json!({"sample_rate":48000,"format":"opus"});
+    if let Some(id) = state.vocabulary_id(&hints.meeting_id).await {
+        parameters["vocabulary_id"] = id.into();
+    }
     ws.send(ProviderFrame::Text(json!({
         "header":{"action":"run-task","task_id":task_id,"streaming":"duplex"},
         "payload":{"task_group":"audio","task":"asr","function":"recognition","model":state.cfg.realtime_asr_model,
-        "parameters":{"sample_rate":48000,"format":"opus"},"input":{}}
+        "parameters":parameters,"input":{}}
     }).to_string().into())).await.map_err(|_| "start Qwen realtime task")?;
     loop {
         let frame = tokio::time::timeout(std::time::Duration::from_secs(15), ws.next())

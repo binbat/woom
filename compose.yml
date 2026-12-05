@@ -56,6 +56,8 @@ services:
     profiles: ["captions"]
     hostname: ai
     command: ["serve"]
+    volumes:
+      - woom-ai-data:/data
     depends_on:
       - stt
       - paraformer
@@ -66,11 +68,14 @@ services:
       QWEN_API_KEY: ${QWEN_API_KEY:-}
       QWEN_API_BASE_URL: ${QWEN_API_BASE_URL:-}
       QWEN_TEXT_MODEL: ${QWEN_TEXT_MODEL:-qwen-plus}
+      QWEN_TRANSLATION_MODEL: ${QWEN_TRANSLATION_MODEL:-qwen-plus}
+      WOOM_AI_VOCABULARY_FILE: /data/asr-vocabularies.json
       QWEN_REALTIME_MODEL: ${QWEN_REALTIME_MODEL:-fun-asr-realtime}
       QWEN_REALTIME_WS_URL: ${QWEN_REALTIME_WS_URL:-}
       POST_MEETING_ASR_MODEL: ${POST_MEETING_ASR_MODEL:-qwen3-asr-flash}
       CAPTION_CORRECTION_MODEL: ${CAPTION_CORRECTION_MODEL:-qwen3-asr-flash}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_API_BASE_URL: ${DEEPSEEK_API_BASE_URL:-https://api.deepseek.com/v1}
       MINUTES_URL: ${MINUTES_URL:-}
       MINUTES_MODEL: ${MINUTES_MODEL:-}
       MINUTES_API_KEY: ${MINUTES_API_KEY:-}
@@ -110,4 +115,5 @@ networks:
     name: woom
 
 volumes:
+  woom-ai-data:
   live777-storage:

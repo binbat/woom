@@ -105,6 +105,9 @@ const pollTranscription = async (record: MeetingRecord) => {
       const current = latest.find(item => item.meetingNo === record.meetingNo)
       if (!current) return
       record.audioTranscript = current.audioTranscript
+      record.transcriptRevision = current.transcriptRevision
+      record.minutes = current.minutes
+      record.polishedTranscript = current.polishedTranscript
       record.audioTranscriptionStatus = current.audioTranscriptionStatus
       record.audioTranscriptionError = current.audioTranscriptionError
     } catch {
@@ -123,8 +126,6 @@ const transcribeAudio = async (record: MeetingRecord) => {
     )
     record.audioTranscriptionStatus = result.status
     record.audioTranscriptionError = ''
-    if (record.audioTranscriptionStatus === 'processing')
-      record.audioTranscript = ''
     if (result.audioTranscript) record.audioTranscript = result.audioTranscript
     if (record.audioTranscriptionStatus === 'processing') {
       await pollTranscription(record)

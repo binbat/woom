@@ -345,6 +345,9 @@ impl Inner {
             minutes: String::new(),
             polished_transcript: String::new(),
             audio_transcript: String::new(),
+            audio_transcript_segments: Vec::new(),
+            asr_keywords: meeting.merged_asr_keywords(),
+            transcript_revision: 0,
             audio_transcription_status: "idle".to_string(),
             audio_transcription_error: String::new(),
         };
@@ -672,6 +675,8 @@ impl Store {
                         started_at: now,
                         ended_at: None,
                         max_concurrent: 0,
+                        asr_keywords: Vec::new(),
+                        generated_asr_keywords: Vec::new(),
                         recording_at: None,
                     };
                     inner
@@ -1078,6 +1083,7 @@ impl Store {
                     .unwrap_or_default();
                 CaptionRoom {
                     room_id: room_id.clone(),
+                    meeting_no: meeting_no.clone(),
                     speakers,
                     translation_languages: inner
                         .caption_translations
@@ -1099,6 +1105,67 @@ impl Store {
             .collect::<Vec<_>>();
         rooms.sort_by(|a, b| a.room_id.cmp(&b.room_id));
         rooms
+    }
+
+    pub async fn keyword_context(&self, room_id: &str) -> Option<(Meeting, String)> {
+        let inner = self.inner.read().await;
+        let no = inner.data.current.get(room_id)?;
+        let meeting = inner.data.meetings.get(no)?.clone();
+        let text = inner
+            .data
+            .captions
+            .get(no)
+            .into_iter()
+            .flatten()
+            .rev()
+            .take(50)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some((
+            meeting,
+            text.chars()
+                .rev()
+                .take(8000)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect(),
+        ))
+    }
+
+    pub async fn set_asr_keywords(
+        &self,
+        room_id: &str,
+        meeting_no: &str,
+        user: Option<&str>,
+        words: Vec<String>,
+    ) -> Result<(), StoreError> {
+        self.persistent_command(|inner| {
+            let room = inner.data.rooms.get(room_id).ok_or(StoreError::NotFound)?;
+            if user.is_some_and(|u| u != room.owner) {
+                return Err(StoreError::Forbidden);
+            }
+            if inner.data.current.get(room_id).map(String::as_str) != Some(meeting_no) {
+                return Err(StoreError::NoMeeting);
+            }
+            let meeting = inner
+                .data
+                .meetings
+                .get_mut(meeting_no)
+                .ok_or(StoreError::NoMeeting)?;
+            if user.is_some() {
+                meeting.asr_keywords = woom_ai::normalize_keywords(words);
+            } else {
+                meeting.generated_asr_keywords = woom_ai::normalize_keywords(words);
+            }
+            Ok(((), Change::Persist))
+        })
+        .await?;
+        Ok(())
     }
 
     /// Updates a participant's ephemeral live-translation preference.
@@ -1266,6 +1333,7 @@ impl Store {
         meeting_no: &str,
         artifact: RecordArtifact,
         content: String,
+        expected_revision: u64,
     ) -> Result<(), StoreError> {
         self.persistent_command(|inner| {
             let record = inner
@@ -1274,6 +1342,11 @@ impl Store {
                 .iter_mut()
                 .find(|record| record.room_id == room_id && record.meeting_no == meeting_no)
                 .ok_or(StoreError::NotFound)?;
+            if record.transcript_revision != expected_revision {
+                return Err(StoreError::Invalid(
+                    "transcript changed; regenerate the artifact",
+                ));
+            }
             match artifact {
                 RecordArtifact::Minutes => record.minutes = content,
                 RecordArtifact::PolishedTranscript => record.polished_transcript = content,
@@ -1291,6 +1364,7 @@ impl Store {
         status: &str,
         transcript: Option<String>,
         error: Option<String>,
+        segments: Option<Vec<crate::model::AudioTranscriptSegment>>,
     ) -> Result<(), StoreError> {
         self.persistent_command(|inner| {
             let record = inner
@@ -1301,7 +1375,13 @@ impl Store {
                 .ok_or(StoreError::NotFound)?;
             record.audio_transcription_status = status.to_string();
             if let Some(transcript) = transcript.as_ref() {
+                if record.audio_transcript != *transcript {
+                    record.transcript_revision += 1;
+                    record.minutes.clear();
+                    record.polished_transcript.clear();
+                }
                 record.audio_transcript = transcript.clone();
+                record.audio_transcript_segments = segments.clone().unwrap_or_default();
             }
             record.audio_transcription_error = error.clone().unwrap_or_default();
             Ok(((), Change::Persist))
@@ -2157,7 +2237,8 @@ mod tests {
                     &room_id,
                     "no-such-meeting",
                     RecordArtifact::Minutes,
-                    "minutes".to_string()
+                    "minutes".to_string(),
+                    0,
                 )
                 .await,
             Err(StoreError::NotFound)
@@ -2168,6 +2249,7 @@ mod tests {
                 &meeting_no,
                 RecordArtifact::Minutes,
                 "first minutes".to_string(),
+                0,
             )
             .await
             .unwrap();
@@ -2177,6 +2259,7 @@ mod tests {
                 &meeting_no,
                 RecordArtifact::Minutes,
                 "better minutes".to_string(),
+                0,
             )
             .await
             .unwrap();
@@ -2186,6 +2269,7 @@ mod tests {
                 &meeting_no,
                 RecordArtifact::PolishedTranscript,
                 "polished transcript".to_string(),
+                0,
             )
             .await
             .unwrap();
@@ -2196,22 +2280,97 @@ mod tests {
                 "completed",
                 Some("audio transcript".to_string()),
                 None,
+                None,
             )
             .await
             .unwrap();
         let records = store.records_for_room(&room_id, "owner").await.unwrap();
-        assert_eq!(records[0].minutes, "better minutes");
-        assert_eq!(records[0].polished_transcript, "polished transcript");
+        assert!(records[0].minutes.is_empty());
+        assert!(records[0].polished_transcript.is_empty());
         assert_eq!(records[0].audio_transcription_status, "completed");
         assert_eq!(records[0].audio_transcript, "audio transcript");
         drop(store);
 
         let reopened = Store::open(&path).await.unwrap();
         let records = reopened.records_for_room(&room_id, "owner").await.unwrap();
-        assert_eq!(records[0].minutes, "better minutes");
-        assert_eq!(records[0].polished_transcript, "polished transcript");
+        assert!(records[0].minutes.is_empty());
+        assert!(records[0].polished_transcript.is_empty());
         assert_eq!(records[0].audio_transcription_status, "completed");
         assert_eq!(records[0].audio_transcript, "audio transcript");
+    }
+
+    #[tokio::test]
+    async fn transcript_updates_invalidate_artifacts_and_reject_inflight_old_generations() {
+        let store = Store::memory();
+        let room = room_with_owner(&store).await;
+        let no = store
+            .join(&room, "owner", None, None)
+            .await
+            .unwrap()
+            .value
+            .meeting_no;
+        store.end(&room, "owner").await.unwrap();
+        store
+            .save_record_artifact(&room, &no, RecordArtifact::Minutes, "old minutes".into(), 0)
+            .await
+            .unwrap();
+        store
+            .save_record_artifact(
+                &room,
+                &no,
+                RecordArtifact::PolishedTranscript,
+                "old cleanup".into(),
+                0,
+            )
+            .await
+            .unwrap();
+        store
+            .update_audio_transcription(
+                &room,
+                &no,
+                "completed",
+                Some("better transcript".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let record = store.record_for_minutes(&room, &no, "owner").await.unwrap();
+        assert_eq!(record.transcript_revision, 1);
+        assert!(record.minutes.is_empty() && record.polished_transcript.is_empty());
+        assert!(store
+            .save_record_artifact(
+                &room,
+                &no,
+                RecordArtifact::Minutes,
+                "late old result".into(),
+                0
+            )
+            .await
+            .is_err());
+        store
+            .save_record_artifact(&room, &no, RecordArtifact::Minutes, "new minutes".into(), 1)
+            .await
+            .unwrap();
+        store
+            .update_audio_transcription(&room, &no, "processing", None, None, None)
+            .await
+            .unwrap();
+        store
+            .update_audio_transcription(
+                &room,
+                &no,
+                "failed",
+                None,
+                Some("retry failed".into()),
+                None,
+            )
+            .await
+            .unwrap();
+        let record = store.record_for_minutes(&room, &no, "owner").await.unwrap();
+        assert_eq!(record.audio_transcript, "better transcript");
+        assert_eq!(record.minutes, "new minutes");
+        assert_eq!(record.transcript_revision, 1);
     }
 
     #[tokio::test]

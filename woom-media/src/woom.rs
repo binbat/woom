@@ -37,6 +37,8 @@ pub struct CaptionStreams {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomSpeakers {
+    #[serde(default)]
+    pub meeting_no: String,
     pub room_id: String,
     #[serde(default)]
     pub speakers: Vec<SpeakerInfo>,
@@ -47,6 +49,8 @@ pub struct RoomSpeakers {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeakerInfo {
+    #[serde(default)]
+    pub meeting_no: String,
     pub user_id: String,
     #[serde(default)]
     pub name: String,
@@ -56,6 +60,8 @@ pub struct SpeakerInfo {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionSegment {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub meeting_no: String,
     pub id: String,
     pub user_id: String,
     pub text: String,
@@ -147,6 +153,7 @@ mod tests {
         assert_eq!(
             streams.rooms[0].speakers,
             vec![SpeakerInfo {
+                meeting_no: String::new(),
                 user_id: "<uuid>".to_string(),
                 name: "Alice".to_string(),
             }]
@@ -166,6 +173,7 @@ mod tests {
     #[test]
     fn caption_segment_serializes_to_contract_json() {
         let segment = CaptionSegment {
+            meeting_no: String::new(),
             id: "segment-id".to_string(),
             user_id: "user-1".to_string(),
             text: "hello".to_string(),

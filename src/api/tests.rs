@@ -1256,12 +1256,12 @@ async fn final_caption_translation_uses_deepseek_only_when_qwen_fails() {
         .await;
         let mut cfg = test_config("http://127.0.0.1:9");
         cfg.caption_token = Some(TEST_CAPTION_TOKEN.to_string());
-        cfg.ai.minutes_url = Some(provider.origin.clone());
+        cfg.ai.qwen_url = Some(provider.origin.clone());
         cfg.ai.minutes_model = Some("qwen-plus".to_string());
-        cfg.ai.minutes_api_key = Some("provider-test-key".to_string());
-        cfg.ai.minutes_fallback_url = Some(fallback.origin.clone());
+        cfg.ai.qwen_api_key = Some("provider-test-key".to_string());
+        cfg.ai.deepseek_url = Some(fallback.origin.clone());
         cfg.ai.minutes_fallback_model = Some("deepseek-chat".to_string());
-        cfg.ai.minutes_fallback_api_key = Some("fallback-test-key".to_string());
+        cfg.ai.deepseek_api_key = Some("fallback-test-key".to_string());
         let state = AppState::new(
             Arc::new(crate::store::Store::memory()),
             crate::events::new_bus(),
