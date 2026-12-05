@@ -122,8 +122,14 @@ test.describe('live captions', () => {
       text: 'source',
       isFinal: true,
     }
-    expect((await postCaption(request, roomId, caption)).status()).toBe(201)
-    await expect(page.getByTestId('caption-overlay')).toBeVisible()
+    // The event channel can still be connecting after joining. Confirm
+    // delivery before measuring expiry; reposting the same ID is idempotent.
+    await expect(async () => {
+      expect((await postCaption(request, roomId, caption)).status()).toBe(201)
+      await expect(page.getByTestId('caption-overlay')).toBeVisible({
+        timeout: 1_000,
+      })
+    }).toPass({ timeout: 15_000 })
     await expect(page.getByTestId('caption-overlay')).toBeHidden({
       timeout: 12_000,
     })
@@ -160,22 +166,36 @@ test.describe('live captions', () => {
     await joinRoom(page, 'Alice')
     const userId = await getStreamId(page)
     const start = Date.now() - 2000
-    for (const [id, text, startedAtMs] of [
-      ['second', 'second sentence', start + 1000],
-      ['first', 'first sentence', start],
-    ] as const) {
+    // Wait for actual delivery over either SSE or the cable before sending
+    // the earlier sentence, so this always exercises reverse arrival order.
+    await expect(async () => {
       expect(
         (
           await postCaption(request, roomId, {
-            id,
+            id: 'second',
             userId,
-            text,
-            startedAtMs,
+            text: 'second sentence',
+            startedAtMs: start + 1000,
             isFinal: true,
           })
         ).status()
       ).toBe(201)
-    }
+      await expect(page.getByTestId('caption-line')).toHaveText(
+        ['Alice: second sentence'],
+        { timeout: 1_000 }
+      )
+    }).toPass({ timeout: 15_000 })
+    expect(
+      (
+        await postCaption(request, roomId, {
+          id: 'first',
+          userId,
+          text: 'first sentence',
+          startedAtMs: start,
+          isFinal: true,
+        })
+      ).status()
+    ).toBe(201)
     await expect(page.getByTestId('caption-line')).toHaveText([
       'Alice: first sentence',
       'Alice: second sentence',
