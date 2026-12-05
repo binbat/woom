@@ -52,7 +52,7 @@ async fn sherpa_socket(upgrade: WebSocketUpgrade) -> Response {
         assert!(stop.contains("stop"));
         socket
             .send(Frame::Text(
-                json!({"type":"final","text":"recognized"})
+                json!({"type":"final","text":"recognized locally"})
                     .to_string()
                     .into(),
             ))
@@ -67,7 +67,14 @@ async fn sherpa_socket(upgrade: WebSocketUpgrade) -> Response {
 
 #[tokio::test]
 async fn streaming_gateway_preserves_ogg_for_qwen_and_sherpa() {
-    for qwen in [true, false] {
+    use woom_ai::CaptionSttProvider;
+    for (qwen, provider, remote) in [
+        (true, CaptionSttProvider::Qwen, false),
+        (false, CaptionSttProvider::Qwen, false),
+        (true, CaptionSttProvider::Sherpa, false),
+        (true, CaptionSttProvider::Qwen, true),
+        (true, CaptionSttProvider::Sherpa, true),
+    ] {
         let upstream = serve(
             Router::new()
                 .route("/qwen", get(qwen_socket))
@@ -76,10 +83,23 @@ async fn streaming_gateway_preserves_ogg_for_qwen_and_sherpa() {
         .await;
         let mut cfg = test_config("http://127.0.0.1:9");
         cfg.caption_token = Some(TEST_CAPTION_TOKEN.to_string());
-        cfg.minutes_api_key = qwen.then(|| "qwen-test".to_string());
-        cfg.realtime_asr_ws_url = Some(upstream.origin.replace("http://", "ws://") + "/qwen");
-        cfg.caption_stt_fallback_ws_url =
+        cfg.ai.minutes_api_key = qwen.then(|| "qwen-test".to_string());
+        cfg.ai.caption_stt_provider = provider;
+        cfg.ai.realtime_asr_ws_url = Some(upstream.origin.replace("http://", "ws://") + "/qwen");
+        cfg.ai.caption_stt_fallback_ws_url =
             Some(upstream.origin.replace("http://", "ws://") + "/sherpa");
+        let _ai = if remote {
+            let token = "independent-ai-token-0123456789abcdef";
+            let ai =
+                serve(woom_ai::router(woom_ai::Engine::new(cfg.ai.clone()), token.into()).unwrap())
+                    .await;
+            cfg.ai_url = Some(ai.origin.clone());
+            cfg.ai_token = Some(token.into());
+            cfg.ai = woom_ai::Config::default();
+            Some(ai)
+        } else {
+            None
+        };
         let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
         let server = serve(router(state)).await;
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -116,10 +136,20 @@ async fn streaming_gateway_preserves_ogg_for_qwen_and_sherpa() {
             .unwrap()
             .into_text()
             .unwrap();
+        let result: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(result["type"], "final");
         assert_eq!(
-            serde_json::from_str::<Value>(&result).unwrap(),
-            json!({"type":"final","text":"recognized"})
+            result["text"],
+            if qwen && provider == CaptionSttProvider::Qwen {
+                "recognized"
+            } else {
+                "recognized locally"
+            }
         );
+        assert!(result["segmentId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
+        assert_eq!(result["deferTranslation"], false);
         let done = tokio::time::timeout(Duration::from_secs(5), ws.next())
             .await
             .unwrap()
@@ -139,8 +169,9 @@ async fn hosted_correction_receives_ogg_and_rejects_pcm() {
     let (upstream, mock) = minutes::spawn_minutes_upstream(StatusCode::OK).await;
     let mut cfg = test_config("http://127.0.0.1:9");
     cfg.caption_token = Some(TEST_CAPTION_TOKEN.to_string());
-    cfg.minutes_url = Some(format!("{}/v1", upstream.origin));
-    cfg.minutes_api_key = Some("qwen-test".to_string());
+    cfg.ai.minutes_url = Some(format!("{}/v1", upstream.origin));
+    cfg.ai.minutes_api_key = Some("qwen-test".to_string());
+    cfg.ai.corrector_url = Some("qwen".into());
     let server = serve(router(AppState::new(
         Arc::new(Store::memory()),
         crate::events::new_bus(),

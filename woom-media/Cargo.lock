@@ -2895,7 +2895,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "woom-caption"
+name = "woom-media"
 version = "0.1.0"
 dependencies = [
  "anyhow",

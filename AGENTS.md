@@ -50,21 +50,15 @@ WOOM is a self-hosted meeting service built on the
   contain at least 32 bytes. Other variables: `PORT` 4000, `LIVE777_URL`,
   `LIVE777_TOKEN`, `DATA_FILE` (default `./data/woom.json`), optional
   `LOG_READ_TOKEN` for admin-only diagnostic export, optional
-  `CAPTION_TOKEN` enabling the caption-bot API, optional
+  `CAPTION_TOKEN` enabling the woom-media API, optional
   `EVENTS_CABLE` (unset/empty/`0`/`false` = off) dual-pushing room events
   over a Live777 cable datachannel (requires the cable messages API, on
   live777 main until 0.11.0 releases), and optional
-  `QWEN_API_KEY`/`QWEN_API_BASE_URL`/`QWEN_TEXT_MODEL` enabling Qwen meeting
-  minutes, transcript cleanup, live streaming ASR and live translation;
-  `QWEN_REALTIME_*` selects the streaming endpoint/model and
-  `CAPTION_STT_FALLBACK_WS_URL` selects the sherpa fallback. Live caption
-  correction defaults to local Paraformer in caption-bot; `/caption/ai/correct`
-  is the optional hosted Qwen correction endpoint. Optional DeepSeek fallback via
-  `DEEPSEEK_API_KEY` or `MINUTES_FALLBACK_*`, legacy `MINUTES_*` primary
-  overrides, post-meeting audio model selection via
-  `POST_MEETING_ASR_MODEL`, and optional paired
-  `ADMIN_USER` + `ADMIN_PASSWORD` enabling the admin console. Never log
-  secrets, JWTs, SSE ticket query strings or room passwords.
+  `WOOM_AI_URL`/`WOOM_AI_TOKEN` selecting the independent AI service. Provider
+  configuration lives in `woom-ai::Config`; without a URL the same library runs
+  bundled, with native inference disabled. Optional paired `ADMIN_USER` and
+  `ADMIN_PASSWORD` enable the admin console. Never log secrets, JWTs, SSE ticket
+  query strings or room passwords.
 - Admin console: `/admin` (SPA page) + `/api/admin/*` (API), both 404 while
   unset. Login exchanges the configured credentials for a 12h admin JWT
   (`AdminClaims` with `adm`), checked by a dedicated `admin_auth` middleware;
@@ -117,49 +111,29 @@ WOOM is a self-hosted meeting service built on the
 - `static/` — WebApp build output embedded into the Rust binary via rust-embed
   (`src/spa.rs`). `static/dist` is produced by `npm run build` and must exist
   before compiling.
-- `caption-bot/` — Standalone Rust crate (own workspace and lockfile) building
-  `woom-caption`, the live-captions worker. It polls `GET /caption/streams`
-  (static `CAPTION_TOKEN` bearer, never a user JWT), WHEP-subscribes each
-  speaker's audio directly from Live777 (bypassing the WOOM proxy, which
-  requires participant auth), frames the original Opus packets as Ogg and
-  streams them over an authenticated WebSocket to WOOM's `/caption/asr` AI gateway, and posts
-  partial/final segments to `POST /room/{id}/caption`. WOOM calls Qwen realtime
-  ASR and can fall back to the sherpa reference server at
-  `caption-bot/scripts/sherpa_ws_server.py`; hosted correction/translation also
-  run in WOOM, so provider keys are never passed to caption-bot. The WebApp
-  overlay lives in `webapp/components/captions.vue`. The shared
-  `crates/woom-audio` library handles Ogg framing without a codec dependency. PyAV inside the local model adapters decodes/resamples
-  audio to 16 kHz mono. WOOM never decodes audio; the worker decodes a side copy
-  to 16 kHz mono only for embedded Earshot VAD (`caption-bot/src/vad.rs`).
-  VAD defaults on: 300 ms pre-roll, 64 ms onset confirmation and 800 ms trailing
-  silence. `caption-bot/src/speech.rs` creates tasks only for speech, buffers
-  audio during connection/final flushing (10 s cap), and drains final results
-  before closing. Original Opus packets are uploaded without re-encoding.
-  `CAPTION_VAD_ENABLED=false` restores continuous streaming. The bot builds
-  vendored Opus statically via CMake; no system libopus is needed.
-  The bot and the reference STT server have their own Dockerfiles and a
-  `captions` compose profile. Biome/ESLint exclude `caption-bot/`; format,
-  lint and test it with cargo inside that directory. By default, a local
-  int8 Paraformer service revises each finalized Ogg/Opus utterance asynchronously
-  by default (provisional prefix revisions are opt-in via
-  `CAPTION_CORRECTION_INTERVAL_MS`); revisions reuse the Zipformer caption id,
-  and the store replaces matching
-  final segments so meeting archives do not contain duplicate lines. The
-  captions compose profile sends Ogg/Opus to WOOM's authenticated
-  `/caption/asr` gateway, which routes live recognition through Qwen
-  Fun-ASR-Realtime with sherpa-onnx Zipformer fallback. WOOM translates final
-  captions through Qwen with optional DeepSeek fallback. Live translation is off
-  by default; participants opt in and WOOM translates only the unique
-  target languages requested in each meeting. Each attendee chooses which
-  available translation to display in their personal settings, and
-  translations are attached to the caption event and archive record. Caption
-  correction uses local sherpa-onnx Paraformer by default. WOOM's
-  `/caption/ai/correct` endpoint makes hosted Qwen correction available without
-  exposing provider keys to caption-bot. A locally hosted Qwen3-ASR model
-  remains an optional correction service.
+- `woom-media/` — Separate Rust workspace/binary, renamed from caption-bot.
+  Polls caption streams with CAPTION_TOKEN, WHEP-subscribes directly to Live777,
+  uses Earshot VAD on a decoded side copy, streams original Ogg/Opus through
+  WOOM's authenticated `/caption/asr`, and posts captions. VAD defaults to
+  300 ms pre-roll, 64 ms onset and 800 ms silence. Speech tasks buffer up to
+  10 seconds while connecting/flushing. Provider keys and model logic are absent.
+  Revised events reuse the same segment ID and release deferred translation;
+  disconnect recovery releases pending original finals. Opus is vendored via
+  CMake. Run cargo fmt, Clippy and tests in this separate workspace.
+- `woom-ai/` — Separate Rust workspace owning AI providers, correction audio
+  buffering and orchestration. `serve` exposes authenticated HTTP/WS on 6005;
+  optional `local-speech` feature enables native sherpa-onnx `streaming` (6006)
+  and `corrector` (6007). Main WOOM depends on it without native features.
+  Supports Qwen, DeepSeek fallback and native Ollama text generation. Default
+  correction is full offline int8 Paraformer-zh; corrections run once per final,
+  reuse segment IDs and finish before translation. Optional local Qwen Python
+  scripts live here. Native services need neither Python nor FFmpeg. Local
+  model ports are trusted-network interfaces; gateway routes require AI token.
+  Run fmt, Clippy, default and no-default-feature tests separately. See README
+  for API, environment variables and opt-in real-model tests.
 - `crates/woom-audio/` — Shared pure Rust Opus duration parsing, Ogg streaming
   muxing/validation and bounded utterance buffers. The root Rust workspace
-  includes this crate; caption-bot depends on it via a path and its Docker
+  includes this crate; woom-media depends on it via a path and its Docker
   build context must be the repository root.
 - `tests/` — Playwright E2E tests and synthetic audio fixtures, see below.
 
@@ -182,8 +156,8 @@ make                   # WebApp -> static/dist, then cargo build --release --loc
 Keep `SECRET` stable across restarts. Docker uses `/data/woom.json` and expects
 a persistent `/data` volume. See README for Live777 networking and upgrades.
 The caption bot is optional and builds separately: `cargo run` inside
-`caption-bot/` (needs CMake and a running WOOM AI gateway), or `docker compose --profile captions up -d --build`; see
-`caption-bot/README.md`.
+`woom-media/` (needs CMake and a running WOOM AI gateway), or `docker compose --profile captions up -d --build`; see
+`woom-media/README.md`.
 
 ## Testing
 
@@ -223,7 +197,7 @@ E2E conventions:
   indent, trailing commas only when multiline. Use `npm run format` for safe
   fixes and `npm run lint` for all checks; lint is part of `npm run build`.
 - Rust must pass `cargo fmt --check` and
-  `cargo clippy --all-targets -- -D warnings` (root crate; `caption-bot/` is a
+  `cargo clippy --all-targets -- -D warnings` (root crate; `woom-media/` is a
   separate workspace — run the same checks inside it).
 - Commits: Conventional Commits with scope, for example `feat(webapp): ...`,
   `fix(server): ...`, `test(e2e): ...`.

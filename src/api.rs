@@ -17,7 +17,7 @@ use axum::{
 };
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::sync::Mutex;
 use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt};
 use tower_http::trace::TraceLayer;
@@ -59,6 +59,7 @@ pub struct AppState {
     pub bus: EventBus,
     pub cfg: Config,
     pub http: reqwest::Client,
+    pub ai: woom_ai::Client,
     pub(crate) cable: Option<CableEvents>,
     pub(crate) logs: ClientLogStore,
     pub(crate) media_sessions: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
@@ -74,7 +75,13 @@ impl AppState {
         let cable = cfg
             .events_cable
             .then(|| CableEvents::spawn(http.clone(), &cfg.live777_url, &cfg.live777_token));
+        let ai = woom_ai::Client::new(
+            cfg.ai.clone(),
+            cfg.ai_url.as_deref(),
+            cfg.ai_token.as_deref(),
+        );
         Self {
+            ai,
             store,
             bus,
             cfg,
@@ -654,7 +661,6 @@ async fn room_records(
 
 // ---------- minutes & transcript cleanup ----------
 
-const MINUTES_TIMEOUT: Duration = Duration::from_secs(60);
 const MINUTES_TRANSCRIPT_LIMIT: usize = 100_000;
 const CLEANUP_CHUNK_LIMIT: usize = 100_000;
 const MINUTES_SYSTEM_PROMPT: &str = "You are a concise meeting assistant. Turn the meeting \
@@ -763,116 +769,19 @@ fn transcript_chunks(transcript: &str, limit: usize) -> Vec<&str> {
     chunks
 }
 
-async fn call_minutes_endpoint(
-    state: &AppState,
-    base_url: &str,
-    model: &str,
-    api_key: Option<&str>,
-    system: &str,
-    user: &str,
-) -> Result<String, Box<Response>> {
-    let request = json!({
-        "model": model,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user },
-        ],
-        "stream": false,
-    });
-    let mut upstream = state
-        .http
-        .post(format!(
-            "{}/chat/completions",
-            base_url.trim_end_matches('/')
-        ))
-        .timeout(MINUTES_TIMEOUT)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(request.to_string());
-    if let Some(api_key) = api_key {
-        upstream = upstream.bearer_auth(api_key);
-    }
-    let response = upstream.send().await.map_err(|error| {
-        tracing::error!("minutes upstream request failed: {error}");
-        Box::new(self::error(
-            StatusCode::BAD_GATEWAY,
-            "minutes upstream error",
-        ))
-    })?;
-    let status = response.status();
-    let body = response.bytes().await.map_err(|error| {
-        tracing::error!("minutes upstream body read failed: {error}");
-        Box::new(self::error(
-            StatusCode::BAD_GATEWAY,
-            "minutes upstream error",
-        ))
-    })?;
-    if !status.is_success() {
-        tracing::error!("minutes upstream returned {status}");
-        return Err(Box::new(self::error(
-            StatusCode::BAD_GATEWAY,
-            "minutes upstream error",
-        )));
-    }
-    serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|body| {
-            body["choices"].as_array()?.first()?["message"]["content"]
-                .as_str()
-                .map(str::to_string)
-        })
-        .ok_or_else(|| {
-            tracing::error!("minutes upstream returned a malformed response");
-            Box::new(self::error(
-                StatusCode::BAD_GATEWAY,
-                "minutes upstream error",
-            ))
-        })
-}
-
 async fn call_minutes_upstream(
     state: &AppState,
-    base_url: &str,
-    model: &str,
     system: &str,
     user: &str,
 ) -> Result<String, Box<Response>> {
-    match call_minutes_endpoint(
-        state,
-        base_url,
-        model,
-        state.cfg.minutes_api_key.as_deref(),
-        system,
-        user,
-    )
-    .await
-    {
-        Ok(content) => Ok(content),
-        Err(primary_error) => {
-            let fallback = match (
-                state.cfg.minutes_fallback_url.as_deref(),
-                state.cfg.minutes_fallback_model.as_deref(),
-                state.cfg.minutes_fallback_api_key.as_deref(),
-            ) {
-                (Some(url), Some(model), Some(api_key)) => Some((url, model, api_key)),
-                _ => None,
-            };
-            let Some((url, model, api_key)) = fallback else {
-                return Err(primary_error);
-            };
-            tracing::warn!("primary meeting AI provider failed; trying fallback provider");
-            call_minutes_endpoint(state, url, model, Some(api_key), system, user).await
-        }
-    }
+    state
+        .ai
+        .complete(system, user)
+        .await
+        .map_err(|_| Box::new(error(StatusCode::BAD_GATEWAY, "minutes upstream error")))
 }
-
-fn minutes_config(state: &AppState) -> Option<(&str, &str)> {
-    match (
-        state.cfg.minutes_url.as_deref(),
-        state.cfg.minutes_model.as_deref(),
-    ) {
-        (Some(base_url), Some(model)) => Some((base_url, model)),
-        _ => None,
-    }
+fn minutes_config(state: &AppState) -> Option<()> {
+    (state.cfg.ai_url.is_some() || state.cfg.ai.text_enabled()).then_some(())
 }
 
 /// Shared minutes/cleanup pipeline for both the user-facing and the admin
@@ -885,7 +794,7 @@ async fn generate_artifact(
     kind: ArtifactKind,
     size: usize,
 ) -> Response {
-    let Some((base_url, model)) = minutes_config(state) else {
+    let Some(()) = minutes_config(state) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let transcript = transcript_for_record(record);
@@ -900,8 +809,6 @@ async fn generate_artifact(
         ArtifactKind::Minutes => {
             call_minutes_upstream(
                 state,
-                base_url,
-                model,
                 kind.system_prompt(),
                 &cap_transcript(transcript, size),
             )
@@ -910,9 +817,7 @@ async fn generate_artifact(
         ArtifactKind::Cleanup => {
             let mut parts = Vec::new();
             for chunk in transcript_chunks(&transcript, size) {
-                match call_minutes_upstream(state, base_url, model, kind.system_prompt(), chunk)
-                    .await
-                {
+                match call_minutes_upstream(state, kind.system_prompt(), chunk).await {
                     Ok(part) => parts.push(part),
                     Err(response) => return *response,
                 }
@@ -1009,7 +914,7 @@ async fn start_audio_transcription(
     Query(query): Query<TranscriptionQuery>,
     axum::Extension(user): axum::Extension<UserId>,
 ) -> Response {
-    if state.cfg.minutes_url.is_none() && state.cfg.minutes_fallback_api_key.is_none() {
+    if state.cfg.ai_url.is_none() && !state.cfg.ai.transcription_enabled() {
         return StatusCode::NOT_FOUND.into_response();
     }
     let record = match state
@@ -1441,6 +1346,8 @@ struct CaptionRequest {
     text: Option<String>,
     translations: Option<HashMap<String, String>>,
     is_final: bool,
+    /// Keep the live final visible while the worker finishes second-pass ASR.
+    defer_translation: bool,
 }
 
 pub(crate) fn caption_token_error(state: &AppState, headers: &HeaderMap) -> Option<Response> {
@@ -1493,18 +1400,19 @@ async fn create_caption(
         .map(|id| id.chars().take(MAX_CAPTION_ID_LEN).collect::<String>())
         .filter(|id| !id.is_empty());
     let translations = body.translations.unwrap_or_default();
-    let translation_languages = if body.is_final && translations.is_empty() {
-        state
-            .store
-            .caption_rooms()
-            .await
-            .into_iter()
-            .find(|room| room.room_id == room_id)
-            .map(|room| room.translation_languages)
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let translation_languages =
+        if body.is_final && !body.defer_translation && translations.is_empty() {
+            state
+                .store
+                .caption_rooms()
+                .await
+                .into_iter()
+                .find(|room| room.room_id == room_id)
+                .map(|room| room.translation_languages)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
     let _guard = state.write_gate.lock().await;
     match state
         .store

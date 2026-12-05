@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use base64::Engine;
+#[cfg(test)]
 use serde_json::{json, Value};
 use woom_audio::{OpusBuffer, SAMPLE_RATE};
 
@@ -14,7 +14,6 @@ use crate::{
 const MAX_RECORDING_BYTES: usize = 512 * 1024 * 1024;
 const MAX_SEGMENTS: usize = 720;
 const CHUNK_SAMPLES: u64 = SAMPLE_RATE as u64 * 25;
-const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub async fn transcribe_recordings(state: &AppState, record: &Record) -> Result<String, String> {
     let mut outputs = Vec::new();
@@ -200,129 +199,13 @@ fn valid_media_name(name: &str) -> bool {
 }
 
 async fn transcribe_audio_chunk(state: &AppState, ogg: &[u8]) -> Result<String, String> {
-    woom_audio::validate_ogg(ogg, 120).map_err(|error| error.to_string())?;
-    let mut primary_error = None;
-    if let (Some(url), Some(model)) = (
-        state.cfg.minutes_url.as_deref(),
-        Some(state.cfg.asr_model.as_str()),
-    ) {
-        match call_qwen_asr(state, url, model, ogg).await {
-            Ok(text) => return Ok(text),
-            Err(error) => primary_error = Some(error),
-        }
-    }
-    if let (Some(url), Some(key)) = (
-        state.cfg.minutes_fallback_url.as_deref(),
-        state.cfg.minutes_fallback_api_key.as_deref(),
-    ) {
-        tracing::warn!("primary post-meeting ASR failed; trying DeepSeek fallback");
-        return call_deepseek_asr(state, url, key, ogg).await;
-    }
-    Err(primary_error.unwrap_or_else(|| "post-meeting ASR is not configured".into()))
-}
-
-async fn call_qwen_asr(
-    state: &AppState,
-    base_url: &str,
-    model: &str,
-    ogg: &[u8],
-) -> Result<String, String> {
-    let audio = base64::engine::general_purpose::STANDARD.encode(ogg);
-    let body = json!({
-        "model": model,
-        "messages": [{
-            "role": "user",
-            "content": [{
-                "type": "input_audio",
-                "input_audio": { "data": format!("data:audio/ogg;base64,{audio}") }
-            }]
-        }],
-        "stream": false
-    });
-    let mut request = state
-        .http
-        .post(format!(
-            "{}/chat/completions",
-            base_url.trim_end_matches('/')
-        ))
-        .timeout(TRANSCRIBE_TIMEOUT)
-        .json(&body);
-    if let Some(key) = state.cfg.minutes_api_key.as_deref() {
-        request = request.bearer_auth(key);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|_| "Qwen audio transcription request failed".to_string())?;
-    if !response.status().is_success() {
-        tracing::warn!("Qwen audio transcription returned {}", response.status());
-        return Err("Qwen audio transcription failed".into());
-    }
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|_| "Qwen audio transcription response was invalid".to_string())?;
-    response_text(&payload).ok_or_else(|| "Qwen returned no transcript".into())
-}
-
-async fn call_deepseek_asr(
-    state: &AppState,
-    base_url: &str,
-    api_key: &str,
-    ogg: &[u8],
-) -> Result<String, String> {
-    let boundary = format!("woom-{}", uuid::Uuid::new_v4().simple());
-    let mut body = Vec::with_capacity(ogg.len() + 512);
-    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.ogg\"\r\nContent-Type: audio/ogg\r\n\r\n").as_bytes());
-    body.extend_from_slice(ogg);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let response = state
-        .http
-        .post(format!("{}/tools/asr", base_url.trim_end_matches('/')))
-        .timeout(TRANSCRIBE_TIMEOUT)
-        .bearer_auth(api_key)
-        .header(
-            reqwest::header::CONTENT_TYPE,
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(body)
-        .send()
-        .await
-        .map_err(|_| "DeepSeek audio transcription request failed".to_string())?;
-    if !response.status().is_success() {
-        tracing::warn!(
-            "DeepSeek audio transcription returned {}",
-            response.status()
-        );
-        return Err("DeepSeek audio transcription failed".into());
-    }
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|_| "DeepSeek audio transcription response was invalid".to_string())?;
-    response_text(&payload).ok_or_else(|| "DeepSeek returned no transcript".into())
-}
-
-fn response_text(payload: &Value) -> Option<String> {
-    if let Some(text) = payload["text"].as_str() {
-        return Some(text.trim().to_string());
-    }
-    let content = &payload["choices"].as_array()?.first()?["message"]["content"];
-    let text = if let Some(text) = content.as_str() {
-        text.to_string()
-    } else {
-        content
-            .as_array()?
-            .iter()
-            .filter_map(|part| part["text"].as_str())
-            .collect()
-    };
-    Some(text.trim().to_string())
+    state.ai.transcribe(ogg).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
     use std::path::PathBuf;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -456,17 +339,24 @@ mod tests {
             live777_token: String::new(),
             log_read_token: None,
             caption_token: None,
-            minutes_url: Some(base_url.to_string()),
-            minutes_model: Some("qwen-plus".to_string()),
-            minutes_api_key: Some("qwen-secret".to_string()),
-            asr_model: "qwen3-asr-flash".to_string(),
-            minutes_fallback_url: Some(base_url.to_string()),
-            minutes_fallback_model: Some("deepseek-chat".to_string()),
-            minutes_fallback_api_key: Some("deepseek-secret".to_string()),
-            realtime_asr_model: "fun-asr-realtime".to_string(),
-            realtime_asr_ws_url: None,
-            caption_stt_fallback_ws_url: None,
-            caption_correction_model: "qwen3-asr-flash".to_string(),
+            ai: woom_ai::Config {
+                minutes_url: Some(base_url.to_string()),
+                minutes_model: Some("qwen-plus".to_string()),
+                minutes_api_key: Some("qwen-secret".to_string()),
+                asr_model: "qwen3-asr-flash".to_string(),
+                minutes_fallback_url: Some(base_url.to_string()),
+                minutes_fallback_model: Some("deepseek-chat".to_string()),
+                minutes_fallback_api_key: Some("deepseek-secret".to_string()),
+                caption_stt_provider: woom_ai::CaptionSttProvider::Qwen,
+                realtime_asr_model: "fun-asr-realtime".to_string(),
+                realtime_asr_ws_url: None,
+                caption_stt_fallback_ws_url: None,
+                caption_correction_model: "qwen3-asr-flash".to_string(),
+                corrector_url: None,
+                ..woom_ai::Config::default()
+            },
+            ai_url: None,
+            ai_token: None,
             admin_user: None,
             admin_password: None,
             events_cable: false,

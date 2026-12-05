@@ -1,7 +1,7 @@
 //! Keep receiving RTP while cloud tasks connect or flush their final result.
 //! Idle speakers own no ASR task. Each speech burst gets a fresh Ogg stream.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -19,17 +19,15 @@ use crate::stt::{ServerMessage, SttConnector, SttReceiver, SttSender};
 use crate::vad::{GateEvent, SpeechGate, VadConfig, VoiceDetector};
 
 const MAX_PENDING_SAMPLES: u64 = 48_000 * 10;
-// The gateway drains its provider for up to five seconds.
-const FINAL_TIMEOUT: Duration = Duration::from_secs(6);
+// Allow the gateway to drain the provider and finish its bounded revision.
+const FINAL_TIMEOUT: Duration = Duration::from_secs(15);
 type Connection = (Box<dyn SttSender>, Box<dyn SttReceiver>);
 type Connecting = Pin<Box<dyn Future<Output = Result<Connection>> + Send>>;
 type Timer = Option<Pin<Box<Sleep>>>;
 
 pub enum InputEvent {
-    /// Clears utterance audio when the recognizer starts a fresh task.
+    /// Resets caption throttling when the recognizer starts a fresh task.
     Reset,
-    /// Only audio actually submitted to ASR is eligible for correction.
-    Audio(Vec<u8>),
     Transcript(ServerMessage),
 }
 
@@ -37,6 +35,7 @@ struct Session {
     tx: Box<dyn SttSender>,
     rx: Box<dyn SttReceiver>,
     partial: String,
+    pending_revisions: HashMap<String, String>,
     finishing: bool,
     samples: u64,
 }
@@ -47,6 +46,7 @@ impl Session {
             tx,
             rx,
             partial: String::new(),
+            pending_revisions: HashMap::new(),
             finishing: false,
             samples: 0,
         }
@@ -119,8 +119,22 @@ async fn transcript(
     events: &mpsc::Sender<InputEvent>,
 ) {
     match &message {
-        ServerMessage::Partial { text } => session.partial.clone_from(text),
-        ServerMessage::Final { .. } => session.partial.clear(),
+        ServerMessage::Partial { text, .. } => session.partial.clone_from(text),
+        ServerMessage::Final {
+            text,
+            segment_id,
+            defer_translation,
+        } => {
+            session.partial.clear();
+            if *defer_translation {
+                if let Some(id) = segment_id {
+                    session.pending_revisions.insert(id.clone(), text.clone());
+                }
+            }
+        }
+        ServerMessage::Revised { segment_id, .. } => {
+            session.pending_revisions.remove(segment_id);
+        }
         _ => {}
     }
     let _ = events.send(InputEvent::Transcript(message)).await;
@@ -132,7 +146,18 @@ async fn close_session(session: &mut Option<Session>, events: &mpsc::Sender<Inpu
         if !session.partial.is_empty() {
             let _ = events
                 .send(InputEvent::Transcript(ServerMessage::Final {
+                    segment_id: None,
+                    defer_translation: false,
                     text: std::mem::take(&mut session.partial),
+                }))
+                .await;
+        }
+        // Release translation if the connection ended before its revision arrived.
+        for (segment_id, text) in session.pending_revisions.drain() {
+            let _ = events
+                .send(InputEvent::Transcript(ServerMessage::Revised {
+                    segment_id,
+                    text,
                 }))
                 .await;
         }
@@ -275,7 +300,6 @@ async fn run(
                         let result = timeout(Duration::from_secs(2), s.tx.send_opus(&packet)).await;
                         if matches!(result, Ok(Ok(()))) {
                             s.samples += count;
-                            let _ = events.send(InputEvent::Audio(packet)).await;
                         } else {
                             pending_samples += count;
                             pending.push_front(GateEvent::Audio(packet));
@@ -300,7 +324,7 @@ async fn run(
 
     // Keep the receiver alive until the provider flushes the final sentence.
     // The caption consumer continues draining these events during shutdown.
-    let _ = timeout(Duration::from_secs(3), async {
+    let _ = timeout(FINAL_TIMEOUT, async {
         if session.is_none() {
             if let Some(future) = connection.take() {
                 if let Ok(pair) = future.await {
@@ -313,7 +337,6 @@ async fn run(
             if !s.finishing {
                 while let Some(GateEvent::Audio(packet)) = pending.pop_front() {
                     s.tx.send_opus(&packet).await?;
-                    let _ = events.send(InputEvent::Audio(packet)).await;
                 }
                 s.tx.stop().await?;
             }
@@ -396,6 +419,7 @@ mod tests {
             }
             self.state.packets.lock().unwrap().push(packet.to_vec());
             self.messages.send(ServerMessage::Partial {
+                segment_id: None,
                 text: "draft".to_string(),
             })?;
             Ok(())
@@ -406,6 +430,8 @@ mod tests {
             tokio::spawn(async move {
                 sleep(Duration::from_millis(20)).await;
                 let _ = messages.send(ServerMessage::Final {
+                    segment_id: None,
+                    defer_translation: false,
                     text: "final sentence".to_string(),
                 });
                 let _ = messages.send(ServerMessage::Done);
@@ -419,6 +445,41 @@ mod tests {
         async fn next(&mut self) -> Result<Option<ServerMessage>> {
             Ok(self.0.recv().await)
         }
+    }
+
+    #[tokio::test]
+    async fn interrupted_revisions_release_only_unrevised_finals() {
+        let mock = Arc::new(Mock::default());
+        let mut session = Session::new(mock.connect().await.unwrap());
+        let (tx, mut rx) = mpsc::channel(16);
+        for id in ["completed", "interrupted"] {
+            transcript(
+                &mut session,
+                ServerMessage::Final {
+                    text: format!("original {id}"),
+                    segment_id: Some(id.into()),
+                    defer_translation: true,
+                },
+                &tx,
+            )
+            .await;
+            rx.recv().await.unwrap();
+        }
+        transcript(
+            &mut session,
+            ServerMessage::Revised {
+                text: "corrected".into(),
+                segment_id: "completed".into(),
+            },
+            &tx,
+        )
+        .await;
+        rx.recv().await.unwrap();
+        close_session(&mut Some(session), &tx).await;
+        assert!(matches!(rx.recv().await, Some(InputEvent::Transcript(
+            ServerMessage::Revised { segment_id, text }
+        )) if segment_id == "interrupted" && text == "original interrupted"));
+        assert!(rx.try_recv().is_err());
     }
 
     async fn settle() {
@@ -480,7 +541,7 @@ mod tests {
         settle().await;
         let mut finals = 0;
         while let Ok(event) = events.try_recv() {
-            if let InputEvent::Transcript(ServerMessage::Final { text }) = event {
+            if let InputEvent::Transcript(ServerMessage::Final { text, .. }) = event {
                 assert_eq!(text, "final sentence");
                 finals += 1;
             }

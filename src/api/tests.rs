@@ -12,6 +12,7 @@ use crate::model::Message;
 mod admin;
 mod cable;
 mod caption_audio;
+mod caption_translation;
 mod logging;
 mod minutes;
 mod recording;
@@ -52,17 +53,24 @@ fn test_config(live777_url: &str) -> Config {
         live777_token: "upstream-token".to_string(),
         log_read_token: None,
         caption_token: None,
-        minutes_url: None,
-        minutes_model: None,
-        minutes_api_key: None,
-        asr_model: "qwen3-asr-flash".to_string(),
-        minutes_fallback_url: None,
-        minutes_fallback_model: None,
-        minutes_fallback_api_key: None,
-        realtime_asr_model: "fun-asr-realtime".to_string(),
-        realtime_asr_ws_url: None,
-        caption_stt_fallback_ws_url: None,
-        caption_correction_model: "qwen3-asr-flash".to_string(),
+        ai: woom_ai::Config {
+            minutes_url: None,
+            minutes_model: None,
+            minutes_api_key: None,
+            asr_model: "qwen3-asr-flash".to_string(),
+            minutes_fallback_url: None,
+            minutes_fallback_model: None,
+            minutes_fallback_api_key: None,
+            caption_stt_provider: woom_ai::CaptionSttProvider::Qwen,
+            realtime_asr_model: "fun-asr-realtime".to_string(),
+            realtime_asr_ws_url: None,
+            caption_stt_fallback_ws_url: None,
+            caption_correction_model: "qwen3-asr-flash".to_string(),
+            corrector_url: None,
+            ..woom_ai::Config::default()
+        },
+        ai_url: None,
+        ai_token: None,
         admin_user: None,
         admin_password: None,
         events_cable: false,
@@ -902,17 +910,24 @@ async fn event_stream_recovers_a_full_snapshot_after_lag() {
         live777_token: String::new(),
         log_read_token: None,
         caption_token: None,
-        minutes_url: None,
-        minutes_model: None,
-        minutes_api_key: None,
-        asr_model: "qwen3-asr-flash".to_string(),
-        minutes_fallback_url: None,
-        minutes_fallback_model: None,
-        minutes_fallback_api_key: None,
-        realtime_asr_model: "fun-asr-realtime".to_string(),
-        realtime_asr_ws_url: None,
-        caption_stt_fallback_ws_url: None,
-        caption_correction_model: "qwen3-asr-flash".to_string(),
+        ai: woom_ai::Config {
+            minutes_url: None,
+            minutes_model: None,
+            minutes_api_key: None,
+            asr_model: "qwen3-asr-flash".to_string(),
+            minutes_fallback_url: None,
+            minutes_fallback_model: None,
+            minutes_fallback_api_key: None,
+            caption_stt_provider: woom_ai::CaptionSttProvider::Qwen,
+            realtime_asr_model: "fun-asr-realtime".to_string(),
+            realtime_asr_ws_url: None,
+            caption_stt_fallback_ws_url: None,
+            caption_correction_model: "qwen3-asr-flash".to_string(),
+            corrector_url: None,
+            ..woom_ai::Config::default()
+        },
+        ai_url: None,
+        ai_token: None,
         admin_user: None,
         admin_password: None,
         events_cable: false,
@@ -1193,69 +1208,114 @@ async fn caption_is_broadcast_with_server_filled_name_and_timestamp() {
 }
 
 #[tokio::test]
-async fn final_captions_are_translated_by_woom_for_opted_in_languages() {
-    let provider = serve(Router::new().route(
-        "/chat/completions",
-        axum::routing::post(|| async {
-            axum::Json(json!({
-                "choices": [{"message": {"content": "Hello"}}]
-            }))
-        }),
-    ))
-    .await;
-    let mut cfg = test_config("http://127.0.0.1:9");
-    cfg.caption_token = Some(TEST_CAPTION_TOKEN.to_string());
-    cfg.minutes_url = Some(provider.origin.clone());
-    cfg.minutes_model = Some("qwen-plus".to_string());
-    cfg.minutes_api_key = Some("provider-test-key".to_string());
-    let state = AppState::new(
-        Arc::new(crate::store::Store::memory()),
-        crate::events::new_bus(),
-        cfg,
-    );
-    let server = serve(router(state.clone())).await;
-    let client = reqwest::Client::new();
-    let owner = new_user(&client, &server).await;
-    let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
-    let mut events = state.bus.subscribe(&room_id);
-    let enabled = bearer(
-        client.patch(format!(
-            "{}/room/{room_id}/caption-translation",
-            server.origin
-        )),
-        &owner,
-    )
-    .json(&json!({ "enabled": true, "language": "en" }))
-    .send()
-    .await
-    .unwrap();
-    assert_eq!(enabled.status(), ReqwestStatus::NO_CONTENT);
+async fn final_caption_translation_uses_deepseek_only_when_qwen_fails() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let response = post_caption(
-        &client,
-        &server,
-        &room_id,
-        json!({ "userId": owner.stream_id, "text": "你好", "isFinal": true }),
-    )
-    .await;
-    assert_eq!(response.status(), ReqwestStatus::CREATED);
-    let initial = response.json::<Value>().await.unwrap();
-    assert!(initial["translations"]
-        .as_object()
-        .is_none_or(|values| values.is_empty()));
-    let translated = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let event = events.recv().await.unwrap();
-            let payload: Value = serde_json::from_str(&event.payload_json()).unwrap();
-            if payload["caption"]["translations"]["en"] == "Hello" {
-                break payload["caption"].clone();
+    for outcome in ["success", "error", "empty"] {
+        let primary_calls = Arc::new(AtomicUsize::new(0));
+        let calls = primary_calls.clone();
+        let provider = serve(Router::new().route(
+            "/chat/completions",
+            axum::routing::post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer provider-test-key");
+                    assert_eq!(body["model"], "qwen-plus");
+                    assert_eq!(body["stream"], false);
+                    assert_eq!(body["messages"][1]["content"], "你好");
+                    if outcome == "error" {
+                        return StatusCode::TOO_MANY_REQUESTS.into_response();
+                    }
+                    Json(json!({
+                        "choices": [{"message": {"content": if outcome == "empty" { " " } else { "Hello" }}}]
+                    })).into_response()
+                }
+            }),
+        )).await;
+        let fallback_calls = Arc::new(AtomicUsize::new(0));
+        let calls = fallback_calls.clone();
+        let fallback = serve(Router::new().route(
+            "/chat/completions",
+            axum::routing::post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fallback-test-key");
+                    assert_eq!(body["model"], "deepseek-chat");
+                    assert_eq!(body["stream"], false);
+                    assert_eq!(body["messages"][1]["content"], "你好");
+                    assert!(body["messages"][0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("en"));
+                    Json(json!({"choices": [{"message": {"content": "Hello"}}]}))
+                }
+            }),
+        ))
+        .await;
+        let mut cfg = test_config("http://127.0.0.1:9");
+        cfg.caption_token = Some(TEST_CAPTION_TOKEN.to_string());
+        cfg.ai.minutes_url = Some(provider.origin.clone());
+        cfg.ai.minutes_model = Some("qwen-plus".to_string());
+        cfg.ai.minutes_api_key = Some("provider-test-key".to_string());
+        cfg.ai.minutes_fallback_url = Some(fallback.origin.clone());
+        cfg.ai.minutes_fallback_model = Some("deepseek-chat".to_string());
+        cfg.ai.minutes_fallback_api_key = Some("fallback-test-key".to_string());
+        let state = AppState::new(
+            Arc::new(crate::store::Store::memory()),
+            crate::events::new_bus(),
+            cfg,
+        );
+        let server = serve(router(state.clone())).await;
+        let client = reqwest::Client::new();
+        let owner = new_user(&client, &server).await;
+        let room_id = new_room(&client, &server, &owner).await;
+        join(&client, &server, &room_id, &owner).await;
+        let mut events = state.bus.subscribe(&room_id);
+        let enabled = bearer(
+            client.patch(format!(
+                "{}/room/{room_id}/caption-translation",
+                server.origin
+            )),
+            &owner,
+        )
+        .json(&json!({ "enabled": true, "language": "en" }))
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(enabled.status(), ReqwestStatus::NO_CONTENT);
+
+        let response = post_caption(
+            &client,
+            &server,
+            &room_id,
+            json!({ "userId": owner.stream_id, "text": "你好", "isFinal": true }),
+        )
+        .await;
+        assert_eq!(response.status(), ReqwestStatus::CREATED);
+        let initial = response.json::<Value>().await.unwrap();
+        assert!(initial["translations"]
+            .as_object()
+            .is_none_or(|values| values.is_empty()));
+        let translated = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                let payload: Value = serde_json::from_str(&event.payload_json()).unwrap();
+                if payload["caption"]["translations"]["en"] == "Hello" {
+                    break payload["caption"].clone();
+                }
             }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(translated["id"], initial["id"]);
+        })
+        .await
+        .unwrap();
+        assert_eq!(translated["id"], initial["id"]);
+        assert_eq!(primary_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            fallback_calls.load(std::sync::atomic::Ordering::SeqCst),
+            usize::from(outcome != "success"),
+        );
+    }
 }
 
 #[tokio::test]

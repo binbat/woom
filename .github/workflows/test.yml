@@ -35,15 +35,18 @@ jobs:
           components: rustfmt, clippy
       - name: Check format, lints and tests
         run: npm run test:rust
-      - name: Test local Ogg/Opus model adapters
+      - name: Test optional local Qwen audio decoder
         run: |
           python3 -m venv /tmp/woom-adapter-tests
-          /tmp/woom-adapter-tests/bin/pip install -r caption-bot/scripts/requirements.txt
-          /tmp/woom-adapter-tests/bin/python -m unittest discover -s caption-bot/scripts -p 'test_*.py'
-      - name: Check caption-bot format, lints and tests
+          /tmp/woom-adapter-tests/bin/pip install -r woom-ai/scripts/requirements.txt
+          /tmp/woom-adapter-tests/bin/python -m unittest discover -s woom-ai/scripts -p 'test_*.py'
+      - name: Check woom-media format, lints and tests
         run: |
           sudo apt-get update && sudo apt-get install -y cmake
-          cd caption-bot && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets
+          cd woom-media && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets
+
+      - name: Check WOOM AI gateway and local models
+        run: cd woom-ai && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets && cargo test --locked --no-default-features --all-targets
 
   e2e:
     name: Playwright e2e (${{ matrix.transport }})
@@ -109,11 +112,20 @@ jobs:
         uses: actions/checkout@v7
       - name: Build image
         run: docker build -t woom:ci .
-      # Build-only smoke for the caption bot. The STT server image
-      # (caption-bot/scripts) is intentionally not built here: it downloads
-      # a large ASR model tarball at image build time.
-      - name: Build caption-bot image
-        run: docker build -t woom-caption:ci -f caption-bot/Dockerfile .
+      # Build the local speech binary without model layers; models are tested
+      # separately with opt-in integration tests to avoid downloading weights.
+      - name: Build woom-media image
+        run: docker build -t woom-media:ci -f woom-media/Dockerfile .
+      - name: Build AI gateway and native speech runtime
+        run: docker build --target runtime -t woom-ai:ci -f woom-ai/Dockerfile .
+      - name: Check speech runtime dependencies
+        run: |
+          set +e
+          docker run --rm woom-ai:ci --help >/tmp/sherpa-smoke.log 2>&1
+          speech_status=$?
+          set -e
+          test "$speech_status" = 1
+          grep -F 'usage: woom-ai' /tmp/sherpa-smoke.log
       - name: Start container
         run: |
           docker run -d --name woom-ci \

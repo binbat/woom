@@ -985,9 +985,8 @@ impl Store {
             {
                 // A later second-pass recognizer may refine an already-final
                 // live segment. Keep it in place in the archived transcript.
-                if caption.translations.is_empty() {
-                    caption.translations = existing.translations.clone();
-                } else {
+                // Translations are valid only for the text they were made from.
+                if caption.text == existing.text {
                     for (language, translation) in &existing.translations {
                         caption
                             .translations
@@ -2419,13 +2418,51 @@ mod tests {
         let persisted = String::from_utf8(tokio::fs::read(&path).await.unwrap()).unwrap();
         assert!(persisted.contains("hello world"));
 
-        store
+        let unchanged = store
+            .caption(
+                &room_id,
+                "owner",
+                Some("segment-1".to_string()),
+                "hello world".to_string(),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            unchanged.value.translations["en"],
+            "hello world translation"
+        );
+
+        let corrected = store
             .caption(
                 &room_id,
                 "owner",
                 Some("segment-1".to_string()),
                 "hello corrected world".to_string(),
                 true,
+            )
+            .await
+            .unwrap();
+        assert!(corrected.value.translations.is_empty());
+        let stale = store
+            .update_caption_translations(
+                &room_id,
+                "owner",
+                "segment-1",
+                "hello world",
+                HashMap::from([("en".to_string(), "stale translation".to_string())]),
+            )
+            .await
+            .unwrap();
+        assert!(stale.value.is_none());
+        assert!(stale.event.is_none());
+        store
+            .update_caption_translations(
+                &room_id,
+                "owner",
+                "segment-1",
+                "hello corrected world",
+                HashMap::from([("en".to_string(), "corrected translation".to_string())]),
             )
             .await
             .unwrap();
@@ -2442,7 +2479,7 @@ mod tests {
                 .translations
                 .get("en")
                 .map(String::as_str),
-            Some("hello world translation")
+            Some("corrected translation")
         );
         assert!(records[0].captions[0].is_final);
         drop(store);

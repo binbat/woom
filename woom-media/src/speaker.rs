@@ -8,9 +8,7 @@
 //! while the WHEP side keeps running; a WHEP failure terminates the pipeline
 //! so the supervisor can respawn it.
 
-use std::collections::VecDeque;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,11 +17,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, info_span, warn, Instrument};
 use uuid::Uuid;
 
-use crate::audio::{OpusBuffer, OpusHead, SAMPLE_RATE};
 use crate::speech::{self, InputEvent};
 use crate::stt::{ServerMessage, SttConnector};
 use crate::whep::WhepSubscriber;
-use crate::woom::{CaptionCorrector, CaptionSegment, WoomClient};
+use crate::woom::{CaptionSegment, WoomClient};
 use crate::{Config, SpeakerKey};
 
 const WHEP_CONNECT_INITIAL: Duration = Duration::from_secs(1);
@@ -38,7 +35,6 @@ pub async fn run(
     speaker_name: String,
     woom: WoomClient,
     stt: Arc<dyn SttConnector>,
-    corrector: Option<Arc<CaptionCorrector>>,
     cancel: CancellationToken,
 ) {
     let span = info_span!(
@@ -47,7 +43,7 @@ pub async fn run(
         user_id = %key.user_id,
         name = %speaker_name,
     );
-    run_inner(cfg, key, woom, stt, corrector, cancel)
+    run_inner(cfg, key, woom, stt, cancel)
         .instrument(span)
         .await;
 }
@@ -58,7 +54,6 @@ async fn run_inner(
     key: SpeakerKey,
     woom: WoomClient,
     stt: Arc<dyn SttConnector>,
-    corrector: Option<Arc<CaptionCorrector>>,
     cancel: CancellationToken,
 ) {
     let Some(mut subscriber) = connect_whep_loop(&cfg, &key.user_id, &cancel).await else {
@@ -68,17 +63,6 @@ async fn run_inner(
 
     let mut throttle = PartialThrottle::new(cfg.caption_min_interval);
     let mut segment_id = new_segment_id();
-    let mut utterance_audio = OpusBuffer::new(OpusHead::default(), 30);
-    let mut corrected_audio_len = 0u64;
-    let mut recent_context = VecDeque::new();
-    let correction_generation = Arc::new(AtomicU64::new(0));
-    let mut correction_tick =
-        tokio::time::interval(cfg.correction_interval.max(Duration::from_millis(1)));
-    correction_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    // The interval's first tick is immediate; wait a full second before the
-    // first provisional Paraformer pass.
-    correction_tick.tick().await;
-
     let (_, empty_rx) = tokio::sync::mpsc::channel(1);
     let audio = std::mem::replace(&mut subscriber.audio_rx, empty_rx);
     let (mut input, input_task) =
@@ -98,28 +82,19 @@ async fn run_inner(
                 match event {
                     None => break,
                     Some(InputEvent::Reset) => {
-                        correction_generation.fetch_add(1, Ordering::AcqRel);
                         throttle.on_final();
                         flush_at = None;
                         segment_id = new_segment_id();
-                        utterance_audio.clear();
-                        corrected_audio_len = 0;
-                    }
-                    Some(InputEvent::Audio(payload)) => {
-                        if corrector.is_some() {
-                            if let Err(error) = utterance_audio.push(&payload) {
-                                warn!("buffering correction audio failed: {error}");
-                            }
-                        }
                     }
                     Some(InputEvent::Transcript(message)) => match message {
                         ServerMessage::Ready | ServerMessage::Done => debug!("STT session ready"),
-                        ServerMessage::Partial { text } => {
+                        ServerMessage::Partial { text, segment_id: id } => {
+                            if let Some(id)=id {segment_id=id;}
                             if !text.trim().is_empty() {
                                 match throttle.on_partial(text, Instant::now()) {
                                     Some(text) => {
                                         flush_at = None;
-                                        post_caption(&woom, &key, &segment_id, &text, false).await;
+                                        post_caption(&woom, &key, &segment_id, &text, false, false).await;
                                     }
                                     None => {
                                         if flush_at.is_none() {
@@ -131,73 +106,14 @@ async fn run_inner(
                                 }
                             }
                         }
-                        ServerMessage::Final { text } => {
-                            // Invalidate any in-flight provisional pass so it
-                            // cannot overwrite the committed utterance.
-                            correction_generation.fetch_add(1, Ordering::AcqRel);
-                            throttle.on_final();
-                            flush_at = None;
-                            let text = text.trim().to_string();
-                            if text.is_empty() {
-                                debug!("ignoring empty final transcript");
-                            } else {
-                                post_caption(&woom, &key, &segment_id, &text, true).await;
-                            }
-
-                            let audio = utterance_audio.take().unwrap_or_else(|error| {
-                                warn!("framing correction audio failed: {error}");
-                                Vec::new()
-                            });
-                            corrected_audio_len = 0;
-                            if let Some(corrector) = corrector.clone() {
-                                let context = recent_context
-                                    .iter()
-                                    .cloned()
-                                    .collect::<Vec<String>>()
-                                    .join("\n")
-                                    .chars()
-                                    .rev()
-                                    .take(1000)
-                                    .collect::<Vec<char>>()
-                                    .into_iter()
-                                    .rev()
-                                    .collect::<String>();
-                                let correction_id = segment_id.clone();
-                                let correction_key = key.clone();
-                                let correction_woom = woom.clone();
-                                let zipformer_text = text.clone();
-                                if !audio.is_empty() {
-                                    tokio::spawn(async move {
-                                        match corrector.transcribe(audio, &context).await {
-                                            Ok(corrected)
-                                                if !corrected.is_empty()
-                                                    && corrected != zipformer_text =>
-                                            {
-                                                info!("second-pass model revised a finalized caption");
-                                                post_caption(
-                                                    &correction_woom,
-                                                    &correction_key,
-                                                    &correction_id,
-                                                    &corrected,
-                                                    true,
-                                                )
-                                                .await;
-                                            }
-                                            Ok(_) => {}
-                                            Err(error) => {
-                                                warn!("caption correction failed: {error:#}");
-                                            }
-                                        }
-                                    });
-                                }
-                                if !text.is_empty() {
-                                    recent_context.push_back(text.clone());
-                                    if recent_context.len() > 2 {
-                                        recent_context.pop_front();
-                                    }
-                                }
-                            }
-                            segment_id = new_segment_id();
+                        ServerMessage::Final { text, segment_id: id, defer_translation } => {
+                            throttle.on_final();flush_at=None;
+                            let id=id.unwrap_or_else(||segment_id.clone());
+                            if !text.trim().is_empty(){post_caption(&woom,&key,&id,text.trim(),true,defer_translation).await;}
+                            segment_id=new_segment_id();
+                        }
+                        ServerMessage::Revised { text, segment_id: id } => {
+                            if !text.trim().is_empty(){post_caption(&woom,&key,&id,text.trim(),true,false).await;}
                         }
                         ServerMessage::Error { message } => {
                             warn!("STT server error: {message}");
@@ -209,40 +125,10 @@ async fn run_inner(
             _ = poll_sleep(&mut flush_at), if flush_at.is_some() => {
                 flush_at = None;
                 if let Some(text) = throttle.flush(Instant::now()) {
-                    post_caption(&woom, &key, &segment_id, &text, false).await;
+                    post_caption(&woom, &key, &segment_id, &text, false, false).await;
                 }
             }
-            _ = correction_tick.tick(), if corrector.is_some() && !cfg.correction_interval.is_zero() => {
-                // Paraformer is offline: each pass revises the complete audio
-                // prefix accumulated for the current Zipformer utterance.
-                // Only launch when at least one new second of audio arrived.
-                if utterance_audio.samples() >= corrected_audio_len.saturating_add(u64::from(SAMPLE_RATE)) {
-                    corrected_audio_len = utterance_audio.samples();
-                    let audio = match utterance_audio.snapshot() {
-                        Ok(audio) => audio,
-                        Err(error) => { warn!("framing correction audio failed: {error}"); continue; }
-                    };
-                    let context = recent_context.iter().cloned().collect::<Vec<String>>().join("\n");
-                    let correction_id = segment_id.clone();
-                    let correction_key = key.clone();
-                    let correction_woom = woom.clone();
-                    let corrector = corrector.as_ref().expect("enabled by select guard").clone();
-                    let generation = correction_generation.fetch_add(1, Ordering::AcqRel) + 1;
-                    let latest_generation = correction_generation.clone();
-                    tokio::spawn(async move {
-                        match corrector.transcribe(audio, &context).await {
-                            Ok(corrected) if !corrected.is_empty()
-                                && latest_generation.load(Ordering::Acquire) == generation =>
-                            {
-                                info!("Paraformer revised the live caption");
-                                post_caption(&correction_woom, &correction_key, &correction_id, &corrected, false).await;
-                            }
-                            Ok(_) => {}
-                            Err(error) => warn!("live caption correction failed: {error:#}"),
-                        }
-                    });
-                }
-            }
+
         }
     }
 
@@ -294,6 +180,7 @@ async fn post_caption(
     segment_id: &str,
     text: &str,
     is_final: bool,
+    defer_translation: bool,
 ) {
     let segment = CaptionSegment {
         id: segment_id.to_string(),
@@ -301,6 +188,7 @@ async fn post_caption(
         text: text.to_string(),
         translations: std::collections::HashMap::new(),
         is_final,
+        defer_translation,
     };
     if let Err(error) = woom.post_caption(&key.room_id, &segment).await {
         warn!(is_final, "posting caption failed (dropped): {error:#}");

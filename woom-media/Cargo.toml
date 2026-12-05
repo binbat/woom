@@ -1,8 +1,8 @@
 [package]
-name = "woom-caption"
+name = "woom-media"
 version = "0.1.0"
 edition = "2021"
-description = "Caption bot for WOOM: subscribes to participant audio via WHEP from Live777, transcribes it with a streaming STT server, and posts caption segments back to WOOM"
+description = "WOOM media worker: WHEP audio acquisition, VAD and AI transport"
 license = "MIT"
 
 # Standalone workspace: this crate is not part of the parent repository's

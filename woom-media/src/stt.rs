@@ -68,9 +68,20 @@ pub enum ServerMessage {
     Done,
     Partial {
         text: String,
+        #[serde(default, rename = "segmentId")]
+        segment_id: Option<String>,
     },
     Final {
         text: String,
+        #[serde(default, rename = "segmentId")]
+        segment_id: Option<String>,
+        #[serde(default, rename = "deferTranslation")]
+        defer_translation: bool,
+    },
+    Revised {
+        text: String,
+        #[serde(rename = "segmentId")]
+        segment_id: String,
     },
     Error {
         message: String,
@@ -309,6 +320,7 @@ mod tests {
         assert_eq!(
             msg,
             ServerMessage::Partial {
+                segment_id: None,
                 text: "hello wor".to_string()
             }
         );
@@ -321,6 +333,8 @@ mod tests {
         assert_eq!(
             msg,
             ServerMessage::Final {
+                segment_id: None,
+                defer_translation: false,
                 text: "hello world".to_string()
             }
         );
@@ -345,6 +359,7 @@ mod tests {
         assert_eq!(
             msg,
             ServerMessage::Partial {
+                segment_id: None,
                 text: "hi".to_string()
             }
         );

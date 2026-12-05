@@ -9,19 +9,9 @@ pub struct Config {
     pub live777_token: String,
     pub log_read_token: Option<String>,
     pub caption_token: Option<String>,
-    pub minutes_url: Option<String>,
-    pub minutes_model: Option<String>,
-    pub minutes_api_key: Option<String>,
-    /// Audio model used for post-meeting recording transcription.
-    pub asr_model: String,
-    /// Optional secondary OpenAI-compatible endpoint for meeting artifacts.
-    pub minutes_fallback_url: Option<String>,
-    pub minutes_fallback_model: Option<String>,
-    pub minutes_fallback_api_key: Option<String>,
-    pub realtime_asr_model: String,
-    pub realtime_asr_ws_url: Option<String>,
-    pub caption_stt_fallback_ws_url: Option<String>,
-    pub caption_correction_model: String,
+    pub ai: woom_ai::Config,
+    pub ai_url: Option<String>,
+    pub ai_token: Option<String>,
     pub admin_user: Option<String>,
     pub admin_password: Option<String>,
     pub events_cable: bool,
@@ -35,7 +25,10 @@ pub enum ConfigError {
     WeakLogReadToken,
     WeakCaptionToken,
     WeakMinutesConfig,
+    InvalidAiConfig,
     WeakAdminConfig,
+    InvalidCaptionSttProvider,
+    MissingCaptionSttUrl,
 }
 
 impl fmt::Display for ConfigError {
@@ -48,12 +41,20 @@ impl fmt::Display for ConfigError {
             ),
             Self::WeakLogReadToken => write!(f, "LOG_READ_TOKEN must be at least 32 bytes"),
             Self::WeakCaptionToken => write!(f, "CAPTION_TOKEN must be at least 32 bytes"),
+            Self::InvalidAiConfig => write!(f, "invalid WOOM_AI_URL/WOOM_AI_TOKEN or AI provider configuration"),
             Self::WeakMinutesConfig => {
                 write!(f, "MINUTES_MODEL must be set when MINUTES_URL is set")
             }
             Self::WeakAdminConfig => write!(
                 f,
                 "ADMIN_USER and ADMIN_PASSWORD must be set together, with a password of at least 16 bytes"
+            ),
+            Self::InvalidCaptionSttProvider => {
+                write!(f, "CAPTION_STT_PROVIDER must be qwen or sherpa")
+            }
+            Self::MissingCaptionSttUrl => write!(
+                f,
+                "CAPTION_STT_FALLBACK_WS_URL is required when CAPTION_STT_PROVIDER=sherpa"
             ),
         }
     }
@@ -76,32 +77,9 @@ impl fmt::Debug for Config {
                 "caption_token",
                 &self.caption_token.as_ref().map(|_| "[REDACTED]"),
             )
-            .field("minutes_url", &self.minutes_url)
-            .field("minutes_model", &self.minutes_model)
-            .field("asr_model", &self.asr_model)
-            .field(
-                "minutes_api_key",
-                &self.minutes_api_key.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field("minutes_fallback_url", &self.minutes_fallback_url)
-            .field("minutes_fallback_model", &self.minutes_fallback_model)
-            .field("realtime_asr_model", &self.realtime_asr_model)
-            .field(
-                "realtime_asr_ws_url",
-                &self.realtime_asr_ws_url.as_ref().map(|_| "[CONFIGURED]"),
-            )
-            .field(
-                "caption_stt_fallback_ws_url",
-                &self
-                    .caption_stt_fallback_ws_url
-                    .as_ref()
-                    .map(|_| "[CONFIGURED]"),
-            )
-            .field("caption_correction_model", &self.caption_correction_model)
-            .field(
-                "minutes_fallback_api_key",
-                &self.minutes_fallback_api_key.as_ref().map(|_| "[REDACTED]"),
-            )
+            .field("ai", &self.ai)
+            .field("ai_url", &self.ai_url.as_ref().map(|_| "[CONFIGURED]"))
+            .field("ai_token", &self.ai_token.as_ref().map(|_| "[REDACTED]"))
             .field("admin_user", &self.admin_user)
             .field(
                 "admin_password",
@@ -149,63 +127,35 @@ impl Config {
             Some(token) => Some(token),
             None => None,
         };
-        let minutes_url = match lookup("MINUTES_URL") {
-            Some(url) if url.trim().is_empty() => None,
-            Some(url) => Some(url),
-            None => None,
-        };
-        let minutes_model = match lookup("MINUTES_MODEL") {
-            Some(model) if model.trim().is_empty() => None,
-            Some(model) => Some(model),
-            None => None,
-        };
-        if minutes_url.is_some() && minutes_model.is_none() {
-            return Err(ConfigError::WeakMinutesConfig);
-        }
-        let minutes_api_key = match lookup("MINUTES_API_KEY") {
-            Some(key) if key.is_empty() => None,
-            Some(key) => Some(key),
-            None => None,
-        };
-        // Keep the original MINUTES_* variables as an override for existing
-        // deployments. New installs use Qwen as primary and DeepSeek as the
-        // fallback for meeting minutes and post-meeting transcript cleanup.
-        let qwen_api_key = lookup("QWEN_API_KEY").filter(|value| !value.is_empty());
-        let qwen_api_url = lookup("QWEN_API_BASE_URL")
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                qwen_api_key
-                    .as_ref()
-                    .map(|_| "https://dashscope.aliyuncs.com/compatible-mode/v1".to_string())
+        let ai = woom_ai::Config::from_lookup(&lookup).map_err(|e| match e {
+            woom_ai::ConfigError::WeakMinutesConfig => ConfigError::WeakMinutesConfig,
+            woom_ai::ConfigError::InvalidCaptionSttProvider => {
+                ConfigError::InvalidCaptionSttProvider
+            }
+            woom_ai::ConfigError::MissingCaptionSttUrl => ConfigError::MissingCaptionSttUrl,
+            _ => ConfigError::InvalidAiConfig,
+        })?;
+        let ai_url = lookup("WOOM_AI_URL").filter(|s| !s.trim().is_empty());
+        let ai_token = lookup("WOOM_AI_TOKEN")
+            .filter(|s| !s.is_empty())
+            .or_else(|| caption_token.clone());
+        if let Some(url) = &ai_url {
+            let valid = reqwest::Url::parse(url).ok().is_some_and(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.host_str().is_some()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.query().is_none()
+                    && u.fragment().is_none()
             });
-        let qwen_api_enabled = qwen_api_url.is_some();
-        let minutes_url = minutes_url.or(qwen_api_url);
-        let minutes_model = minutes_model.or_else(|| {
-            lookup("QWEN_TEXT_MODEL")
-                .filter(|value| !value.trim().is_empty())
-                .or_else(|| qwen_api_enabled.then(|| "qwen-plus".to_string()))
-        });
-        let minutes_api_key = minutes_api_key.or(qwen_api_key);
-        let minutes_fallback_url = lookup("MINUTES_FALLBACK_URL")
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| Some("https://api.deepseek.com/v1".to_string()));
-        let minutes_fallback_model = lookup("MINUTES_FALLBACK_MODEL")
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| Some("deepseek-chat".to_string()));
-        let minutes_fallback_api_key = lookup("MINUTES_FALLBACK_API_KEY")
-            .filter(|value| !value.is_empty())
-            .or_else(|| lookup("DEEPSEEK_API_KEY").filter(|value| !value.is_empty()));
-        let asr_model = lookup("POST_MEETING_ASR_MODEL")
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "qwen3-asr-flash".to_string());
-        let realtime_asr_ws_url =
-            lookup("QWEN_REALTIME_WS_URL").filter(|value| !value.trim().is_empty());
-        let caption_stt_fallback_ws_url =
-            lookup("CAPTION_STT_FALLBACK_WS_URL").filter(|value| !value.trim().is_empty());
-        let caption_correction_model = lookup("CAPTION_CORRECTION_MODEL")
-            .or_else(|| lookup("QWEN_ASR_MODEL"))
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "qwen3-asr-flash".to_string());
+            if !valid
+                || ai_token
+                    .as_ref()
+                    .is_none_or(|s| s.trim().is_empty() || s.len() < 32)
+            {
+                return Err(ConfigError::InvalidAiConfig);
+            }
+        }
         let admin_user = match lookup("ADMIN_USER") {
             Some(user) if user.is_empty() => None,
             Some(user) if user.trim().is_empty() => return Err(ConfigError::WeakAdminConfig),
@@ -236,17 +186,9 @@ impl Config {
             live777_token: env("LIVE777_TOKEN", ""),
             log_read_token,
             caption_token,
-            minutes_url,
-            minutes_model,
-            minutes_api_key,
-            asr_model,
-            minutes_fallback_url,
-            minutes_fallback_model,
-            minutes_fallback_api_key,
-            realtime_asr_model: env("QWEN_REALTIME_MODEL", "fun-asr-realtime"),
-            realtime_asr_ws_url,
-            caption_stt_fallback_ws_url,
-            caption_correction_model,
+            ai,
+            ai_url,
+            ai_token,
             admin_user,
             admin_password,
             events_cable,
@@ -333,15 +275,15 @@ mod tests {
     fn minutes_config_is_optional_and_requires_a_model() {
         let secret = ("SECRET", "0123456789abcdef0123456789abcdef");
         let cfg = config(&[secret]).unwrap();
-        assert_eq!(cfg.minutes_url, None);
-        assert_eq!(cfg.minutes_model, None);
-        assert_eq!(cfg.minutes_api_key, None);
+        assert_eq!(cfg.ai.minutes_url, None);
+        assert_eq!(cfg.ai.minutes_model, None);
+        assert_eq!(cfg.ai.minutes_api_key, None);
 
         let cfg = config(&[secret, ("MINUTES_URL", ""), ("MINUTES_MODEL", "ignored")]).unwrap();
-        assert_eq!(cfg.minutes_url, None);
-        assert_eq!(cfg.minutes_model, Some("ignored".to_string()));
+        assert_eq!(cfg.ai.minutes_url, None);
+        assert_eq!(cfg.ai.minutes_model, Some("ignored".to_string()));
         let cfg = config(&[secret, ("MINUTES_URL", "  ")]).unwrap();
-        assert_eq!(cfg.minutes_url, None);
+        assert_eq!(cfg.ai.minutes_url, None);
 
         assert_eq!(
             config(&[secret, ("MINUTES_URL", "http://localhost:11434/v1")]).err(),
@@ -364,11 +306,11 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(
-            cfg.minutes_url.as_deref(),
+            cfg.ai.minutes_url.as_deref(),
             Some("http://localhost:11434/v1")
         );
-        assert_eq!(cfg.minutes_model.as_deref(), Some("qwen3"));
-        assert_eq!(cfg.minutes_api_key, None);
+        assert_eq!(cfg.ai.minutes_model.as_deref(), Some("qwen3"));
+        assert_eq!(cfg.ai.minutes_api_key, None);
         let cfg = config(&[
             secret,
             ("MINUTES_URL", "http://localhost:11434/v1"),
@@ -376,7 +318,7 @@ mod tests {
             ("MINUTES_API_KEY", "minutes-key"),
         ])
         .unwrap();
-        assert_eq!(cfg.minutes_api_key.as_deref(), Some("minutes-key"));
+        assert_eq!(cfg.ai.minutes_api_key.as_deref(), Some("minutes-key"));
         let cfg = config(&[
             secret,
             ("MINUTES_URL", "http://localhost:11434/v1"),
@@ -384,7 +326,7 @@ mod tests {
             ("MINUTES_API_KEY", ""),
         ])
         .unwrap();
-        assert_eq!(cfg.minutes_api_key, None);
+        assert_eq!(cfg.ai.minutes_api_key, None);
     }
 
     #[test]
@@ -397,20 +339,53 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(
-            cfg.minutes_url.as_deref(),
+            cfg.ai.minutes_url.as_deref(),
             Some("https://dashscope.aliyuncs.com/compatible-mode/v1")
         );
-        assert_eq!(cfg.minutes_model.as_deref(), Some("qwen-plus"));
-        assert_eq!(cfg.minutes_api_key.as_deref(), Some("qwen-test-key"));
+        assert_eq!(cfg.ai.minutes_model.as_deref(), Some("qwen-plus"));
+        assert_eq!(cfg.ai.minutes_api_key.as_deref(), Some("qwen-test-key"));
         assert_eq!(
-            cfg.minutes_fallback_url.as_deref(),
+            cfg.ai.minutes_fallback_url.as_deref(),
             Some("https://api.deepseek.com/v1")
         );
-        assert_eq!(cfg.minutes_fallback_model.as_deref(), Some("deepseek-chat"));
         assert_eq!(
-            cfg.minutes_fallback_api_key.as_deref(),
+            cfg.ai.minutes_fallback_model.as_deref(),
+            Some("deepseek-chat")
+        );
+        assert_eq!(
+            cfg.ai.minutes_fallback_api_key.as_deref(),
             Some("deepseek-test-key")
         );
+    }
+
+    #[test]
+    fn local_caption_asr_can_be_selected_without_disabling_cloud_text_tasks() {
+        let secret = ("SECRET", "0123456789abcdef0123456789abcdef");
+        assert_eq!(
+            config(&[secret]).unwrap().ai.caption_stt_provider,
+            woom_ai::CaptionSttProvider::Qwen
+        );
+        assert_eq!(
+            config(&[secret, ("CAPTION_STT_PROVIDER", "unknown")]).err(),
+            Some(ConfigError::InvalidCaptionSttProvider)
+        );
+        assert_eq!(
+            config(&[secret, ("CAPTION_STT_PROVIDER", "sherpa")]).err(),
+            Some(ConfigError::MissingCaptionSttUrl)
+        );
+        let cfg = config(&[
+            secret,
+            ("CAPTION_STT_PROVIDER", "sherpa"),
+            ("CAPTION_STT_FALLBACK_WS_URL", "ws://127.0.0.1:6006"),
+            ("QWEN_API_KEY", "qwen-test-key"),
+        ])
+        .unwrap();
+        assert_eq!(
+            cfg.ai.caption_stt_provider,
+            woom_ai::CaptionSttProvider::Sherpa
+        );
+        assert_eq!(cfg.ai.minutes_api_key.as_deref(), Some("qwen-test-key"));
+        assert_eq!(cfg.ai.minutes_model.as_deref(), Some("qwen-plus"));
     }
 
     #[test]

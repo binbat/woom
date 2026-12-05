@@ -5,9 +5,10 @@ edition = "2021"
 
 [workspace]
 members = ["crates/woom-audio"]
-exclude = ["caption-bot"]
+exclude = ["woom-media", "woom-ai"]
 
 [dependencies]
+woom-ai = { path = "woom-ai", default-features = false }
 woom-audio = { path = "crates/woom-audio" }
 mp4-atom = "0.17"
 base64 = "0.22"

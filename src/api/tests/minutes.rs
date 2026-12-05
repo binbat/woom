@@ -89,17 +89,24 @@ async fn spawn_app_with_providers(
         live777_token: "upstream-token".to_string(),
         log_read_token: None,
         caption_token: Some(TEST_CAPTION_TOKEN.to_string()),
-        minutes_url: minutes_url.map(str::to_string),
-        minutes_model: minutes_url.map(|_| TEST_MINUTES_MODEL.to_string()),
-        minutes_api_key: minutes_url.map(|_| TEST_MINUTES_API_KEY.to_string()),
-        asr_model: "qwen3-asr-flash".to_string(),
-        minutes_fallback_url: fallback_url.map(str::to_string),
-        minutes_fallback_model: fallback_url.map(|_| "fallback-model".to_string()),
-        minutes_fallback_api_key: fallback_url.map(|_| "fallback-api-key".to_string()),
-        realtime_asr_model: "fun-asr-realtime".to_string(),
-        realtime_asr_ws_url: None,
-        caption_stt_fallback_ws_url: None,
-        caption_correction_model: "qwen3-asr-flash".to_string(),
+        ai: woom_ai::Config {
+            minutes_url: minutes_url.map(str::to_string),
+            minutes_model: minutes_url.map(|_| TEST_MINUTES_MODEL.to_string()),
+            minutes_api_key: minutes_url.map(|_| TEST_MINUTES_API_KEY.to_string()),
+            asr_model: "qwen3-asr-flash".to_string(),
+            minutes_fallback_url: fallback_url.map(str::to_string),
+            minutes_fallback_model: fallback_url.map(|_| "fallback-model".to_string()),
+            minutes_fallback_api_key: fallback_url.map(|_| "fallback-api-key".to_string()),
+            caption_stt_provider: woom_ai::CaptionSttProvider::Qwen,
+            realtime_asr_model: "fun-asr-realtime".to_string(),
+            realtime_asr_ws_url: None,
+            caption_stt_fallback_ws_url: None,
+            caption_correction_model: "qwen3-asr-flash".to_string(),
+            corrector_url: None,
+            ..woom_ai::Config::default()
+        },
+        ai_url: None,
+        ai_token: None,
         admin_user: None,
         admin_password: None,
         events_cable: false,
@@ -798,4 +805,47 @@ fn transcript_chunks_keep_oversized_lines_whole_and_handle_empty_input() {
     assert_eq!(chunks, vec!["intro", long.as_str(), "outro"]);
     assert_eq!(transcript_chunks("", 10), vec![""]);
     assert_eq!(transcript_chunks("single", 3), vec!["single"]);
+}
+
+#[tokio::test]
+async fn minutes_use_independent_ai_service_without_provider_keys_in_woom() {
+    let (provider, mock) = spawn_minutes_upstream(StatusCode::OK).await;
+    let ai_token = "independent-ai-token-0123456789abcdef";
+    let engine = woom_ai::Engine::new(woom_ai::Config {
+        minutes_url: Some(format!("{}/v1", provider.origin)),
+        minutes_model: Some(TEST_MINUTES_MODEL.into()),
+        minutes_api_key: Some(TEST_MINUTES_API_KEY.into()),
+        ..woom_ai::Config::default()
+    });
+    let ai = serve(woom_ai::router(engine, ai_token.into()).unwrap()).await;
+    let mut cfg = test_config("http://127.0.0.1:9");
+    cfg.caption_token = Some(TEST_CAPTION_TOKEN.into());
+    cfg.ai_url = Some(ai.origin.clone());
+    cfg.ai_token = Some(ai_token.into());
+    assert!(cfg.ai.minutes_api_key.is_none());
+    let server = serve(router(AppState::new(
+        Arc::new(Store::memory()),
+        crate::events::new_bus(),
+        cfg,
+    )))
+    .await;
+    let client = reqwest::Client::new();
+    let archived = archived_meeting(&client, &server, true).await;
+    let response = bearer(
+        post_minutes(&client, &server, &archived.room_id, &archived.meeting_no),
+        &archived.owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["minutes"],
+        MINUTES_MARKDOWN
+    );
+    assert_eq!(mock.requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        mock.requests.lock().unwrap()[0].0,
+        format!("Bearer {TEST_MINUTES_API_KEY}")
+    );
 }

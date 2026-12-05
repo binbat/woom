@@ -1,4 +1,4 @@
-//! woom-caption: a caption bot for WOOM meetings.
+//! woom-media: a caption bot for WOOM meetings.
 //!
 //! Polls WOOM's `GET /caption/streams` for participants currently publishing
 //! audio, keeps one caption pipeline per speaker (see [`speaker`]), and
@@ -6,7 +6,6 @@
 //! outages degrade to a warning and a retry on the next poll; pipelines of
 //! vanished speakers are stopped gracefully.
 
-mod audio;
 mod speaker;
 mod speech;
 mod stt;
@@ -29,7 +28,7 @@ use crate::stt::{SttConnector, WsSttConnector};
 use crate::woom::{RoomSpeakers, SpeakerInfo, WoomClient};
 
 /// Grace period for a stopped pipeline before its task is aborted.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(18);
 /// Minimum accepted length for the shared caption bearer token.
 const MIN_CAPTION_TOKEN_LEN: usize = 16;
 
@@ -47,12 +46,6 @@ pub struct Config {
     pub poll_interval: Duration,
     /// Minimum interval between partial-caption posts per speaker.
     pub caption_min_interval: Duration,
-    /// HTTP endpoint for asynchronous final-caption correction.
-    pub corrector_url: Option<String>,
-    /// Local sherpa-onnx correction used if the primary corrector is unavailable.
-    pub corrector_fallback_url: Option<String>,
-    /// Interval for provisional prefix corrections; zero disables them.
-    pub correction_interval: Duration,
     /// Local speech detection and idle-session suppression.
     pub vad: vad::VadConfig,
 }
@@ -78,35 +71,8 @@ impl Config {
                 "CAPTION_MIN_INTERVAL_MS",
                 300,
             )?),
-            corrector_url: caption_corrector_url(),
-            corrector_fallback_url: caption_corrector_fallback_url(),
-            correction_interval: Duration::from_millis(parse_env_u64(
-                "CAPTION_CORRECTION_INTERVAL_MS",
-                0,
-            )?),
             vad: vad::VadConfig::from_env()?,
         })
-    }
-}
-
-fn caption_corrector_url() -> Option<String> {
-    let configured = std::env::var("CAPTION_CORRECTOR_URL").ok();
-    match configured {
-        Some(url) if url.trim().is_empty() || url.trim().eq_ignore_ascii_case("off") => None,
-        Some(url) => Some(url.trim_end_matches('/').to_string()),
-        None => Some("http://127.0.0.1:6007".to_string()),
-    }
-}
-
-fn caption_corrector_fallback_url() -> Option<String> {
-    let configured = std::env::var("CAPTION_CORRECTOR_FALLBACK_URL").ok();
-    match configured {
-        Some(url) if url.trim().is_empty() || url.trim().eq_ignore_ascii_case("off") => None,
-        Some(url) => Some(url.trim_end_matches('/').to_string()),
-        None => Some(format!(
-            "{}/caption/ai/correct",
-            env_or("WOOM_URL", "http://localhost:4000").trim_end_matches('/')
-        )),
     }
 }
 
@@ -142,8 +108,7 @@ struct SpeakerTask {
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("woom_caption=info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("woom_media=info")),
         )
         .init();
 
@@ -160,10 +125,9 @@ async fn main() -> ExitCode {
         stt_ws_url = "WOOM caption gateway",
         poll_interval = ?cfg.poll_interval,
         caption_min_interval = ?cfg.caption_min_interval,
-        caption_correction = cfg.corrector_url.is_some(),
         vad_enabled = cfg.vad.enabled,
         vad_silence_ms = cfg.vad.silence.as_millis(),
-        "woom-caption starting"
+        "woom-media starting"
     );
     match supervise(Arc::new(cfg)).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -184,18 +148,6 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
             .replace("https://", "wss://")
     );
     let stt: Arc<dyn SttConnector> = Arc::new(WsSttConnector::new(&stt_url, &cfg.caption_token));
-    let corrector = cfg
-        .corrector_url
-        .as_deref()
-        .map(|url| {
-            crate::woom::CaptionCorrector::new(
-                url,
-                cfg.corrector_fallback_url.as_deref(),
-                &cfg.caption_token,
-            )
-        })
-        .transpose()?;
-    let corrector = corrector.map(Arc::new);
     let mut running: HashMap<SpeakerKey, SpeakerTask> = HashMap::new();
     let mut poll = tokio::time::interval(cfg.poll_interval);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -257,7 +209,6 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
                 info.name,
                 woom.clone(),
                 stt.clone(),
-                corrector.clone(),
                 cancel.clone(),
             ));
             running.insert(key, SpeakerTask { cancel, join });

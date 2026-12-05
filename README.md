@@ -97,16 +97,18 @@ preserved.
 | `LIVE777_TOKEN` | empty | Optional upstream bearer token |
 | `DATA_FILE` | `./data/woom.json` | Durable state file; `:memory:` disables persistence for tests |
 | `LOG_READ_TOKEN` | empty | Optional admin token for reading browser diagnostics; at least 32 bytes when set |
-| `CAPTION_TOKEN` | empty | Optional static token enabling the live-captions API used by `caption-bot/`; at least 32 bytes when set |
+| `CAPTION_TOKEN` | empty | Optional static token enabling the live-captions API used by `woom-media/`; at least 32 bytes when set |
+| `WOOM_AI_URL` / `WOOM_AI_TOKEN` | unset | Independent AI gateway URL and bearer token (at least 32 bytes; defaults to CAPTION_TOKEN). Without URL, use the bundled provider library. |
 | `EVENTS_CABLE` | empty (disabled) | Optional opt-in (any value except empty/`0`/`false`) dual-push of room events over a Live777 cable datachannel alongside SSE; requires the Live777 cable messages API (merged, no release yet — dev compose and CI build a pinned live777 commit) and a single-node Live777 (cables do not bridge liveman cascade nodes) |
 | `QWEN_API_KEY` | empty | Alibaba Cloud Model Studio key. Enables Qwen meeting minutes, transcript cleanup, live streaming ASR, live translation and optional hosted caption correction. |
 | `QWEN_API_BASE_URL` | DashScope compatible endpoint when the key is set | OpenAI-compatible API base URL for Qwen text tasks. |
-| `QWEN_TEXT_MODEL` | `qwen-plus` | Model for meeting minutes and transcript cleanup. |
+| `QWEN_TEXT_MODEL` | `qwen-plus` | Model for meeting minutes, transcript cleanup and live caption translation. |
 | `QWEN_REALTIME_MODEL` | `fun-asr-realtime` | Model for live streaming captions. |
 | `QWEN_REALTIME_WS_URL` | DashScope realtime endpoint | Optional WebSocket override for live streaming ASR. |
-| `CAPTION_STT_FALLBACK_WS_URL` | empty | Optional sherpa-onnx streaming-STT WebSocket used when Qwen realtime is unavailable. |
-| `CAPTION_CORRECTION_MODEL` | `qwen3-asr-flash` | Optional hosted Qwen model used by `/caption/ai/correct`; local Paraformer remains the caption-bot default. |
-| `DEEPSEEK_API_KEY` | empty | Enables DeepSeek fallback for meeting minutes and transcript cleanup when Qwen fails. |
+| `CAPTION_STT_PROVIDER` | `qwen` | Live ASR provider: `qwen` uses cloud realtime with optional local fallback; `sherpa` sends audio directly to the local service while retaining cloud text tasks. |
+| `CAPTION_STT_FALLBACK_WS_URL` | empty | Local sherpa-onnx streaming-STT WebSocket; required when `CAPTION_STT_PROVIDER=sherpa`, otherwise used when Qwen realtime is unavailable. |
+| `CAPTION_CORRECTION_MODEL` | `qwen3-asr-flash` | Optional hosted Qwen model used by `/caption/ai/correct`; local Paraformer is the AI gateway default. |
+| `DEEPSEEK_API_KEY` | empty | Enables DeepSeek fallback for meeting minutes, transcript cleanup and live caption translation when Qwen fails. |
 | `MINUTES_FALLBACK_URL` | `https://api.deepseek.com/v1` | OpenAI-compatible fallback base URL. |
 | `MINUTES_FALLBACK_MODEL` | `deepseek-chat` | Fallback model name. |
 | `MINUTES_FALLBACK_API_KEY` | `DEEPSEEK_API_KEY` | Optional explicit fallback bearer key. |
@@ -114,6 +116,8 @@ preserved.
 | `MINUTES_URL` / `MINUTES_MODEL` / `MINUTES_API_KEY` | empty | Legacy override for the primary minutes/cleanup provider; `MINUTES_MODEL` remains required when `MINUTES_URL` is set. |
 | `ADMIN_USER` | empty | Optional admin console username; both `ADMIN_USER` and `ADMIN_PASSWORD` must be set to enable the console |
 | `ADMIN_PASSWORD` | empty | Admin console password; at least 16 bytes when set |
+
+Provider settings (`QWEN_*`, `DEEPSEEK_*`, `MINUTES_*`, `POST_MEETING_ASR_MODEL` and ASR/correction selection) belong on `woom-ai` when `WOOM_AI_URL` is set. For native Ollama text generation, set `OLLAMA_URL` and `OLLAMA_MODEL` on the AI gateway. See [woom-ai](./woom-ai/README.md) for its API and model configuration.
 
 WOOM requires membership authorization for room events, chat, presence and media signaling. Room passwords and secrets are never included in API responses or startup logs.
 
@@ -143,13 +147,19 @@ These diagnostics contain no SDP or ICE credentials.
 
 ### Live captions
 
-WOOM supports live meeting subtitles through an optional sidecar process, [`caption-bot/`](./caption-bot/README.md) (binary `woom-caption`). For every participant publishing audio, the bot subscribes to their Live777 stream over WHEP, detects speech locally with Earshot on a decoded side copy, frames the original Opus as Ogg without re-encoding, streams speech to WOOM’s authenticated AI gateway (Qwen Fun-ASR with a CPU-only sherpa-onnx fallback), and posts caption segments back to WOOM. VAD is enabled by default: it retains 300 ms of pre-roll, confirms 64 ms of speech and finishes each ASR task after 800 ms of trailing silence, so idle microphones do not continuously upload audio. See the bot README for tuning and disabling VAD. Browsers receive them as `caption` SSE events and render an overlay. Partial segments are ephemeral; final segments are archived into the meeting record and exposed through the records APIs as the meeting transcript.
+WOOM supports live meeting subtitles through an optional sidecar process, [`woom-media/`](./woom-media/README.md) (binary `woom-media`). For every participant publishing audio, the bot subscribes to their Live777 stream over WHEP, detects speech locally with Earshot on a decoded side copy, frames the original Opus as Ogg without re-encoding, streams speech through WOOM to the independent `woom-ai` gateway (Qwen Fun-ASR with a CPU-only sherpa-onnx fallback), and posts caption segments back to WOOM. VAD is enabled by default: it retains 300 ms of pre-roll, confirms 64 ms of speech and finishes each ASR task after 800 ms of trailing silence, so idle microphones do not continuously upload audio. See the bot README for tuning and disabling VAD. Browsers receive them as `caption` SSE events and render an overlay. Partial segments are ephemeral; final segments are archived into the meeting record and exposed through the records APIs as the meeting transcript.
 
-Enable the caption API on the server, then run the STT server and the bot — either directly (see [caption-bot/README.md](./caption-bot/README.md)) or with the `captions` compose profile, which builds both images:
+The local Zipformer and Paraformer adapters are Rust services in
+[`woom-ai/`](./woom-ai/README.md), with no Python or FFmpeg
+runtime dependency.
+
+Enable the caption API on the server, then run the AI gateway, speech services and media worker — either directly (see [woom-media/README.md](./woom-media/README.md)) or with the `captions` compose profile, which builds the services:
 
 ```bash
 export CAPTION_TOKEN="$(openssl rand -hex 32)"
-# WOOM server runs with CAPTION_TOKEN set
+# Start WOOM with these variables too; provider keys belong to the AI service
+export WOOM_AI_URL=http://127.0.0.1:6005
+export WOOM_AI_TOKEN="$CAPTION_TOKEN"
 docker compose --profile captions up -d --build
 ```
 

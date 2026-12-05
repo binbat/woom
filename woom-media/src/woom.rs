@@ -27,101 +27,6 @@ pub struct WoomClient {
     caption_token: String,
 }
 
-/// Local HTTP service used to revise finalized Zipformer segments.
-#[derive(Clone)]
-pub struct CaptionCorrector {
-    http: reqwest::Client,
-    url: String,
-    fallback_url: Option<String>,
-    caption_token: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct CorrectedTranscript {
-    text: String,
-}
-
-impl CaptionCorrector {
-    pub fn new(
-        base_url: &str,
-        fallback_base_url: Option<&str>,
-        caption_token: &str,
-    ) -> Result<Self> {
-        anyhow::ensure!(
-            base_url.starts_with("http://") || base_url.starts_with("https://"),
-            "CAPTION_CORRECTOR_URL must be an http:// or https:// URL"
-        );
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(90))
-            .build()
-            .context("build caption corrector HTTP client")?;
-        Ok(Self {
-            http,
-            url: if base_url.ends_with("/caption/ai/correct") {
-                base_url.trim_end_matches('/').to_string()
-            } else {
-                format!("{}/transcribe", base_url.trim_end_matches('/'))
-            },
-            fallback_url: fallback_base_url.map(|url| {
-                if url.ends_with("/transcribe") || url.ends_with("/caption/ai/correct") {
-                    url.to_string()
-                } else {
-                    format!("{}/transcribe", url.trim_end_matches('/'))
-                }
-            }),
-            caption_token: caption_token.to_string(),
-        })
-    }
-
-    /// Re-recognize one finalized Ogg/Opus segment without blocking the
-    /// live Zipformer audio path.
-    pub async fn transcribe(&self, ogg: Vec<u8>, context: &str) -> Result<String> {
-        let body = correction_request_body(&ogg, context)?;
-        let transcript = match self.transcribe_at(&self.url, body.clone()).await {
-            Ok(transcript) => transcript,
-            Err(primary_error) => {
-                let Some(fallback_url) = self.fallback_url.as_deref() else {
-                    return Err(primary_error);
-                };
-                tracing::warn!("primary caption correction provider failed; trying fallback");
-                self.transcribe_at(fallback_url, body).await?
-            }
-        };
-        Ok(transcript.text.trim().to_string())
-    }
-
-    async fn transcribe_at(&self, url: &str, body: Vec<u8>) -> Result<CorrectedTranscript> {
-        let response = self
-            .http
-            .post(url)
-            .bearer_auth(&self.caption_token)
-            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-            .body(body)
-            .send()
-            .await
-            .with_context(|| format!("POST {url}"))?;
-        if !response.status().is_success() {
-            return Err(response_error("POST", url, response).await);
-        }
-        response
-            .json()
-            .await
-            .with_context(|| format!("parse {url} response body"))
-    }
-}
-
-fn correction_request_body(ogg: &[u8], context: &str) -> Result<Vec<u8>> {
-    let context_bytes = context.as_bytes();
-    let context_len =
-        u32::try_from(context_bytes.len()).context("caption context exceeds supported length")?;
-    let mut body = Vec::with_capacity(4 + context_bytes.len() + ogg.len());
-    body.extend_from_slice(&context_len.to_le_bytes());
-    body.extend_from_slice(context_bytes);
-    body.extend_from_slice(ogg);
-    Ok(body)
-}
-
 /// Top-level payload of `GET /caption/streams`.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct CaptionStreams {
@@ -157,6 +62,9 @@ pub struct CaptionSegment {
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub translations: std::collections::HashMap<String, String>,
     pub is_final: bool,
+    /// Suppress translation until the second-pass result is submitted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub defer_translation: bool,
 }
 
 impl WoomClient {
@@ -228,51 +136,6 @@ async fn response_error(method: &str, url: &str, response: reqwest::Response) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    #[test]
-    fn correction_request_body_prefixes_utf8_context() {
-        let body = correction_request_body(&[1, 2], "上下文").unwrap();
-        let context_len = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
-        assert_eq!(&body[4..4 + context_len], "上下文".as_bytes());
-        assert_eq!(&body[4 + context_len..], &[1, 2]);
-    }
-
-    #[tokio::test]
-    async fn remote_caption_corrector_uses_the_caption_token() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0; 2048];
-            loop {
-                let count = stream.read(&mut buffer).await.unwrap();
-                assert_ne!(count, 0);
-                request.extend_from_slice(&buffer[..count]);
-                if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            let request = String::from_utf8_lossy(&request);
-            assert!(request
-                .to_ascii_lowercase()
-                .contains("authorization: bearer caption-secret"));
-            let body = r#"{"text":"corrected"}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(), body
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
-        });
-        let url = format!("http://{address}/caption/ai/correct");
-        let corrector = CaptionCorrector::new(&url, None, "caption-secret").unwrap();
-        assert_eq!(
-            corrector.transcribe(vec![1, 2], "context").await.unwrap(),
-            "corrected"
-        );
-        task.await.unwrap();
-    }
 
     #[test]
     fn parses_caption_streams_contract_example() {
@@ -308,6 +171,7 @@ mod tests {
             text: "hello".to_string(),
             translations: std::collections::HashMap::new(),
             is_final: true,
+            defer_translation: false,
         };
         let json = serde_json::to_value(&segment).unwrap();
         assert_eq!(
