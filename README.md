@@ -97,13 +97,30 @@ preserved.
 | `LIVE777_TOKEN` | empty | Optional upstream bearer token |
 | `DATA_FILE` | `./data/woom.json` | Durable state file; `:memory:` disables persistence for tests |
 | `LOG_READ_TOKEN` | empty | Optional admin token for reading browser diagnostics; at least 32 bytes when set |
-| `CAPTION_TOKEN` | empty | Optional static token enabling the live-captions API used by `caption-bot/`; at least 32 bytes when set |
+| `CAPTION_TOKEN` | empty | Optional static token enabling the live-captions API used by `woom-media/`; at least 32 bytes when set |
+| `WOOM_AI_URL` / `WOOM_AI_TOKEN` | unset | Independent AI gateway URL and bearer token (at least 32 bytes; defaults to CAPTION_TOKEN). Without URL, use the bundled provider library. |
 | `EVENTS_CABLE` | empty (disabled) | Optional opt-in (any value except empty/`0`/`false`) dual-push of room events over a Live777 cable datachannel alongside SSE; requires the Live777 cable messages API (merged, no release yet — dev compose and CI build a pinned live777 commit) and a single-node Live777 (cables do not bridge liveman cascade nodes) |
-| `MINUTES_URL` | empty | Optional OpenAI-compatible chat-completions base URL (e.g. Ollama `http://localhost:11434/v1`) enabling `POST /room/{id}/records/{meetingNo}/minutes` |
-| `MINUTES_MODEL` | empty | Model name for the minutes endpoint; required when `MINUTES_URL` is set |
-| `MINUTES_API_KEY` | empty | Optional bearer token for the minutes upstream |
+| `QWEN_API_KEY` | empty | Alibaba Cloud Model Studio key. Enables Qwen meeting minutes, transcript cleanup, live streaming ASR, live translation and optional hosted caption correction. |
+| `QWEN_API_BASE_URL` | DashScope compatible endpoint when the key is set | OpenAI-compatible API base URL for Qwen text and offline speech tasks; the same host supplies DashScope hotword customization. |
+| `QWEN_TEXT_MODEL` | `qwen-plus` | Model for meeting minutes, transcript cleanup and background keyword extraction. |
+| `QWEN_TRANSLATION_MODEL` | `qwen-plus` | Independent model for live caption translation. |
+| `WOOM_AI_VOCABULARY_FILE` | `./data/asr-vocabularies.json` in standalone AI | Durable meeting hotword table registry; mount persistent storage. Bundled WOOM defaults to a sibling of `DATA_FILE`. |
+| `QWEN_REALTIME_MODEL` | `fun-asr-realtime` | Model for live streaming captions. |
+| `QWEN_REALTIME_WS_URL` | DashScope realtime endpoint | Optional WebSocket override for live streaming ASR. |
+| `CAPTION_STT_PROVIDER` | `qwen` | Live ASR provider: `qwen` uses cloud realtime with optional local fallback; `sherpa` sends audio directly to the local service while retaining cloud text tasks. |
+| `CAPTION_STT_FALLBACK_WS_URL` | empty | Local sherpa-onnx streaming-STT WebSocket; required when `CAPTION_STT_PROVIDER=sherpa`, otherwise used when Qwen realtime is unavailable. |
+| `CAPTION_CORRECTION_MODEL` | `qwen3-asr-flash` | Optional hosted Qwen model used by `/caption/ai/correct`; local Paraformer is the AI gateway default. |
+| `DEEPSEEK_API_KEY` | empty | Enables DeepSeek fallback for meeting minutes, transcript cleanup and live caption translation when Qwen fails. |
+| `DEEPSEEK_API_BASE_URL` | `https://api.deepseek.com/v1` | Independent DeepSeek base URL for transcription/translation fallback. |
+| `MINUTES_FALLBACK_URL` | `DEEPSEEK_API_BASE_URL` | OpenAI-compatible fallback base URL. |
+| `MINUTES_FALLBACK_MODEL` | `deepseek-chat` | Fallback model name. |
+| `MINUTES_FALLBACK_API_KEY` | `DEEPSEEK_API_KEY` | Optional explicit fallback bearer key. |
+| `POST_MEETING_ASR_MODEL` | `qwen3-asr-flash` | Qwen audio model for background transcription of archived Live777 recordings. |
+| `MINUTES_URL` / `MINUTES_MODEL` / `MINUTES_API_KEY` | empty | Legacy override for the primary minutes/cleanup provider; `MINUTES_MODEL` remains required when `MINUTES_URL` is set. |
 | `ADMIN_USER` | empty | Optional admin console username; both `ADMIN_USER` and `ADMIN_PASSWORD` must be set to enable the console |
 | `ADMIN_PASSWORD` | empty | Admin console password; must not be blank when set |
+
+Provider settings (`QWEN_*`, `DEEPSEEK_*`, `MINUTES_*`, `POST_MEETING_ASR_MODEL` and ASR/correction selection) belong on `woom-ai` when `WOOM_AI_URL` is set. For native Ollama text generation, set `OLLAMA_URL` and `OLLAMA_MODEL` on the AI gateway. See [woom-ai](./woom-ai/README.md) for its API and model configuration.
 
 WOOM requires membership authorization for room events, chat, presence and media signaling. Room passwords and secrets are never included in API responses or startup logs.
 
@@ -133,19 +150,25 @@ These diagnostics contain no SDP or ICE credentials.
 
 ### Live captions
 
-WOOM supports live meeting subtitles through an optional sidecar process, [`caption-bot/`](./caption-bot/README.md) (binary `woom-caption`). For every participant publishing audio, the bot subscribes to their Live777 stream over WHEP, decodes Opus, streams PCM to an external streaming speech-to-text server (a sherpa-onnx reference implementation is included; bilingual Chinese/English, CPU-only), and posts caption segments back to WOOM. Browsers receive them as `caption` SSE events and render an overlay. Partial segments are ephemeral; final segments are archived into the meeting record and exposed through the records APIs as the meeting transcript.
+WOOM supports live meeting subtitles through an optional sidecar process, [`woom-media/`](./woom-media/README.md) (binary `woom-media`). For every participant publishing audio, the bot subscribes to their Live777 stream over WHEP, detects speech locally with Earshot on a decoded side copy, frames the original Opus as Ogg without re-encoding, streams speech through WOOM to the independent `woom-ai` gateway (Qwen Fun-ASR with a CPU-only sherpa-onnx fallback), and posts caption segments back to WOOM. VAD is enabled by default: it retains 300 ms of pre-roll, confirms 64 ms of speech and finishes each ASR task after 800 ms of trailing silence, so idle microphones do not continuously upload audio. See the bot README for tuning and disabling VAD. Browsers receive them as `caption` SSE events and render an overlay. Partial segments are ephemeral; final segments are archived into the meeting record and exposed through the records APIs as the meeting transcript.
 
-Enable the caption API on the server, then run the STT server and the bot — either directly (see [caption-bot/README.md](./caption-bot/README.md)) or with the `captions` compose profile, which builds both images:
+The local Zipformer and Paraformer adapters are Rust services in
+[`woom-ai/`](./woom-ai/README.md), with no Python or FFmpeg
+runtime dependency.
+
+Enable the caption API on the server, then run the AI gateway, speech services and media worker — either directly (see [woom-media/README.md](./woom-media/README.md)) or with the `captions` compose profile, which builds the services:
 
 ```bash
 export CAPTION_TOKEN="$(openssl rand -hex 32)"
-# WOOM server runs with CAPTION_TOKEN set
+# Start WOOM with these variables too; provider keys belong to the AI service
+export WOOM_AI_URL=http://127.0.0.1:6005
+export WOOM_AI_TOKEN="$CAPTION_TOKEN"
 docker compose --profile captions up -d --build
 ```
 
 The caption endpoints are disabled when `CAPTION_TOKEN` is unset and never accept an ordinary user JWT.
 
-With `MINUTES_URL`/`MINUTES_MODEL` configured, any meeting participant can generate two LLM artifacts from an archived transcript: Markdown minutes via `POST /room/{roomId}/records/{meetingNo}/minutes`, and a polished transcript (ASR errors fixed, punctuation restored, topic-segmented) via `POST /room/{roomId}/records/{meetingNo}/cleanup`. Each artifact is generated once and cached in the meeting record (`?force=true` regenerates). Any OpenAI-compatible endpoint works — for example DeepSeek (`MINUTES_URL=https://api.deepseek.com/v1`, `MINUTES_MODEL=deepseek-flash`) or a self-hosted Ollama — so transcripts never have to leave your infrastructure.
+With recordings enabled, a meeting participant can start background audio transcription from the meeting history. WOOM fetches the audio-only DASH fragments from Live777, extracts the original Opus packets in Rust, repackages them into independent chunks of at most 5 seconds in Ogg/Opus, sends them to Qwen, and falls back to DeepSeek per chunk when Qwen fails. No local decoding, re-encoding, resampling or `ffmpeg` executable is needed. Chunks retain 80 ms of decoder preroll marked as pre-skip, so providers warm up without repeating that audio in the transcript. DeepSeek receives multipart Ogg/Opus uploads at `/v1/tools/asr` (no model parameter; maximum 120 seconds and 8 MiB per request). Fragments retain their audio timestamps and silence gaps. Recognized chunks from all speakers are merged by meeting time, with timed segments saved on the record. These are chunk timestamps, with up to 5 seconds of ordering uncertainty, rather than word timestamps. The job status and transcript are persisted on the meeting record; minutes and transcript cleanup use this recording transcript when available, otherwise they use live captions. With `QWEN_API_KEY` configured, minutes and transcript cleanup use Qwen with DeepSeek fallback as well. Artifacts are cached (`?force=true` regenerates). A changed recording transcript invalidates minutes/cleanup and rejects in-flight generations based on the old transcript; failed retries retain the last successful transcript. Existing `MINUTES_*` settings override only the meeting text provider; speech and translation use their independent provider settings. Audio and transcript text are sent to the configured hosted providers.
 
 ### Admin console
 
@@ -199,6 +222,29 @@ fly secrets set LOG_READ_TOKEN="$(openssl rand -hex 32)"
 fly secrets set LIVE777_TOKEN="your-upstream-token" # if required
 fly deploy
 ```
+
+### Meeting ASR keywords
+
+The meeting owner can enter comma-separated terms in the members panel (up to
+32 terms, each at most 40 characters; the merged list is limited to 2048 UTF-8
+bytes). `PATCH /room/{roomId}/asr-keywords` accepts `meetingNo` and `keywords`.
+Manual terms are persisted separately and take priority over automatic terms.
+
+Every 30 seconds, WOOM checks changed final captions. Once there are at least
+80 characters, it asks the configured meeting text provider to extract names,
+products and technical terms from the latest 50 segments (at most 8000
+characters). Only terms appearing verbatim in the source are retained.
+Extraction is asynchronous and limited to four concurrent meetings.
+
+The AI gateway registers a DashScope hotword table per meeting and attaches its
+`vocabulary_id` to subsequent Fun-ASR realtime tasks. Registration failures
+never delay live recognition and are retried on later ticks. Keywords also
+provide context for hosted Qwen correction and archived-record transcription.
+The local sherpa-onnx Paraformer models currently ignore keyword/context hints.
+Already-open ASR tasks keep their original hints; changes apply to new tasks.
+Cloud tables are reused across restarts and deleted after the meeting ends.
+Use one dedicated AI gateway/registry per WOOM deployment so active-meeting
+cleanup cannot delete another deployment's tables.
 
 ## Release build
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   ApiError,
   createCleanup,
@@ -11,6 +11,7 @@ import {
   playbackUrl,
   type RecordingInfo,
   setApiToken,
+  startAudioTranscription,
 } from '../lib/api'
 import {
   errorText,
@@ -38,6 +39,8 @@ const showAll = ref(false)
 const expanded = ref<Record<string, boolean>>({})
 const minutesStates = ref<Record<string, ArtifactState>>({})
 const cleanupStates = ref<Record<string, ArtifactState>>({})
+const transcriptionErrors = ref<Record<string, unknown>>({})
+const disposed = ref(false)
 
 const visibleRecords = computed(() =>
   showAll.value ? records.value : records.value.slice(0, RECENT_LIMIT)
@@ -93,6 +96,49 @@ const generate = async (kind: 'minutes' | 'cleanup', record: MeetingRecord) => {
 const generateMinutes = (record: MeetingRecord) => generate('minutes', record)
 const polishTranscript = (record: MeetingRecord) => generate('cleanup', record)
 
+const pollTranscription = async (record: MeetingRecord) => {
+  while (!disposed.value && record.audioTranscriptionStatus === 'processing') {
+    await new Promise(resolve => window.setTimeout(resolve, 1500))
+    if (disposed.value) return
+    try {
+      const latest = await getRoomRecords(props.roomId)
+      const current = latest.find(item => item.meetingNo === record.meetingNo)
+      if (!current) return
+      record.audioTranscript = current.audioTranscript
+      record.transcriptRevision = current.transcriptRevision
+      record.minutes = current.minutes
+      record.polishedTranscript = current.polishedTranscript
+      record.audioTranscriptionStatus = current.audioTranscriptionStatus
+      record.audioTranscriptionError = current.audioTranscriptionError
+    } catch {
+      // A temporary network failure is retried on the next poll.
+    }
+  }
+}
+
+const transcribeAudio = async (record: MeetingRecord) => {
+  transcriptionErrors.value[record.meetingNo] = ''
+  try {
+    const result = await startAudioTranscription(
+      props.roomId,
+      record.meetingNo,
+      !!record.audioTranscript
+    )
+    record.audioTranscriptionStatus = result.status
+    record.audioTranscriptionError = ''
+    if (result.audioTranscript) record.audioTranscript = result.audioTranscript
+    if (record.audioTranscriptionStatus === 'processing') {
+      await pollTranscription(record)
+    }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      transcriptionErrors.value[record.meetingNo] = 'disabled'
+    } else {
+      transcriptionErrors.value[record.meetingNo] = error
+    }
+  }
+}
+
 /** at most one recording plays at a time, keyed by meetingNo + recordDir */
 const playbackKey = ref('')
 const playbackSrc = ref('')
@@ -144,9 +190,18 @@ onMounted(async () => {
     if (detail.owner !== user.stream) return
     const list = await getRoomRecords(props.roomId)
     records.value = list.sort((a, b) => b.startedAt - a.startedAt)
+    for (const record of records.value) {
+      if (record.audioTranscriptionStatus === 'processing') {
+        void pollTranscription(record)
+      }
+    }
   } catch {
     // room gone or records unavailable: keep the section hidden
   }
+})
+
+onUnmounted(() => {
+  disposed.value = true
 })
 </script>
 
@@ -212,6 +267,16 @@ onMounted(async () => {
 
           <div class="flex flex-wrap gap-2">
             <button
+              v-if="record.recordings.length"
+              class="btn-primary px-3 py-1.5 text-sm"
+              :disabled="record.audioTranscriptionStatus === 'processing'"
+              data-testid="record-audio-transcription"
+              @click="transcribeAudio(record)"
+            >
+              <Loading v-if="record.audioTranscriptionStatus === 'processing'" />
+              {{ record.audioTranscript ? t('regenerate_transcription') : t('transcribe_recordings') }}
+            </button>
+            <button
               class="btn-primary px-3 py-1.5 text-sm"
               :disabled="minutesState(record.meetingNo).loading"
               data-testid="record-minutes"
@@ -229,6 +294,22 @@ onMounted(async () => {
               <Loading v-if="cleanupState(record.meetingNo).loading" />
               {{ record.polishedTranscript ? t('regenerate') : t('polish_transcript') }}
             </button>
+          </div>
+
+          <p v-if="transcriptionErrors[record.meetingNo] === 'disabled'" class="text-xs text-muted" data-testid="record-transcription-disabled">
+            {{ t('transcription_disabled') }}
+          </p>
+          <p v-else-if="transcriptionErrors[record.meetingNo]" class="text-xs text-danger" data-testid="record-transcription-error">
+            {{ errorText(transcriptionErrors[record.meetingNo]) }}
+          </p>
+          <p v-if="record.audioTranscriptionError" class="text-xs text-danger" data-testid="record-transcription-error">
+            {{ record.audioTranscriptionError }}
+          </p>
+          <div v-if="record.audioTranscript">
+            <p class="mb-1 text-xs font-medium text-muted">{{ t('audio_transcript') }}</p>
+            <p class="rounded-xl bg-surface px-3 py-2 text-sm text-foreground break-words whitespace-pre-wrap" data-testid="record-audio-transcript">
+              {{ record.audioTranscript }}
+            </p>
           </div>
 
           <p v-if="minutesState(record.meetingNo).hint === 'disabled'" class="text-xs text-muted" data-testid="minutes-hint">

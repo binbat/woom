@@ -17,7 +17,7 @@ use axum::{
 };
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::sync::Mutex;
 use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt};
 use tower_http::trace::TraceLayer;
@@ -59,12 +59,14 @@ pub struct AppState {
     pub bus: EventBus,
     pub cfg: Config,
     pub http: reqwest::Client,
+    pub ai: woom_ai::Client,
     pub(crate) cable: Option<CableEvents>,
     pub(crate) logs: ClientLogStore,
     pub(crate) media_sessions: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
     pub(crate) write_gate: Arc<Mutex<()>>,
     tickets: Arc<Mutex<HashMap<String, EventTicket>>>,
     playback_tickets: Arc<Mutex<HashMap<String, PlaybackTicket>>>,
+    transcription_tasks: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl AppState {
@@ -73,7 +75,13 @@ impl AppState {
         let cable = cfg
             .events_cable
             .then(|| CableEvents::spawn(http.clone(), &cfg.live777_url, &cfg.live777_token));
+        let ai = woom_ai::Client::new(
+            cfg.ai.clone(),
+            cfg.ai_url.as_deref(),
+            cfg.ai_token.as_deref(),
+        );
         Self {
+            ai,
             store,
             bus,
             cfg,
@@ -84,6 +92,7 @@ impl AppState {
             write_gate: Arc::new(Mutex::new(())),
             tickets: Arc::new(Mutex::new(HashMap::new())),
             playback_tickets: Arc::new(Mutex::new(HashMap::new())),
+            transcription_tasks: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
     }
 }
@@ -101,6 +110,11 @@ pub fn router(state: AppState) -> Router {
             delete(remove_participant),
         )
         .route("/room/{roomId}/presence", patch(set_presence))
+        .route(
+            "/room/{roomId}/caption-translation",
+            patch(set_caption_translation),
+        )
+        .route("/room/{roomId}/asr-keywords", patch(set_asr_keywords))
         .route("/room/{roomId}/message", post(create_message))
         .route(
             "/room/{roomId}/recording",
@@ -119,6 +133,10 @@ pub fn router(state: AppState) -> Router {
             "/room/{roomId}/records/{meetingNo}/cleanup",
             post(cleanup_transcript),
         )
+        .route(
+            "/room/{roomId}/records/{meetingNo}/transcription",
+            post(start_audio_transcription),
+        )
         .route("/room/{roomId}/events/ticket", post(create_event_ticket))
         .route("/user/records", get(user_records))
         .merge(media_routes())
@@ -136,6 +154,15 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/room/{roomId}/caption", post(create_caption))
         .route("/caption/streams", get(caption_streams))
+        .route(
+            "/caption/ai/correct",
+            post(correct_caption_audio).layer(DefaultBodyLimit::max(8 * 1024 * 1024 + 4100)),
+        )
+        .route(
+            "/caption/asr",
+            get(crate::caption_ai::stream_asr)
+                .route_layer(middleware::from_fn_with_state(state.clone(), caption_auth)),
+        )
         .route("/room/{roomId}/events", get(room_events))
         .route(
             "/room/{roomId}/records/{meetingNo}/playback/{*path}",
@@ -635,7 +662,6 @@ async fn room_records(
 
 // ---------- minutes & transcript cleanup ----------
 
-const MINUTES_TIMEOUT: Duration = Duration::from_secs(60);
 const MINUTES_TRANSCRIPT_LIMIT: usize = 100_000;
 const CLEANUP_CHUNK_LIMIT: usize = 100_000;
 const MINUTES_SYSTEM_PROMPT: &str = "You are a concise meeting assistant. Turn the meeting \
@@ -695,6 +721,14 @@ fn transcript_of(captions: &[crate::model::Caption]) -> String {
     transcript
 }
 
+fn transcript_for_record(record: &Record) -> String {
+    if record.audio_transcript.trim().is_empty() {
+        transcript_of(&record.captions)
+    } else {
+        record.audio_transcript.clone()
+    }
+}
+
 fn cap_transcript(mut transcript: String, limit: usize) -> String {
     if transcript.len() > limit {
         let mut start = transcript.len() - limit;
@@ -738,77 +772,17 @@ fn transcript_chunks(transcript: &str, limit: usize) -> Vec<&str> {
 
 async fn call_minutes_upstream(
     state: &AppState,
-    base_url: &str,
-    model: &str,
     system: &str,
     user: &str,
 ) -> Result<String, Box<Response>> {
-    let request = json!({
-        "model": model,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user },
-        ],
-        "stream": false,
-    });
-    let mut upstream = state
-        .http
-        .post(format!(
-            "{}/chat/completions",
-            base_url.trim_end_matches('/')
-        ))
-        .timeout(MINUTES_TIMEOUT)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(request.to_string());
-    if let Some(api_key) = state.cfg.minutes_api_key.as_deref() {
-        upstream = upstream.bearer_auth(api_key);
-    }
-    let response = upstream.send().await.map_err(|error| {
-        tracing::error!("minutes upstream request failed: {error}");
-        Box::new(self::error(
-            StatusCode::BAD_GATEWAY,
-            "minutes upstream error",
-        ))
-    })?;
-    let status = response.status();
-    let body = response.bytes().await.map_err(|error| {
-        tracing::error!("minutes upstream body read failed: {error}");
-        Box::new(self::error(
-            StatusCode::BAD_GATEWAY,
-            "minutes upstream error",
-        ))
-    })?;
-    if !status.is_success() {
-        tracing::error!("minutes upstream returned {status}");
-        return Err(Box::new(self::error(
-            StatusCode::BAD_GATEWAY,
-            "minutes upstream error",
-        )));
-    }
-    serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|body| {
-            body["choices"].as_array()?.first()?["message"]["content"]
-                .as_str()
-                .map(str::to_string)
-        })
-        .ok_or_else(|| {
-            tracing::error!("minutes upstream returned a malformed response");
-            Box::new(self::error(
-                StatusCode::BAD_GATEWAY,
-                "minutes upstream error",
-            ))
-        })
+    state
+        .ai
+        .complete(system, user)
+        .await
+        .map_err(|_| Box::new(error(StatusCode::BAD_GATEWAY, "minutes upstream error")))
 }
-
-fn minutes_config(state: &AppState) -> Option<(&str, &str)> {
-    match (
-        state.cfg.minutes_url.as_deref(),
-        state.cfg.minutes_model.as_deref(),
-    ) {
-        (Some(base_url), Some(model)) => Some((base_url, model)),
-        _ => None,
-    }
+fn minutes_config(state: &AppState) -> Option<()> {
+    (state.cfg.ai_url.is_some() || state.cfg.ai.text_enabled()).then_some(())
 }
 
 /// Shared minutes/cleanup pipeline for both the user-facing and the admin
@@ -821,23 +795,21 @@ async fn generate_artifact(
     kind: ArtifactKind,
     size: usize,
 ) -> Response {
-    let Some((base_url, model)) = minutes_config(state) else {
+    let Some(()) = minutes_config(state) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if record.captions.is_empty() {
+    let transcript = transcript_for_record(record);
+    if transcript.trim().is_empty() {
         return error(StatusCode::BAD_REQUEST, "no transcript");
     }
     let cached = kind.cached_of(record);
     if !force && !cached.is_empty() {
         return Json(json!({ kind.response_key(): cached, "cached": true })).into_response();
     }
-    let transcript = transcript_of(&record.captions);
     let generated = match kind {
         ArtifactKind::Minutes => {
             call_minutes_upstream(
                 state,
-                base_url,
-                model,
                 kind.system_prompt(),
                 &cap_transcript(transcript, size),
             )
@@ -846,9 +818,7 @@ async fn generate_artifact(
         ArtifactKind::Cleanup => {
             let mut parts = Vec::new();
             for chunk in transcript_chunks(&transcript, size) {
-                match call_minutes_upstream(state, base_url, model, kind.system_prompt(), chunk)
-                    .await
-                {
+                match call_minutes_upstream(state, kind.system_prompt(), chunk).await {
                     Ok(part) => parts.push(part),
                     Err(response) => return *response,
                 }
@@ -867,6 +837,7 @@ async fn generate_artifact(
             &record.meeting_no,
             kind.store_artifact(),
             content.clone(),
+            record.transcript_revision,
         )
         .await
     {
@@ -934,6 +905,110 @@ async fn cleanup_transcript(
     .await
 }
 
+#[derive(Deserialize)]
+struct TranscriptionQuery {
+    force: Option<bool>,
+}
+
+async fn start_audio_transcription(
+    State(state): State<AppState>,
+    Path((room_id, meeting_no)): Path<(String, String)>,
+    Query(query): Query<TranscriptionQuery>,
+    axum::Extension(user): axum::Extension<UserId>,
+) -> Response {
+    if state.cfg.ai_url.is_none() && !state.cfg.ai.transcription_enabled() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let record = match state
+        .store
+        .record_for_minutes(&room_id, &meeting_no, &user.0)
+        .await
+    {
+        Ok(record) => record,
+        Err(error) => return store_error(error),
+    };
+    if record.recordings.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "no recordings");
+    }
+    if !query.force.unwrap_or(false) && record.audio_transcription_status == "completed" {
+        return Json(json!({
+            "status": "completed",
+            "audioTranscript": record.audio_transcript,
+            "cached": true,
+        }))
+        .into_response();
+    }
+    let task_key = format!("{}:{}", room_id, meeting_no);
+    let mut tasks = state.transcription_tasks.lock().await;
+    if tasks.contains(&task_key) {
+        return (
+            StatusCode::ACCEPTED,
+            Json(json!({ "status": "processing" })),
+        )
+            .into_response();
+    }
+    if tasks.len() >= 2 {
+        return error(StatusCode::TOO_MANY_REQUESTS, "transcription queue is busy");
+    }
+    if let Err(error) = state
+        .store
+        .update_audio_transcription(&room_id, &meeting_no, "processing", None, None, None)
+        .await
+    {
+        return store_error(error);
+    }
+    tasks.insert(task_key.clone());
+    drop(tasks);
+
+    let worker_state = state.clone();
+    tokio::spawn(async move {
+        let result = crate::transcription::transcribe_recordings(&worker_state, &record).await;
+        match result {
+            Ok((transcript, segments)) => {
+                if let Err(error) = worker_state
+                    .store
+                    .update_audio_transcription(
+                        &room_id,
+                        &meeting_no,
+                        "completed",
+                        Some(transcript),
+                        None,
+                        Some(segments),
+                    )
+                    .await
+                {
+                    tracing::error!("could not save post-meeting transcript: {error}");
+                }
+            }
+            Err(message) => {
+                tracing::warn!("post-meeting audio transcription failed: {message}");
+                let _ = worker_state
+                    .store
+                    .update_audio_transcription(
+                        &room_id,
+                        &meeting_no,
+                        "failed",
+                        None,
+                        Some(message),
+                        None,
+                    )
+                    .await;
+            }
+        }
+        worker_state
+            .transcription_tasks
+            .lock()
+            .await
+            .remove(&task_key);
+    });
+
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "status": "processing" })),
+    )
+        .into_response()
+}
+
 // ---------- presence ----------
 
 async fn set_presence(
@@ -948,6 +1023,29 @@ async fn set_presence(
             publish(&state, &command).await;
             StatusCode::NO_CONTENT.into_response()
         }
+        Err(error) => store_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptionTranslationRequest {
+    enabled: bool,
+    language: String,
+}
+
+async fn set_caption_translation(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+    Json(body): Json<CaptionTranslationRequest>,
+) -> Response {
+    match state
+        .store
+        .set_caption_translation(&room_id, &user.0, body.enabled, &body.language)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => store_error(error),
     }
 }
@@ -1241,13 +1339,18 @@ const MAX_CAPTION_ID_LEN: usize = 64;
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct CaptionRequest {
+    meeting_no: Option<String>,
+    started_at_ms: Option<i64>,
     id: Option<String>,
     user_id: Option<String>,
     text: Option<String>,
+    translations: Option<HashMap<String, String>>,
     is_final: bool,
+    /// Keep the live final visible while the worker finishes second-pass ASR.
+    defer_translation: bool,
 }
 
-fn caption_token_error(state: &AppState, headers: &HeaderMap) -> Option<Response> {
+pub(crate) fn caption_token_error(state: &AppState, headers: &HeaderMap) -> Option<Response> {
     let Some(expected_token) = state.cfg.caption_token.as_deref() else {
         return Some(StatusCode::NOT_FOUND.into_response());
     };
@@ -1255,6 +1358,18 @@ fn caption_token_error(state: &AppState, headers: &HeaderMap) -> Option<Response
         return Some(error(StatusCode::UNAUTHORIZED, "invalid caption token"));
     }
     None
+}
+
+async fn caption_auth(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Request,
+    next: Next,
+) -> Response {
+    if let Some(response) = caption_token_error(&state, &headers) {
+        return response;
+    }
+    next.run(request).await
 }
 
 async fn create_caption(
@@ -1284,17 +1399,166 @@ async fn create_caption(
         .id
         .map(|id| id.chars().take(MAX_CAPTION_ID_LEN).collect::<String>())
         .filter(|id| !id.is_empty());
+    if body.started_at_ms.is_some_and(|time| {
+        time < 0
+            || time
+                > crate::store::now_secs()
+                    .saturating_add(60)
+                    .saturating_mul(1000)
+    }) {
+        return error(StatusCode::BAD_REQUEST, "invalid caption speech time");
+    }
+    let translations = body.translations.unwrap_or_default();
+    let translation_languages =
+        if body.is_final && !body.defer_translation && translations.is_empty() {
+            state
+                .store
+                .caption_rooms()
+                .await
+                .into_iter()
+                .find(|room| room.room_id == room_id)
+                .map(|room| room.translation_languages)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
     let _guard = state.write_gate.lock().await;
+    // Ending/rejoining a room must not attach a slow revision from the old
+    // meeting to the new one. Meeting transitions use this same write gate.
+    if let Some(expected) = body.meeting_no.as_deref() {
+        let current = state.store.keyword_context(&room_id).await;
+        if current.is_none_or(|(meeting, _)| meeting.meeting_no != expected) {
+            return error(StatusCode::CONFLICT, "caption belongs to an ended meeting");
+        }
+    }
     match state
         .store
-        .caption(&room_id, &user_id, segment_id, text, body.is_final)
+        .caption_translated_at(
+            &room_id,
+            &user_id,
+            segment_id,
+            text,
+            translations
+                .into_iter()
+                .take(8)
+                .filter_map(|(language, value)| {
+                    let language = language.chars().take(16).collect::<String>();
+                    let value = value.chars().take(MAX_CAPTION_LEN).collect::<String>();
+                    (!language.is_empty() && !value.trim().is_empty()).then_some((language, value))
+                })
+                .collect(),
+            body.is_final,
+            body.started_at_ms,
+        )
         .await
     {
         Ok(command) => {
             publish(&state, &command).await;
-            (StatusCode::CREATED, Json(command.value)).into_response()
+            let response_caption = command.value.clone();
+            drop(_guard);
+            if !translation_languages.is_empty() {
+                spawn_live_translations(
+                    state,
+                    room_id,
+                    user_id,
+                    response_caption.id.clone(),
+                    response_caption.text.clone(),
+                    translation_languages,
+                );
+            }
+            (StatusCode::CREATED, Json(response_caption)).into_response()
         }
         Err(error) => store_error(error),
+    }
+}
+
+fn spawn_live_translations(
+    state: AppState,
+    room_id: String,
+    user_id: String,
+    segment_id: String,
+    expected_text: String,
+    languages: Vec<String>,
+) {
+    tokio::spawn(async move {
+        let mut jobs = tokio::task::JoinSet::new();
+        for language in languages.into_iter().take(8) {
+            let state = state.clone();
+            let text = expected_text.clone();
+            jobs.spawn(async move {
+                let result = crate::caption_ai::translate(&state, &text, &language).await;
+                (language, result)
+            });
+        }
+        while let Some(result) = jobs.join_next().await {
+            let (language, value) = match result {
+                Ok((language, Ok(value))) => (language, value),
+                Ok((_, Err(error))) => {
+                    tracing::warn!("live caption translation failed: {error}");
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!("live caption translation task failed: {error}");
+                    continue;
+                }
+            };
+            let _guard = state.write_gate.lock().await;
+            match state
+                .store
+                .update_caption_translations(
+                    &room_id,
+                    &user_id,
+                    &segment_id,
+                    &expected_text,
+                    HashMap::from([(language, value)]),
+                )
+                .await
+            {
+                Ok(command) => publish(&state, &command).await,
+                Err(error) => tracing::warn!("saving live caption translations failed: {error}"),
+            }
+        }
+    });
+}
+
+async fn correct_caption_audio(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(response) = caption_token_error(&state, &headers) {
+        return response;
+    }
+    // The first four bytes encode the UTF-8 context length, followed by the
+    // context and a complete Ogg/Opus file. Both hosted and local correction
+    // adapters accept the same packet-preserving audio format.
+    if body.len() < 6 {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "caption correction audio is incomplete",
+        );
+    }
+    let context_len = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
+    let audio_start = 4usize.saturating_add(context_len);
+    if context_len > 4096 || audio_start >= body.len() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "caption correction context is invalid",
+        );
+    }
+    if std::str::from_utf8(&body[4..audio_start]).is_err() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "caption correction context must be UTF-8",
+        );
+    }
+    let context = std::str::from_utf8(&body[4..audio_start]).unwrap_or_default();
+    if let Err(message) = woom_audio::validate_ogg(&body[audio_start..], 30) {
+        return error(StatusCode::BAD_REQUEST, &message.to_string());
+    }
+    match crate::caption_ai::correct_audio(&state, &body[audio_start..], context).await {
+        Ok(text) => Json(json!({ "text": text })).into_response(),
+        Err(message) => error(StatusCode::BAD_GATEWAY, &message),
     }
 }
 
@@ -1703,3 +1967,44 @@ async fn room_events(
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeywordRequest {
+    meeting_no: String,
+    keywords: Vec<String>,
+}
+async fn set_asr_keywords(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+    Json(body): Json<KeywordRequest>,
+) -> Response {
+    if body.keywords.len() > 32
+        || body
+            .keywords
+            .iter()
+            .any(|s| s.chars().count() > 40 || s.chars().any(char::is_control))
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "at most 32 keywords, each at most 40 characters",
+        );
+    }
+    match state
+        .store
+        .set_asr_keywords(&room_id, &body.meeting_no, Some(&user.0), body.keywords)
+        .await
+    {
+        Ok(()) => {
+            if let Some((meeting, _)) = state.store.keyword_context(&room_id).await {
+                let ai = state.ai.clone();
+                tokio::spawn(async move {
+                    let _ = ai.set_keywords(crate::asr_keywords::hints(&meeting)).await;
+                });
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => store_error(e),
+    }
+}

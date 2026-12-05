@@ -2,8 +2,8 @@
 //!
 //! One WebSocket connection per speaker. The client (this bot) sends:
 //!
-//! - text `{"type":"start","sampleRate":16000,"channels":1,"format":"s16le","language":"auto"}`
-//! - binary frames of PCM s16le 16 kHz mono (~100 ms = 3200 bytes each)
+//! - text `{"type":"start","sampleRate":48000,"channels":1,"format":"ogg/opus","language":"auto"}`
+//! - binary frames containing one continuous Ogg/Opus stream (~100 ms per frame)
 //! - text `{"type":"stop"}` on shutdown
 //!
 //! The server answers with JSON text frames:
@@ -21,12 +21,16 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
-use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, Message},
+    MaybeTlsStream, WebSocketStream,
+};
 
-/// Sample rate the STT server expects after [`crate::audio`] resampling.
-pub const STT_SAMPLE_RATE: u32 = 16_000;
+/// Fixed Opus clock; the model adapter handles decoding/resampling.
+pub const STT_SAMPLE_RATE: u32 = 48_000;
 pub const STT_CHANNELS: u8 = 1;
-pub const STT_FORMAT: &str = "s16le";
+pub const STT_FORMAT: &str = "ogg/opus";
 pub const STT_LANGUAGE: &str = "auto";
 
 /// Messages sent from the bot to the STT server as JSON text frames.
@@ -60,17 +64,47 @@ impl ClientMessage {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ServerMessage {
     Ready,
+    /// All final results were flushed; this task may be closed.
+    Done,
     Partial {
         text: String,
+        #[serde(default, rename = "startMs")]
+        start_ms: u64,
+        #[serde(default, rename = "segmentId")]
+        segment_id: Option<String>,
     },
     Final {
         text: String,
+        #[serde(default, rename = "startMs")]
+        start_ms: u64,
+        #[serde(default, rename = "segmentId")]
+        segment_id: Option<String>,
+        #[serde(default, rename = "deferTranslation")]
+        defer_translation: bool,
+    },
+    Revised {
+        text: String,
+        #[serde(default, rename = "startMs")]
+        start_ms: u64,
+        #[serde(rename = "segmentId")]
+        segment_id: String,
     },
     Error {
         message: String,
     },
     #[serde(other)]
     Unknown,
+}
+
+impl ServerMessage {
+    pub fn start_ms(&self) -> u64 {
+        match self {
+            Self::Partial { start_ms, .. }
+            | Self::Final { start_ms, .. }
+            | Self::Revised { start_ms, .. } => *start_ms,
+            _ => 0,
+        }
+    }
 }
 
 /// Factory for STT sessions; one session per speaker, reconnectable.
@@ -82,10 +116,10 @@ pub trait SttConnector: Send + Sync {
 /// Outbound half of an STT session.
 #[async_trait]
 pub trait SttSender: Send {
-    /// Negotiate the audio format; must be sent before any PCM.
+    /// Negotiate the audio format; must be sent before any audio.
     async fn start(&mut self) -> Result<()>;
-    /// Send one chunk of PCM s16le audio.
-    async fn send_pcm(&mut self, pcm: &[u8]) -> Result<()>;
+    /// Accept one original Opus packet; the sender frames it into Ogg.
+    async fn send_opus(&mut self, opus: &[u8]) -> Result<()>;
     /// Signal a graceful end of stream.
     async fn stop(&mut self) -> Result<()>;
     /// Close the transport after `stop`. Default: no-op.
@@ -103,12 +137,14 @@ pub trait SttReceiver: Send {
 /// [`SttConnector`] over a real WebSocket.
 pub struct WsSttConnector {
     url: String,
+    token: String,
 }
 
 impl WsSttConnector {
-    pub fn new(url: &str) -> Self {
+    pub fn new(url: &str, token: &str) -> Self {
         Self {
             url: url.to_string(),
+            token: token.to_string(),
         }
     }
 }
@@ -116,12 +152,27 @@ impl WsSttConnector {
 #[async_trait]
 impl SttConnector for WsSttConnector {
     async fn connect(&self) -> Result<(Box<dyn SttSender>, Box<dyn SttReceiver>)> {
-        let (ws, _response) = connect_async(&self.url)
+        let mut request = self
+            .url
+            .as_str()
+            .into_client_request()
+            .context("build STT websocket request")?;
+        request.headers_mut().insert(
+            tokio_tungstenite::tungstenite::http::header::AUTHORIZATION,
+            format!("Bearer {}", self.token)
+                .parse()
+                .context("build caption token header")?,
+        );
+        let (ws, _response) = connect_async(request)
             .await
             .with_context(|| format!("connect STT websocket {}", self.url))?;
         let (sink, stream) = ws.split();
         Ok((
-            Box::new(WsSttSender { sink }),
+            Box::new(WsSttSender {
+                sink,
+                ogg: None,
+                samples: 0,
+            }),
             Box::new(WsSttReceiver { stream }),
         ))
     }
@@ -132,6 +183,8 @@ type WsStream = futures_util::stream::SplitStream<WebSocketStream<MaybeTlsStream
 
 struct WsSttSender {
     sink: WsSink,
+    ogg: Option<woom_audio::OggStream>,
+    samples: u32,
 }
 
 impl WsSttSender {
@@ -147,17 +200,32 @@ impl WsSttSender {
 #[async_trait]
 impl SttSender for WsSttSender {
     async fn start(&mut self) -> Result<()> {
+        self.ogg = Some(woom_audio::OggStream::new(&Default::default())?);
+        self.samples = 0;
         self.send_message(ClientMessage::start()).await
     }
 
-    async fn send_pcm(&mut self, pcm: &[u8]) -> Result<()> {
-        self.sink
-            .send(Message::binary(pcm.to_vec()))
-            .await
-            .context("send STT binary frame")
+    async fn send_opus(&mut self, opus: &[u8]) -> Result<()> {
+        let ogg = self.ogg.as_mut().context("STT stream has not started")?;
+        ogg.push(opus)?;
+        self.samples += woom_audio::packet_samples(opus)?;
+        if self.samples >= STT_SAMPLE_RATE / 10 {
+            self.samples = 0;
+            self.sink
+                .send(Message::binary(ogg.drain()))
+                .await
+                .context("send Ogg/Opus frame")?;
+        }
+        Ok(())
     }
 
     async fn stop(&mut self) -> Result<()> {
+        if let Some(ogg) = self.ogg.take() {
+            let tail = ogg.finish()?;
+            if !tail.is_empty() {
+                self.sink.send(Message::binary(tail)).await?;
+            }
+        }
         self.send_message(ClientMessage::Stop).await
     }
 
@@ -194,6 +262,47 @@ impl SttReceiver for WsSttReceiver {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn websocket_sender_keeps_one_ogg_stream_and_flushes_a_short_tail() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let received = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut audio = Vec::new();
+            while let Some(Ok(message)) = ws.next().await {
+                match message {
+                    Message::Binary(bytes) => audio.extend_from_slice(&bytes),
+                    Message::Text(text) => {
+                        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        if value["type"] == "stop" {
+                            break;
+                        }
+                        assert_eq!(value["format"], "ogg/opus");
+                    }
+                    _ => {}
+                }
+            }
+            audio
+        });
+        let connector = WsSttConnector::new(&format!("ws://{address}"), "caption-test");
+        let (mut tx, _rx) = connector.connect().await.unwrap();
+        tx.start().await.unwrap();
+        for _ in 0..7 {
+            tx.send_opus(&[0xf8, 0xff, 0xfe]).await.unwrap();
+        }
+        tx.stop().await.unwrap();
+        let bytes = received.await.unwrap();
+        assert_eq!(woom_audio::validate_ogg(&bytes, 1).unwrap(), 7 * 960);
+        assert_eq!(
+            bytes
+                .windows(8)
+                .filter(|bytes| *bytes == b"OpusHead")
+                .count(),
+            1
+        );
+    }
+
     #[test]
     fn start_message_serializes_to_protocol_json() {
         let json = serde_json::to_value(ClientMessage::start()).unwrap();
@@ -201,9 +310,9 @@ mod tests {
             json,
             serde_json::json!({
                 "type": "start",
-                "sampleRate": 16000,
+                "sampleRate": 48000,
                 "channels": 1,
-                "format": "s16le",
+                "format": "ogg/opus",
                 "language": "auto",
             })
         );
@@ -228,6 +337,8 @@ mod tests {
         assert_eq!(
             msg,
             ServerMessage::Partial {
+                start_ms: 0,
+                segment_id: None,
                 text: "hello wor".to_string()
             }
         );
@@ -240,6 +351,9 @@ mod tests {
         assert_eq!(
             msg,
             ServerMessage::Final {
+                start_ms: 0,
+                segment_id: None,
+                defer_translation: false,
                 text: "hello world".to_string()
             }
         );
@@ -264,6 +378,8 @@ mod tests {
         assert_eq!(
             msg,
             ServerMessage::Partial {
+                start_ms: 0,
+                segment_id: None,
                 text: "hi".to_string()
             }
         );

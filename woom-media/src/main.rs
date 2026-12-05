@@ -1,4 +1,4 @@
-//! woom-caption: a caption bot for WOOM meetings.
+//! woom-media: a caption bot for WOOM meetings.
 //!
 //! Polls WOOM's `GET /caption/streams` for participants currently publishing
 //! audio, keeps one caption pipeline per speaker (see [`speaker`]), and
@@ -6,9 +6,10 @@
 //! outages degrade to a warning and a retry on the next poll; pipelines of
 //! vanished speakers are stopped gracefully.
 
-mod audio;
 mod speaker;
+mod speech;
 mod stt;
+mod vad;
 mod whep;
 mod woom;
 
@@ -27,7 +28,7 @@ use crate::stt::{SttConnector, WsSttConnector};
 use crate::woom::{RoomSpeakers, SpeakerInfo, WoomClient};
 
 /// Grace period for a stopped pipeline before its task is aborted.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(18);
 /// Minimum accepted length for the shared caption bearer token.
 const MIN_CAPTION_TOKEN_LEN: usize = 16;
 
@@ -41,12 +42,12 @@ pub struct Config {
     pub live777_url: String,
     /// Optional static bearer token for Live777's WHIP/WHEP endpoints.
     pub live777_token: Option<String>,
-    /// Streaming-STT WebSocket URL, e.g. `ws://127.0.0.1:6006`.
-    pub stt_ws_url: String,
     /// How often to poll `GET /caption/streams`.
     pub poll_interval: Duration,
     /// Minimum interval between partial-caption posts per speaker.
     pub caption_min_interval: Duration,
+    /// Local speech detection and idle-session suppression.
+    pub vad: vad::VadConfig,
 }
 
 impl Config {
@@ -58,11 +59,6 @@ impl Config {
             "CAPTION_TOKEN is too short ({} bytes; need at least {MIN_CAPTION_TOKEN_LEN})",
             caption_token.len()
         );
-        let stt_ws_url = env_or("STT_WS_URL", "ws://127.0.0.1:6006");
-        anyhow::ensure!(
-            stt_ws_url.starts_with("ws://") || stt_ws_url.starts_with("wss://"),
-            "STT_WS_URL must be a ws:// or wss:// URL, got {stt_ws_url:?}"
-        );
         Ok(Self {
             woom_url: env_or("WOOM_URL", "http://localhost:4000"),
             caption_token,
@@ -70,12 +66,12 @@ impl Config {
             live777_token: std::env::var("LIVE777_TOKEN")
                 .ok()
                 .filter(|token| !token.is_empty()),
-            stt_ws_url,
             poll_interval: Duration::from_secs(parse_env_u64("POLL_INTERVAL_SECS", 3)?),
             caption_min_interval: Duration::from_millis(parse_env_u64(
                 "CAPTION_MIN_INTERVAL_MS",
                 300,
             )?),
+            vad: vad::VadConfig::from_env()?,
         })
     }
 }
@@ -100,6 +96,7 @@ fn parse_env_u64(key: &str, default: u64) -> Result<u64> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SpeakerKey {
     pub room_id: String,
+    pub meeting_no: String,
     pub user_id: String,
 }
 
@@ -112,8 +109,7 @@ struct SpeakerTask {
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("woom_caption=info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("woom_media=info")),
         )
         .init();
 
@@ -127,10 +123,12 @@ async fn main() -> ExitCode {
     info!(
         woom_url = %cfg.woom_url,
         live777_url = %cfg.live777_url,
-        stt_ws_url = %cfg.stt_ws_url,
+        stt_ws_url = "WOOM caption gateway",
         poll_interval = ?cfg.poll_interval,
         caption_min_interval = ?cfg.caption_min_interval,
-        "woom-caption starting"
+        vad_enabled = cfg.vad.enabled,
+        vad_silence_ms = cfg.vad.silence.as_millis(),
+        "woom-media starting"
     );
     match supervise(Arc::new(cfg)).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -143,7 +141,14 @@ async fn main() -> ExitCode {
 
 async fn supervise(cfg: Arc<Config>) -> Result<()> {
     let woom = WoomClient::new(&cfg.woom_url, &cfg.caption_token)?;
-    let stt: Arc<dyn SttConnector> = Arc::new(WsSttConnector::new(&cfg.stt_ws_url));
+    let stt_url = format!(
+        "{}/caption/asr",
+        cfg.woom_url
+            .trim_end_matches('/')
+            .replace("http://", "ws://")
+            .replace("https://", "wss://")
+    );
+
     let mut running: HashMap<SpeakerKey, SpeakerTask> = HashMap::new();
     let mut poll = tokio::time::interval(cfg.poll_interval);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -199,6 +204,12 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
         for (key, info) in diff.spawn {
             info!(room_id = %key.room_id, user_id = %key.user_id, name = %info.name, "starting caption pipeline");
             let cancel = CancellationToken::new();
+            let mut url = reqwest::Url::parse(&stt_url)?;
+            url.query_pairs_mut()
+                .append_pair("roomId", &key.room_id)
+                .append_pair("meetingNo", &info.meeting_no);
+            let stt: Arc<dyn SttConnector> =
+                Arc::new(WsSttConnector::new(url.as_str(), &cfg.caption_token));
             let join = tokio::spawn(speaker::run(
                 cfg.clone(),
                 key.clone(),
@@ -249,10 +260,12 @@ fn spawn_reaper(key: SpeakerKey, mut join: JoinHandle<()>) {
 fn desired_speakers(rooms: Vec<RoomSpeakers>) -> HashMap<SpeakerKey, SpeakerInfo> {
     let mut desired = HashMap::new();
     for room in rooms {
-        for speaker in room.speakers {
+        for mut speaker in room.speakers {
+            speaker.meeting_no = room.meeting_no.clone();
             desired.insert(
                 SpeakerKey {
                     room_id: room.room_id.clone(),
+                    meeting_no: room.meeting_no.clone(),
                     user_id: speaker.user_id.clone(),
                 },
                 speaker,
@@ -323,12 +336,14 @@ mod tests {
     fn key(room: &str, user: &str) -> SpeakerKey {
         SpeakerKey {
             room_id: room.to_string(),
+            meeting_no: String::new(),
             user_id: user.to_string(),
         }
     }
 
     fn info(user: &str) -> SpeakerInfo {
         SpeakerInfo {
+            meeting_no: String::new(),
             user_id: user.to_string(),
             name: format!("user-{user}"),
         }
@@ -374,6 +389,23 @@ mod tests {
     }
 
     #[test]
+    fn meeting_turnover_restarts_the_same_speaker_with_new_hints() {
+        let mut old = key("r1", "u1");
+        old.meeting_no = "old".into();
+        let desired = desired_speakers(vec![RoomSpeakers {
+            room_id: "r1".into(),
+            meeting_no: "new".into(),
+            speakers: vec![info("u1")],
+            translation_languages: vec![],
+        }]);
+        let diff = diff_speakers(&HashSet::from([old.clone()]), &desired);
+        assert_eq!(diff.stop, vec![old]);
+        assert_eq!(diff.spawn.len(), 1);
+        assert_eq!(diff.spawn[0].0.meeting_no, "new");
+        assert_eq!(diff.spawn[0].1.meeting_no, "new");
+    }
+
+    #[test]
     fn diff_treats_same_user_in_different_rooms_as_distinct() {
         let running = HashSet::from([key("r1", "u1")]);
         let desired = HashMap::from([(key("r2", "u1"), info("u1"))]);
@@ -401,12 +433,16 @@ mod tests {
     fn desired_speakers_flattens_rooms() {
         let rooms = vec![
             RoomSpeakers {
+                meeting_no: String::new(),
                 room_id: "r1".to_string(),
                 speakers: vec![info("u1"), info("u2")],
+                translation_languages: vec![],
             },
             RoomSpeakers {
+                meeting_no: String::new(),
                 room_id: "r2".to_string(),
                 speakers: vec![],
+                translation_languages: vec![],
             },
         ];
         let desired = desired_speakers(rooms);

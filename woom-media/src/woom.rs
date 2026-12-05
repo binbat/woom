@@ -37,14 +37,20 @@ pub struct CaptionStreams {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomSpeakers {
+    #[serde(default)]
+    pub meeting_no: String,
     pub room_id: String,
     #[serde(default)]
     pub speakers: Vec<SpeakerInfo>,
+    #[serde(default)]
+    pub translation_languages: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeakerInfo {
+    #[serde(default)]
+    pub meeting_no: String,
     pub user_id: String,
     #[serde(default)]
     pub name: String,
@@ -54,10 +60,18 @@ pub struct SpeakerInfo {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionSegment {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub meeting_no: String,
     pub id: String,
     pub user_id: String,
     pub text: String,
+    pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub translations: std::collections::HashMap<String, String>,
     pub is_final: bool,
+    /// Suppress translation until the second-pass result is submitted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub defer_translation: bool,
 }
 
 impl WoomClient {
@@ -132,13 +146,15 @@ mod tests {
 
     #[test]
     fn parses_caption_streams_contract_example() {
-        let body = r#"{"rooms":[{"roomId":"123-456-789","speakers":[{"userId":"<uuid>","name":"Alice"}]}]}"#;
+        let body = r#"{"rooms":[{"roomId":"123-456-789","speakers":[{"userId":"<uuid>","name":"Alice"}],"translationLanguages":["en","zh-CN"]}]}"#;
         let streams: CaptionStreams = serde_json::from_str(body).unwrap();
         assert_eq!(streams.rooms.len(), 1);
         assert_eq!(streams.rooms[0].room_id, "123-456-789");
+        assert_eq!(streams.rooms[0].translation_languages, ["en", "zh-CN"]);
         assert_eq!(
             streams.rooms[0].speakers,
             vec![SpeakerInfo {
+                meeting_no: String::new(),
                 user_id: "<uuid>".to_string(),
                 name: "Alice".to_string(),
             }]
@@ -152,15 +168,20 @@ mod tests {
         let streams: CaptionStreams =
             serde_json::from_str(r#"{"rooms":[{"roomId":"r1"}]}"#).unwrap();
         assert!(streams.rooms[0].speakers.is_empty());
+        assert!(streams.rooms[0].translation_languages.is_empty());
     }
 
     #[test]
     fn caption_segment_serializes_to_contract_json() {
         let segment = CaptionSegment {
+            meeting_no: String::new(),
             id: "segment-id".to_string(),
             user_id: "user-1".to_string(),
             text: "hello".to_string(),
+            started_at_ms: 1234,
+            translations: std::collections::HashMap::new(),
             is_final: true,
+            defer_translation: false,
         };
         let json = serde_json::to_value(&segment).unwrap();
         assert_eq!(
@@ -169,6 +190,7 @@ mod tests {
                 "id": "segment-id",
                 "userId": "user-1",
                 "text": "hello",
+                "startedAtMs": 1234,
                 "isFinal": true,
             })
         );

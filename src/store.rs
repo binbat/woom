@@ -17,7 +17,7 @@ pub const PRESENCE_TTL_SECS: u64 = 45;
 pub const PARTICIPANT_TTL_SECS: u64 = 24 * 60 * 60;
 pub const MAX_MESSAGES_PER_MEETING: usize = 500;
 pub const MAX_CAPTIONS_PER_MEETING: usize = 2000;
-const DATA_VERSION: u32 = 3;
+const DATA_VERSION: u32 = 4;
 const ROOM_ID_ATTEMPTS: usize = 16;
 
 pub fn now_secs() -> i64 {
@@ -126,10 +126,19 @@ struct TimedPresence {
     updated_at: i64,
 }
 
+#[derive(Clone, Debug)]
+struct TimedCaptionTranslation {
+    language: String,
+    updated_at: i64,
+}
+
 #[derive(Clone, Debug, Default)]
 struct Inner {
     data: Data,
     presence: HashMap<String, HashMap<String, TimedPresence>>,
+    /// Per-participant live caption translation preference, keyed by meeting
+    /// number and user id. This is runtime state and is not persisted.
+    caption_translations: HashMap<String, HashMap<String, TimedCaptionTranslation>>,
     last_seen: HashMap<(String, String), i64>,
     revisions: HashMap<String, u64>,
 }
@@ -156,13 +165,16 @@ impl Inner {
             .is_some_and(|meeting_no| self.active_participant(meeting_no, user_id).is_some())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn checked_caption(
         &self,
         room_id: &str,
         user_id: &str,
         segment_id: Option<String>,
         text: String,
+        translations: HashMap<String, String>,
         is_final: bool,
+        started_at_ms: Option<i64>,
     ) -> Result<(String, Caption), StoreError> {
         if !self.data.rooms.contains_key(room_id) {
             return Err(StoreError::NotFound);
@@ -184,6 +196,12 @@ impl Inner {
             user_id: user_id.to_string(),
             name: participant.name,
             text,
+            translation_ts: translations
+                .keys()
+                .map(|lang| (lang.clone(), now_secs()))
+                .collect(),
+            translations,
+            started_at_ms,
             is_final,
             ts: now_secs(),
         };
@@ -286,6 +304,7 @@ impl Inner {
             }
         }
         self.presence.remove(meeting_no);
+        self.caption_translations.remove(meeting_no);
         let captions = self.data.captions.remove(meeting_no).unwrap_or_default();
         let mut recordings = self.data.recordings.remove(meeting_no).unwrap_or_default();
         for entry in &mut recordings {
@@ -332,6 +351,12 @@ impl Inner {
             recordings,
             minutes: String::new(),
             polished_transcript: String::new(),
+            audio_transcript: String::new(),
+            audio_transcript_segments: Vec::new(),
+            asr_keywords: meeting.merged_asr_keywords(),
+            transcript_revision: 0,
+            audio_transcription_status: "idle".to_string(),
+            audio_transcription_error: String::new(),
         };
         self.data.records.push(record);
     }
@@ -414,16 +439,26 @@ impl Store {
         };
         if data.version != DATA_VERSION {
             match data.version {
-                // Version 1 predates caption archiving and version 2 predates
-                // cached record artifacts; the missing fields are filled by
-                // serde defaults and the next persist writes the current
-                // version.
-                1 | 2 => data.version = DATA_VERSION,
+                // Older data files predate some of the archived caption and
+                // AI artifact fields; serde defaults fill them on load.
+                1..=3 => data.version = DATA_VERSION,
                 version => {
                     return Err(StoreError::InvalidData(format!(
                         "unsupported version {version}, expected {DATA_VERSION}"
                     )))
                 }
+            }
+        }
+        for record in &mut data.records {
+            match record.audio_transcription_status.as_str() {
+                "processing" => {
+                    record.audio_transcription_status = "interrupted".to_string();
+                    record.audio_transcription_error =
+                        "Transcription stopped when the server restarted. Retry to continue."
+                            .into();
+                }
+                "" => record.audio_transcription_status = "idle".to_string(),
+                _ => {}
             }
         }
         for (room_id, meeting_no) in &data.current {
@@ -647,6 +682,8 @@ impl Store {
                         started_at: now,
                         ended_at: None,
                         max_concurrent: 0,
+                        asr_keywords: Vec::new(),
+                        generated_asr_keywords: Vec::new(),
                         recording_at: None,
                     };
                     inner
@@ -729,6 +766,9 @@ impl Store {
             if let Some(presence) = inner.presence.get_mut(&meeting_no) {
                 presence.remove(user_id);
             }
+            if let Some(translations) = inner.caption_translations.get_mut(&meeting_no) {
+                translations.remove(user_id);
+            }
             let has_active = inner
                 .data
                 .participants
@@ -798,6 +838,9 @@ impl Store {
                 .remove(&(meeting_no.clone(), target_id.to_string()));
             if let Some(presence) = inner.presence.get_mut(&meeting_no) {
                 presence.remove(target_id);
+            }
+            if let Some(translations) = inner.caption_translations.get_mut(&meeting_no) {
+                translations.remove(target_id);
             }
             let has_active = inner
                 .data
@@ -911,6 +954,7 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub async fn caption(
         &self,
         room_id: &str,
@@ -919,9 +963,54 @@ impl Store {
         text: String,
         is_final: bool,
     ) -> Result<Command<Caption>, StoreError> {
+        self.caption_translated(room_id, user_id, segment_id, text, HashMap::new(), is_final)
+            .await
+    }
+
+    #[cfg(test)]
+    pub async fn caption_translated(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        segment_id: Option<String>,
+        text: String,
+        translations: HashMap<String, String>,
+        is_final: bool,
+    ) -> Result<Command<Caption>, StoreError> {
+        self.caption_translated_at(
+            room_id,
+            user_id,
+            segment_id,
+            text,
+            translations,
+            is_final,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn caption_translated_at(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        segment_id: Option<String>,
+        text: String,
+        translations: HashMap<String, String>,
+        is_final: bool,
+        started_at_ms: Option<i64>,
+    ) -> Result<Command<Caption>, StoreError> {
         if !is_final {
             let mut inner = self.inner.write().await;
-            let (_, caption) = inner.checked_caption(room_id, user_id, segment_id, text, false)?;
+            let (_, caption) = inner.checked_caption(
+                room_id,
+                user_id,
+                segment_id,
+                text,
+                translations,
+                false,
+                started_at_ms,
+            )?;
             let revision = inner.next_revision(room_id);
             let event = RoomEvent::caption(room_id, revision, caption.clone());
             return Ok(Command {
@@ -930,10 +1019,46 @@ impl Store {
             });
         }
         self.persistent_command(|inner| {
-            let (meeting_no, caption) =
-                inner.checked_caption(room_id, user_id, segment_id, text, true)?;
+            let (meeting_no, mut caption) = inner.checked_caption(
+                room_id,
+                user_id,
+                segment_id,
+                text,
+                translations,
+                true,
+                started_at_ms,
+            )?;
             let captions = inner.data.captions.entry(meeting_no).or_default();
-            captions.push(caption.clone());
+            if let Some(existing) = captions
+                .iter_mut()
+                .find(|existing| existing.id == caption.id && existing.user_id == caption.user_id)
+            {
+                // A later second-pass recognizer may refine an already-final
+                // live segment. Keep it in place in the archived transcript.
+                // Translations are valid only for the text they were made from.
+                caption.started_at_ms = existing.started_at_ms.or(caption.started_at_ms);
+                caption.ts = existing.ts;
+                if caption.text == existing.text {
+                    for (language, translation) in &existing.translations {
+                        caption
+                            .translations
+                            .entry(language.clone())
+                            .or_insert_with(|| translation.clone());
+                        if let Some(ts) = existing.translation_ts.get(language) {
+                            caption
+                                .translation_ts
+                                .entry(language.clone())
+                                .or_insert(*ts);
+                        }
+                    }
+                }
+                *existing = caption.clone();
+            } else {
+                captions.push(caption.clone());
+            }
+            // Sessions drain concurrently, so final arrival order is not
+            // speech order. Stable sorting preserves legacy untimed ties.
+            captions.sort_by_key(|c| c.started_at_ms.unwrap_or(c.ts.saturating_mul(1000)));
             if captions.len() > MAX_CAPTIONS_PER_MEETING {
                 let overflow = captions.len() - MAX_CAPTIONS_PER_MEETING;
                 captions.drain(..overflow);
@@ -942,6 +1067,46 @@ impl Store {
                 caption.clone(),
                 Change::Caption(room_id.to_string(), caption),
             ))
+        })
+        .await
+    }
+
+    /// Attach translations to the same final caption only if its text has not
+    /// changed since translation started. This prevents slow provider results
+    /// from replacing a newer second-pass correction.
+    pub async fn update_caption_translations(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        segment_id: &str,
+        expected_text: &str,
+        translations: HashMap<String, String>,
+    ) -> Result<Command<Option<Caption>>, StoreError> {
+        let room_id = room_id.to_string();
+        let user_id = user_id.to_string();
+        let segment_id = segment_id.to_string();
+        let expected_text = expected_text.to_string();
+        self.persistent_command(move |inner| {
+            let Some(meeting_no) = inner.data.current.get(&room_id).cloned() else {
+                return Ok((None, Change::None));
+            };
+            let Some(captions) = inner.data.captions.get_mut(&meeting_no) else {
+                return Ok((None, Change::None));
+            };
+            let Some(caption) = captions.iter_mut().find(|caption| {
+                caption.id == segment_id
+                    && caption.user_id == user_id
+                    && caption.text == expected_text
+                    && caption.is_final
+            }) else {
+                return Ok((None, Change::None));
+            };
+            for (language, text) in translations {
+                caption.translation_ts.insert(language.clone(), now_secs());
+                caption.translations.insert(language, text);
+            }
+            let caption = caption.clone();
+            Ok((Some(caption.clone()), Change::Caption(room_id, caption)))
         })
         .await
     }
@@ -977,12 +1142,141 @@ impl Store {
                     .unwrap_or_default();
                 CaptionRoom {
                     room_id: room_id.clone(),
+                    meeting_no: meeting_no.clone(),
                     speakers,
+                    translation_languages: inner
+                        .caption_translations
+                        .get(meeting_no)
+                        .into_iter()
+                        .flat_map(|preferences| {
+                            preferences
+                                .values()
+                                .filter(|preference| {
+                                    now - preference.updated_at < PRESENCE_TTL_SECS as i64
+                                })
+                                .map(|preference| preference.language.clone())
+                        })
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect(),
                 }
             })
             .collect::<Vec<_>>();
         rooms.sort_by(|a, b| a.room_id.cmp(&b.room_id));
         rooms
+    }
+
+    pub async fn keyword_context(&self, room_id: &str) -> Option<(Meeting, String)> {
+        let inner = self.inner.read().await;
+        let no = inner.data.current.get(room_id)?;
+        let meeting = inner.data.meetings.get(no)?.clone();
+        let text = inner
+            .data
+            .captions
+            .get(no)
+            .into_iter()
+            .flatten()
+            .rev()
+            .take(50)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some((
+            meeting,
+            text.chars()
+                .rev()
+                .take(8000)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect(),
+        ))
+    }
+
+    pub async fn set_asr_keywords(
+        &self,
+        room_id: &str,
+        meeting_no: &str,
+        user: Option<&str>,
+        words: Vec<String>,
+    ) -> Result<(), StoreError> {
+        self.persistent_command(|inner| {
+            let room = inner.data.rooms.get(room_id).ok_or(StoreError::NotFound)?;
+            if user.is_some_and(|u| u != room.owner) {
+                return Err(StoreError::Forbidden);
+            }
+            if inner.data.current.get(room_id).map(String::as_str) != Some(meeting_no) {
+                return Err(StoreError::NoMeeting);
+            }
+            let meeting = inner
+                .data
+                .meetings
+                .get_mut(meeting_no)
+                .ok_or(StoreError::NoMeeting)?;
+            if user.is_some() {
+                meeting.asr_keywords = woom_ai::normalize_keywords(words);
+            } else {
+                meeting.generated_asr_keywords = woom_ai::normalize_keywords(words);
+            }
+            Ok(((), Change::Persist))
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Updates a participant's ephemeral live-translation preference.
+    /// Disabled preferences are removed; the bot sees only the unique target
+    /// languages still requested in the meeting.
+    pub async fn set_caption_translation(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        enabled: bool,
+        language: &str,
+    ) -> Result<(), StoreError> {
+        if enabled && !matches!(language, "en" | "zh-CN") {
+            return Err(StoreError::Invalid(
+                "unsupported caption translation language",
+            ));
+        }
+        let mut inner = self.inner.write().await;
+        if !inner.data.rooms.contains_key(room_id) {
+            return Err(StoreError::NotFound);
+        }
+        let meeting_no = inner
+            .data
+            .current
+            .get(room_id)
+            .cloned()
+            .ok_or(StoreError::NoMeeting)?;
+        if inner.active_participant(&meeting_no, user_id).is_none() {
+            return Err(StoreError::NotParticipant);
+        }
+        let preferences = inner
+            .caption_translations
+            .entry(meeting_no.clone())
+            .or_default();
+        if enabled {
+            preferences.insert(
+                user_id.to_string(),
+                TimedCaptionTranslation {
+                    language: language.to_string(),
+                    updated_at: now_secs(),
+                },
+            );
+        } else {
+            preferences.remove(user_id);
+            if preferences.is_empty() {
+                inner.caption_translations.remove(&meeting_no);
+            }
+        }
+        inner
+            .last_seen
+            .insert((meeting_no, user_id.to_string()), now_secs());
+        Ok(())
     }
 
     pub async fn add_message(
@@ -1098,6 +1392,7 @@ impl Store {
         meeting_no: &str,
         artifact: RecordArtifact,
         content: String,
+        expected_revision: u64,
     ) -> Result<(), StoreError> {
         self.persistent_command(|inner| {
             let record = inner
@@ -1106,10 +1401,48 @@ impl Store {
                 .iter_mut()
                 .find(|record| record.room_id == room_id && record.meeting_no == meeting_no)
                 .ok_or(StoreError::NotFound)?;
+            if record.transcript_revision != expected_revision {
+                return Err(StoreError::Invalid(
+                    "transcript changed; regenerate the artifact",
+                ));
+            }
             match artifact {
                 RecordArtifact::Minutes => record.minutes = content,
                 RecordArtifact::PolishedTranscript => record.polished_transcript = content,
             }
+            Ok(((), Change::Persist))
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn update_audio_transcription(
+        &self,
+        room_id: &str,
+        meeting_no: &str,
+        status: &str,
+        transcript: Option<String>,
+        error: Option<String>,
+        segments: Option<Vec<crate::model::AudioTranscriptSegment>>,
+    ) -> Result<(), StoreError> {
+        self.persistent_command(|inner| {
+            let record = inner
+                .data
+                .records
+                .iter_mut()
+                .find(|record| record.room_id == room_id && record.meeting_no == meeting_no)
+                .ok_or(StoreError::NotFound)?;
+            record.audio_transcription_status = status.to_string();
+            if let Some(transcript) = transcript.as_ref() {
+                if record.audio_transcript != *transcript {
+                    record.transcript_revision += 1;
+                    record.minutes.clear();
+                    record.polished_transcript.clear();
+                }
+                record.audio_transcript = transcript.clone();
+                record.audio_transcript_segments = segments.clone().unwrap_or_default();
+            }
+            record.audio_transcription_error = error.clone().unwrap_or_default();
             Ok(((), Change::Persist))
         })
         .await?;
@@ -1404,6 +1737,9 @@ impl Store {
                     next.last_seen
                         .remove(&(meeting_no.clone(), user_id.clone()));
                     if let Some(entries) = next.presence.get_mut(&meeting_no) {
+                        entries.remove(&user_id);
+                    }
+                    if let Some(entries) = next.caption_translations.get_mut(&meeting_no) {
                         entries.remove(&user_id);
                     }
                 }
@@ -1794,7 +2130,7 @@ mod tests {
         let path = directory.data_file();
         tokio::fs::write(&path, b"not json").await.unwrap();
         assert!(matches!(Store::open(&path).await, Err(StoreError::Json(_))));
-        for version in [0, 4, 99] {
+        for version in [0, DATA_VERSION + 1, 99] {
             let bytes = format!(r#"{{"version":{version}}}"#);
             tokio::fs::write(&path, bytes.as_bytes()).await.unwrap();
             assert!(
@@ -1802,7 +2138,7 @@ mod tests {
                 "version {version} must be rejected"
             );
         }
-        for version in [1, 2, DATA_VERSION] {
+        for version in [1, 2, 3, DATA_VERSION] {
             let bytes = format!(r#"{{"version":{version}}}"#);
             tokio::fs::write(&path, bytes.as_bytes()).await.unwrap();
             assert!(
@@ -1867,6 +2203,8 @@ mod tests {
         assert!(records[0].captions.is_empty());
         assert!(records[0].minutes.is_empty());
         assert!(records[0].polished_transcript.is_empty());
+        assert_eq!(records[0].audio_transcription_status, "idle");
+        assert!(records[0].audio_transcript.is_empty());
 
         store.create_room("owner").await.unwrap();
         let on_disk: serde_json::Value =
@@ -1958,7 +2296,8 @@ mod tests {
                     &room_id,
                     "no-such-meeting",
                     RecordArtifact::Minutes,
-                    "minutes".to_string()
+                    "minutes".to_string(),
+                    0,
                 )
                 .await,
             Err(StoreError::NotFound)
@@ -1969,6 +2308,7 @@ mod tests {
                 &meeting_no,
                 RecordArtifact::Minutes,
                 "first minutes".to_string(),
+                0,
             )
             .await
             .unwrap();
@@ -1978,6 +2318,7 @@ mod tests {
                 &meeting_no,
                 RecordArtifact::Minutes,
                 "better minutes".to_string(),
+                0,
             )
             .await
             .unwrap();
@@ -1987,18 +2328,108 @@ mod tests {
                 &meeting_no,
                 RecordArtifact::PolishedTranscript,
                 "polished transcript".to_string(),
+                0,
+            )
+            .await
+            .unwrap();
+        store
+            .update_audio_transcription(
+                &room_id,
+                &meeting_no,
+                "completed",
+                Some("audio transcript".to_string()),
+                None,
+                None,
             )
             .await
             .unwrap();
         let records = store.records_for_room(&room_id, "owner").await.unwrap();
-        assert_eq!(records[0].minutes, "better minutes");
-        assert_eq!(records[0].polished_transcript, "polished transcript");
+        assert!(records[0].minutes.is_empty());
+        assert!(records[0].polished_transcript.is_empty());
+        assert_eq!(records[0].audio_transcription_status, "completed");
+        assert_eq!(records[0].audio_transcript, "audio transcript");
         drop(store);
 
         let reopened = Store::open(&path).await.unwrap();
         let records = reopened.records_for_room(&room_id, "owner").await.unwrap();
-        assert_eq!(records[0].minutes, "better minutes");
-        assert_eq!(records[0].polished_transcript, "polished transcript");
+        assert!(records[0].minutes.is_empty());
+        assert!(records[0].polished_transcript.is_empty());
+        assert_eq!(records[0].audio_transcription_status, "completed");
+        assert_eq!(records[0].audio_transcript, "audio transcript");
+    }
+
+    #[tokio::test]
+    async fn transcript_updates_invalidate_artifacts_and_reject_inflight_old_generations() {
+        let store = Store::memory();
+        let room = room_with_owner(&store).await;
+        let no = store
+            .join(&room, "owner", None, None)
+            .await
+            .unwrap()
+            .value
+            .meeting_no;
+        store.end(&room, "owner").await.unwrap();
+        store
+            .save_record_artifact(&room, &no, RecordArtifact::Minutes, "old minutes".into(), 0)
+            .await
+            .unwrap();
+        store
+            .save_record_artifact(
+                &room,
+                &no,
+                RecordArtifact::PolishedTranscript,
+                "old cleanup".into(),
+                0,
+            )
+            .await
+            .unwrap();
+        store
+            .update_audio_transcription(
+                &room,
+                &no,
+                "completed",
+                Some("better transcript".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let record = store.record_for_minutes(&room, &no, "owner").await.unwrap();
+        assert_eq!(record.transcript_revision, 1);
+        assert!(record.minutes.is_empty() && record.polished_transcript.is_empty());
+        assert!(store
+            .save_record_artifact(
+                &room,
+                &no,
+                RecordArtifact::Minutes,
+                "late old result".into(),
+                0
+            )
+            .await
+            .is_err());
+        store
+            .save_record_artifact(&room, &no, RecordArtifact::Minutes, "new minutes".into(), 1)
+            .await
+            .unwrap();
+        store
+            .update_audio_transcription(&room, &no, "processing", None, None, None)
+            .await
+            .unwrap();
+        store
+            .update_audio_transcription(
+                &room,
+                &no,
+                "failed",
+                None,
+                Some("retry failed".into()),
+                None,
+            )
+            .await
+            .unwrap();
+        let record = store.record_for_minutes(&room, &no, "owner").await.unwrap();
+        assert_eq!(record.audio_transcript, "better transcript");
+        assert_eq!(record.minutes, "new minutes");
+        assert_eq!(record.transcript_revision, 1);
     }
 
     #[tokio::test]
@@ -2190,11 +2621,12 @@ mod tests {
         assert!(store.inner.read().await.data.captions.is_empty());
 
         let final_segment = store
-            .caption(
+            .caption_translated(
                 &room_id,
                 "owner",
                 Some("segment-1".to_string()),
                 "hello world".to_string(),
+                HashMap::from([("en".to_string(), "hello world translation".to_string())]),
                 true,
             )
             .await
@@ -2204,13 +2636,69 @@ mod tests {
         let persisted = String::from_utf8(tokio::fs::read(&path).await.unwrap()).unwrap();
         assert!(persisted.contains("hello world"));
 
+        let unchanged = store
+            .caption(
+                &room_id,
+                "owner",
+                Some("segment-1".to_string()),
+                "hello world".to_string(),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            unchanged.value.translations["en"],
+            "hello world translation"
+        );
+
+        let corrected = store
+            .caption(
+                &room_id,
+                "owner",
+                Some("segment-1".to_string()),
+                "hello corrected world".to_string(),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(corrected.value.translations.is_empty());
+        let stale = store
+            .update_caption_translations(
+                &room_id,
+                "owner",
+                "segment-1",
+                "hello world",
+                HashMap::from([("en".to_string(), "stale translation".to_string())]),
+            )
+            .await
+            .unwrap();
+        assert!(stale.value.is_none());
+        assert!(stale.event.is_none());
+        store
+            .update_caption_translations(
+                &room_id,
+                "owner",
+                "segment-1",
+                "hello corrected world",
+                HashMap::from([("en".to_string(), "corrected translation".to_string())]),
+            )
+            .await
+            .unwrap();
+
         store.end(&room_id, "owner").await.unwrap();
         assert!(store.inner.read().await.data.captions.is_empty());
         let records = store.records_for_room(&room_id, "owner").await.unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].captions.len(), 1);
         assert_eq!(records[0].captions[0].id, "segment-1");
-        assert_eq!(records[0].captions[0].text, "hello world");
+        assert_eq!(records[0].captions[0].text, "hello corrected world");
+        assert_eq!(
+            records[0].captions[0]
+                .translations
+                .get("en")
+                .map(String::as_str),
+            Some("corrected translation")
+        );
         assert!(records[0].captions[0].is_final);
         drop(store);
 
@@ -2218,7 +2706,7 @@ mod tests {
         let records = reopened.records_for_room(&room_id, "owner").await.unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].captions.len(), 1);
-        assert_eq!(records[0].captions[0].text, "hello world");
+        assert_eq!(records[0].captions[0].text, "hello corrected world");
     }
 
     #[tokio::test]

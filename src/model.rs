@@ -28,10 +28,26 @@ pub struct Meeting {
     pub started_at: i64,
     pub ended_at: Option<i64>,
     pub max_concurrent: usize,
+    #[serde(default)]
+    pub asr_keywords: Vec<String>,
+    #[serde(default)]
+    pub generated_asr_keywords: Vec<String>,
     /// When the owner last started recording; `None` means not recording.
     /// Default keeps pre-recording data files loadable.
     #[serde(default)]
     pub recording_at: Option<i64>,
+}
+
+impl Meeting {
+    pub fn merged_asr_keywords(&self) -> Vec<String> {
+        woom_ai::normalize_keywords(
+            self.asr_keywords
+                .iter()
+                .chain(&self.generated_asr_keywords)
+                .cloned()
+                .collect(),
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -77,7 +93,8 @@ pub struct Message {
 
 /// One caption segment for a speaker. Partial segments are ephemeral: they
 /// are broadcast over SSE but never persisted. Final segments are persisted
-/// per meeting and archived into the meeting `Record` when it ends.
+/// per meeting and archived into the meeting `Record` when it ends; a later
+/// recognizer pass may revise a final segment with the same id.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Caption {
@@ -85,6 +102,15 @@ pub struct Caption {
     pub user_id: String,
     pub name: String,
     pub text: String,
+    /// Optional live translations keyed by target language code.
+    #[serde(default)]
+    pub translations: std::collections::HashMap<String, String>,
+    /// Translation delivery time per language, independent of speech ordering.
+    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub translation_ts: std::collections::HashMap<String, i64>,
+    /// Original speech time from the media worker; revisions keep this value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
     pub is_final: bool,
     pub ts: i64,
 }
@@ -103,7 +129,11 @@ pub struct CaptionSpeaker {
 #[serde(rename_all = "camelCase")]
 pub struct CaptionRoom {
     pub room_id: String,
+    pub meeting_no: String,
     pub speakers: Vec<CaptionSpeaker>,
+    /// Unique target languages requested by active participants.
+    #[serde(default)]
+    pub translation_languages: Vec<String>,
 }
 
 /// One participant stream recorded during a meeting via the Live777
@@ -121,6 +151,17 @@ pub struct RecordingInfo {
     /// `None` while the recording is (or was believed) still in flight;
     /// Live777 finalizes the files asynchronously when a stream stops
     pub ended_at: Option<i64>,
+}
+
+/// Recording ASR chunk aligned to the meeting clock (milliseconds from start).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioTranscriptSegment {
+    pub user_id: String,
+    pub name: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
 }
 
 /// Archived meeting: the "meeting record" listed in history.
@@ -145,4 +186,20 @@ pub struct Record {
     /// Cached LLM-polished transcript; empty means not yet generated.
     #[serde(default)]
     pub polished_transcript: String,
+    /// ASR regenerated from the meeting's recorded audio.
+    #[serde(default)]
+    pub audio_transcript: String,
+    #[serde(default)]
+    pub audio_transcript_segments: Vec<AudioTranscriptSegment>,
+    #[serde(default)]
+    pub asr_keywords: Vec<String>,
+    /// Bumped when the transcript source changes, including regeneration.
+    #[serde(default)]
+    pub transcript_revision: u64,
+    /// idle, processing, completed, failed, or interrupted.
+    #[serde(default)]
+    pub audio_transcription_status: String,
+    /// Safe user-facing error text; provider response bodies are never stored.
+    #[serde(default)]
+    pub audio_transcription_error: String,
 }

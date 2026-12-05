@@ -14,6 +14,8 @@ interface Meeting {
   startedAt: number
   endedAt?: number
   maxConcurrent: number
+  asrKeywords?: string[]
+  generatedAsrKeywords?: string[]
   /** set while the meeting is being recorded */
   recordingAt?: number | null
 }
@@ -68,6 +70,22 @@ interface MeetingRecord {
   /** cached LLM artifacts; empty string = not generated yet */
   minutes: string
   polishedTranscript: string
+  audioTranscript: string
+  transcriptRevision?: number
+  audioTranscriptSegments?: {
+    userId: string
+    name: string
+    startMs: number
+    endMs: number
+    text: string
+  }[]
+  audioTranscriptionStatus:
+    | 'idle'
+    | 'processing'
+    | 'completed'
+    | 'failed'
+    | 'interrupted'
+  audioTranscriptionError: string
 }
 
 interface Message {
@@ -84,6 +102,9 @@ interface Caption {
   userId: string
   name: string
   text: string
+  translations: Record<string, string>
+  translationTs?: Record<string, number>
+  startedAtMs?: number
   isFinal: boolean
   ts: number
 }
@@ -274,6 +295,39 @@ async function setPresence(id: string, status: Stream): Promise<boolean> {
   }
 }
 
+async function setAsrKeywords(
+  id: string,
+  meetingNo: string,
+  keywords: string[]
+): Promise<void> {
+  const res = await fetch(`/room/${id}/asr-keywords`, {
+    headers: authHeaders(),
+    method: 'PATCH',
+    body: JSON.stringify({ meetingNo, keywords }),
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+}
+
+async function setCaptionTranslation(
+  id: string,
+  enabled: boolean,
+  language: string
+): Promise<boolean> {
+  try {
+    const res = await fetch(`/room/${id}/caption-translation`, {
+      headers: authHeaders(),
+      method: 'PATCH',
+      body: JSON.stringify({ enabled, language }),
+    })
+    if (!res.ok)
+      console.warn('caption translation preference rejected:', res.status)
+    return res.ok
+  } catch (e) {
+    console.warn('caption translation preference request failed:', e)
+    return false
+  }
+}
+
 async function getMyRecords(): Promise<MeetingRecord[]> {
   return (
     await fetch('/user/records', {
@@ -317,6 +371,23 @@ async function createCleanup(
       headers: authHeaders(),
       method: 'POST',
     }
+  )
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+  return res.json()
+}
+
+async function startAudioTranscription(
+  id: string,
+  meetingNo: string,
+  force = false
+): Promise<{
+  status: MeetingRecord['audioTranscriptionStatus']
+  audioTranscript?: string
+  cached?: boolean
+}> {
+  const res = await fetch(
+    `/room/${id}/records/${meetingNo}/transcription${force ? '?force=true' : ''}`,
+    { headers: authHeaders(), method: 'POST' }
   )
   if (!res.ok) throw new ApiError(res.status, await res.text())
   return res.json()
@@ -575,7 +646,10 @@ export {
   sendMessage,
   setAdminToken,
   setApiToken,
+  setAsrKeywords,
+  setCaptionTranslation,
   setPresence,
+  startAudioTranscription,
   startRecording,
   stopRecording,
   token,

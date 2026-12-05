@@ -24,6 +24,23 @@ test.describe('members panel and host controls', () => {
       await expect(alice.getByTestId('members-list')).toContainText('Bob')
       await expect(alice.getByTestId('member-owner-badge')).toHaveCount(1)
       await expect(alice.getByTestId('members-count')).toHaveText('2')
+      await expect(alice.getByTestId('asr-keywords-input')).toBeEnabled()
+      await alice.getByTestId('asr-keywords-input').fill('WOOM, Live777, WOOM')
+      const saved = alice.waitForResponse(
+        res =>
+          res.url().endsWith('/asr-keywords') &&
+          res.request().method() === 'PATCH'
+      )
+      await alice.getByTestId('asr-keywords-save').click()
+      expect((await saved).status()).toBe(204)
+      await expect(alice.getByTestId('asr-keywords-save')).toBeEnabled()
+      await alice.getByTestId('members-close').click()
+      await alice.getByTestId('members-toggle').click()
+      await expect(alice.getByTestId('asr-keywords-input')).toHaveValue(
+        'WOOM, Live777'
+      )
+      await bob.getByTestId('members-toggle').click()
+      await expect(bob.getByTestId('asr-keywords-input')).toHaveCount(0)
 
       // both published media by default: mic-on icons appear (may take a
       // moment until presence snapshots arrive)

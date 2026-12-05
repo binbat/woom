@@ -1,5 +1,7 @@
 mod api;
+mod asr_keywords;
 mod cable;
+mod caption_ai;
 mod config;
 mod events;
 mod helper;
@@ -7,8 +9,10 @@ mod log;
 mod model;
 mod proxy;
 mod recorder;
+mod recording_audio;
 mod spa;
 mod store;
+mod transcription;
 
 use std::sync::Arc;
 
@@ -34,6 +38,7 @@ async fn main() {
             .unwrap_or_else(|error| panic!("failed to open data file: {error}")),
     );
     let state = AppState::new(store, events::new_bus(), cfg.clone());
+    asr_keywords::spawn(state.clone());
 
     {
         let state = state.clone();

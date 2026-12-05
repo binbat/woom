@@ -1,0 +1,3 @@
+# Optional local Qwen adapter only; install mlx-audio separately.
+numpy>=1.26
+av>=14,<17
