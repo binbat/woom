@@ -84,8 +84,9 @@ impl VoiceDetector {
         if complete == 0 {
             return Ok(self.last_voice);
         }
-        for frame in self.pcm[..complete].chunks_exact(earshot::FRAME_SIZE) {
-            voice |= self.detector.predict(frame).is_voice();
+        let (frames, _) = self.pcm.as_chunks::<{ earshot::FRAME_SIZE }>();
+        for frame in frames {
+            voice |= self.detector.predict(frame.as_slice()).is_voice();
         }
         self.pcm.drain(..complete);
         self.last_voice = voice;

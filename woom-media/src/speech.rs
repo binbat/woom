@@ -445,7 +445,7 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
     };
 
@@ -456,8 +456,8 @@ mod tests {
         packets: Mutex<Vec<Vec<u8>>>,
         delay: Duration,
         finish_delay: Duration,
-        failures: AtomicUsize,
-        send_failures: AtomicUsize,
+        fail_connect: AtomicBool,
+        fail_send: AtomicBool,
     }
 
     struct Sender {
@@ -472,11 +472,7 @@ mod tests {
         async fn connect(&self) -> Result<Connection> {
             self.opens.fetch_add(1, Ordering::SeqCst);
             sleep(self.delay).await;
-            if self
-                .failures
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok()
-            {
+            if self.fail_connect.swap(false, Ordering::SeqCst) {
                 anyhow::bail!("provider unavailable");
             }
             let (tx, rx) = mpsc::unbounded_channel();
@@ -497,12 +493,7 @@ mod tests {
             Ok(())
         }
         async fn send_opus(&mut self, packet: &[u8]) -> Result<()> {
-            if self
-                .state
-                .send_failures
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok()
-            {
+            if self.state.fail_send.swap(false, Ordering::SeqCst) {
                 anyhow::bail!("send failed");
             }
             self.state.packets.lock().unwrap().push(packet.to_vec());
@@ -770,7 +761,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn failed_start_retries_without_losing_buffered_speech() {
         let state = Arc::new(Mock {
-            failures: AtomicUsize::new(1),
+            fail_connect: AtomicBool::new(true),
             ..Default::default()
         });
         let (audio, _events, cancel, task) = worker(state.clone());
@@ -792,7 +783,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn failed_send_retries_the_packet_and_an_outage_cannot_grow_the_queue_forever() {
         let state = Arc::new(Mock {
-            send_failures: AtomicUsize::new(1),
+            fail_send: AtomicBool::new(true),
             ..Default::default()
         });
         let (audio, _events, cancel, task) = worker(state.clone());
