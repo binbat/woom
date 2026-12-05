@@ -68,11 +68,15 @@ pub enum ServerMessage {
     Done,
     Partial {
         text: String,
+        #[serde(default, rename = "startMs")]
+        start_ms: u64,
         #[serde(default, rename = "segmentId")]
         segment_id: Option<String>,
     },
     Final {
         text: String,
+        #[serde(default, rename = "startMs")]
+        start_ms: u64,
         #[serde(default, rename = "segmentId")]
         segment_id: Option<String>,
         #[serde(default, rename = "deferTranslation")]
@@ -80,6 +84,8 @@ pub enum ServerMessage {
     },
     Revised {
         text: String,
+        #[serde(default, rename = "startMs")]
+        start_ms: u64,
         #[serde(rename = "segmentId")]
         segment_id: String,
     },
@@ -88,6 +94,17 @@ pub enum ServerMessage {
     },
     #[serde(other)]
     Unknown,
+}
+
+impl ServerMessage {
+    pub fn start_ms(&self) -> u64 {
+        match self {
+            Self::Partial { start_ms, .. }
+            | Self::Final { start_ms, .. }
+            | Self::Revised { start_ms, .. } => *start_ms,
+            _ => 0,
+        }
+    }
 }
 
 /// Factory for STT sessions; one session per speaker, reconnectable.
@@ -320,6 +337,7 @@ mod tests {
         assert_eq!(
             msg,
             ServerMessage::Partial {
+                start_ms: 0,
                 segment_id: None,
                 text: "hello wor".to_string()
             }
@@ -333,6 +351,7 @@ mod tests {
         assert_eq!(
             msg,
             ServerMessage::Final {
+                start_ms: 0,
                 segment_id: None,
                 defer_translation: false,
                 text: "hello world".to_string()
@@ -359,6 +378,7 @@ mod tests {
         assert_eq!(
             msg,
             ServerMessage::Partial {
+                start_ms: 0,
                 segment_id: None,
                 text: "hi".to_string()
             }

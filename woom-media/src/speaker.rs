@@ -63,6 +63,7 @@ async fn run_inner(
 
     let mut throttle = PartialThrottle::new(cfg.caption_min_interval);
     let mut segment_id = new_segment_id();
+    let mut segment_started_at_ms = 0;
     let (_, empty_rx) = tokio::sync::mpsc::channel(1);
     let audio = std::mem::replace(&mut subscriber.audio_rx, empty_rx);
     let (mut input, input_task) =
@@ -86,15 +87,16 @@ async fn run_inner(
                         flush_at = None;
                         segment_id = new_segment_id();
                     }
-                    Some(InputEvent::Transcript(message)) => match message {
+                    Some(InputEvent::Transcript(message, started_at_ms)) => match message {
                         ServerMessage::Ready | ServerMessage::Done => debug!("STT session ready"),
-                        ServerMessage::Partial { text, segment_id: id } => {
+                        ServerMessage::Partial { text, segment_id: id, .. } => {
                             if let Some(id)=id {segment_id=id;}
+                            segment_started_at_ms = started_at_ms;
                             if !text.trim().is_empty() {
                                 match throttle.on_partial(text, Instant::now()) {
                                     Some(text) => {
                                         flush_at = None;
-                                        post_caption(&woom, &key, &segment_id, &text, false, false).await;
+                                        post_caption(&woom, &key, &segment_id, &text, false, false, segment_started_at_ms).await;
                                     }
                                     None => {
                                         if flush_at.is_none() {
@@ -106,16 +108,16 @@ async fn run_inner(
                                 }
                             }
                         }
-                        ServerMessage::Final { text, segment_id: id, defer_translation } => {
+                        ServerMessage::Final { text, segment_id: id, defer_translation, .. } => {
                             let id=id.unwrap_or_else(||segment_id.clone());
                             if id == segment_id {
                                 throttle.on_final();flush_at=None;
                                 segment_id=new_segment_id();
                             }
-                            if !text.trim().is_empty(){post_caption(&woom,&key,&id,text.trim(),true,defer_translation).await;}
+                            if !text.trim().is_empty(){post_caption(&woom,&key,&id,text.trim(),true,defer_translation,started_at_ms).await;}
                         }
-                        ServerMessage::Revised { text, segment_id: id } => {
-                            if !text.trim().is_empty(){post_caption(&woom,&key,&id,text.trim(),true,false).await;}
+                        ServerMessage::Revised { text, segment_id: id, .. } => {
+                            if !text.trim().is_empty(){post_caption(&woom,&key,&id,text.trim(),true,false,started_at_ms).await;}
                         }
                         ServerMessage::Error { message } => {
                             warn!("STT server error: {message}");
@@ -127,7 +129,7 @@ async fn run_inner(
             _ = poll_sleep(&mut flush_at), if flush_at.is_some() => {
                 flush_at = None;
                 if let Some(text) = throttle.flush(Instant::now()) {
-                    post_caption(&woom, &key, &segment_id, &text, false, false).await;
+                    post_caption(&woom, &key, &segment_id, &text, false, false, segment_started_at_ms).await;
                 }
             }
 
@@ -176,6 +178,7 @@ async fn connect_whep_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn post_caption(
     woom: &WoomClient,
     key: &SpeakerKey,
@@ -183,12 +186,14 @@ async fn post_caption(
     text: &str,
     is_final: bool,
     defer_translation: bool,
+    started_at_ms: i64,
 ) {
     let segment = CaptionSegment {
         meeting_no: key.meeting_no.clone(),
         id: segment_id.to_string(),
         user_id: key.user_id.clone(),
         text: text.to_string(),
+        started_at_ms,
         translations: std::collections::HashMap::new(),
         is_final,
         defer_translation,

@@ -15,11 +15,12 @@ struct Emitter {
     engine: Engine,
     audio: Vec<u8>,
     cut: u64,
+    segment_start_ms: u64,
     segment: String,
     context: String,
     keywords: String,
     jobs: tokio::task::JoinSet<(String, String)>,
-    pending: HashMap<String, String>,
+    pending: HashMap<String, (String, u64)>,
     done: bool,
 }
 impl Emitter {
@@ -29,6 +30,7 @@ impl Emitter {
             engine,
             audio: Vec::new(),
             cut: 0,
+            segment_start_ms: 0,
             segment: uuid::Uuid::new_v4().to_string(),
             context: String::new(),
             keywords: String::new(),
@@ -51,6 +53,8 @@ impl Emitter {
         }
         if kind == "partial" || kind == "final" {
             event["segmentId"] = self.segment.clone().into();
+            let start_ms = self.segment_start_ms;
+            event["startMs"] = start_ms.into();
             if kind == "final" {
                 let text = event["text"].as_str().unwrap_or_default().to_string();
                 let end = event["endMs"]
@@ -60,6 +64,12 @@ impl Emitter {
                 if let Some((_, cut)) = &audio {
                     self.cut = *cut;
                 }
+                // Speech timing is independent of packet rounding/preroll
+                // used to cut the audio for the second pass.
+                self.segment_start_ms = event["endMs"]
+                    .as_u64()
+                    .unwrap_or(self.cut * 1000 / u64::from(SAMPLE_RATE))
+                    .max(start_ms);
                 let revise = self.engine.cfg.corrector_url.is_some()
                     && self.jobs.len() < 2
                     && audio.as_ref().is_some_and(|(a, _)| !a.is_empty())
@@ -78,7 +88,7 @@ impl Emitter {
                         }
                         context.truncate(end);
                     }
-                    self.pending.insert(id.clone(), text.clone());
+                    self.pending.insert(id.clone(), (text.clone(), start_ms));
                     self.jobs.spawn(async move {
                         let result = engine.correct(&audio, &context).await;
                         let text = match result {
@@ -112,10 +122,10 @@ impl Emitter {
         Ok(())
     }
     async fn revision(&mut self, id: String, text: String) -> anyhow::Result<()> {
-        self.pending.remove(&id);
+        let start_ms = self.pending.remove(&id).map_or(0, |(_, start)| start);
         self.socket
             .send(ClientFrame::Text(
-                json!({"type":"revised","segmentId":id,"text":text,"deferTranslation":false})
+                json!({"type":"revised","segmentId":id,"text":text,"startMs":start_ms,"deferTranslation":false})
                     .to_string()
                     .into(),
             ))
@@ -131,7 +141,8 @@ impl Emitter {
                 self.revision(id, text).await?;
             }
         }
-        for (id, text) in std::mem::take(&mut self.pending) {
+        let pending = self.pending.clone();
+        for (id, (text, _)) in pending {
             self.revision(id, text).await?;
         }
         self.socket

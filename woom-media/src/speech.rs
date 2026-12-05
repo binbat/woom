@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
@@ -23,13 +23,13 @@ const MAX_PENDING_SAMPLES: u64 = 48_000 * 10;
 const FINAL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_DRAINING: usize = 16;
 type Connection = (Box<dyn SttSender>, Box<dyn SttReceiver>);
-type Connecting = Pin<Box<dyn Future<Output = Result<Connection>> + Send>>;
+type Connecting = Pin<Box<dyn Future<Output = Result<(Connection, i64)>> + Send>>;
 type Timer = Option<Pin<Box<Sleep>>>;
 
 pub enum InputEvent {
     /// Resets caption throttling when the recognizer starts a fresh task.
     Reset,
-    Transcript(ServerMessage),
+    Transcript(ServerMessage, i64),
 }
 
 struct Session {
@@ -37,18 +37,22 @@ struct Session {
     rx: Box<dyn SttReceiver>,
     partial: String,
     partial_id: Option<String>,
-    pending_revisions: HashMap<String, String>,
+    partial_start_ms: u64,
+    started_at_ms: i64,
+    pending_revisions: HashMap<String, (String, u64)>,
     finishing: bool,
     samples: u64,
 }
 
 impl Session {
-    fn new((tx, rx): Connection) -> Self {
+    fn new((tx, rx): Connection, started_at_ms: i64) -> Self {
         Self {
             tx,
             rx,
             partial: String::new(),
             partial_id: None,
+            partial_start_ms: 0,
+            started_at_ms,
             pending_revisions: HashMap::new(),
             finishing: false,
             samples: 0,
@@ -80,13 +84,22 @@ pub fn spawn(
     Ok((rx, task))
 }
 
-fn connect(connector: Arc<dyn SttConnector>) -> Connecting {
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(i64::MAX)
+}
+
+fn connect(connector: Arc<dyn SttConnector>, started_at_ms: i64) -> Connecting {
     Box::pin(async move {
         timeout(Duration::from_secs(30), async move {
             let (mut tx, mut rx) = connector.connect().await?;
             tx.start().await?;
             match rx.next().await? {
-                Some(ServerMessage::Ready) => Ok((tx, rx)),
+                Some(ServerMessage::Ready) => Ok(((tx, rx), started_at_ms)),
                 _ => anyhow::bail!("ASR did not acknowledge start"),
             }
         })
@@ -102,7 +115,7 @@ async fn timer(timer: &mut Timer) {
     }
 }
 
-async fn connecting(future: &mut Option<Connecting>) -> Result<Connection> {
+async fn connecting(future: &mut Option<Connecting>) -> Result<(Connection, i64)> {
     match future {
         Some(f) => f.await,
         None => std::future::pending().await,
@@ -122,19 +135,27 @@ async fn transcript(
     events: &mpsc::Sender<InputEvent>,
 ) {
     match &message {
-        ServerMessage::Partial { text, segment_id } => {
+        ServerMessage::Partial {
+            text,
+            segment_id,
+            start_ms,
+        } => {
             session.partial.clone_from(text);
             session.partial_id.clone_from(segment_id);
+            session.partial_start_ms = *start_ms;
         }
         ServerMessage::Final {
             text,
             segment_id,
             defer_translation,
+            start_ms,
         } => {
             session.partial.clear();
             if *defer_translation {
                 if let Some(id) = segment_id {
-                    session.pending_revisions.insert(id.clone(), text.clone());
+                    session
+                        .pending_revisions
+                        .insert(id.clone(), (text.clone(), *start_ms));
                 }
             }
         }
@@ -143,7 +164,12 @@ async fn transcript(
         }
         _ => {}
     }
-    let _ = events.send(InputEvent::Transcript(message)).await;
+    let started_at_ms = session
+        .started_at_ms
+        .saturating_add(i64::try_from(message.start_ms()).unwrap_or(i64::MAX));
+    let _ = events
+        .send(InputEvent::Transcript(message, started_at_ms))
+        .await;
 }
 
 async fn close_session(session: &mut Option<Session>, events: &mpsc::Sender<InputEvent>) {
@@ -151,20 +177,30 @@ async fn close_session(session: &mut Option<Session>, events: &mpsc::Sender<Inpu
         // A failed provider may never finalize an already displayed partial.
         if !session.partial.is_empty() {
             let _ = events
-                .send(InputEvent::Transcript(ServerMessage::Final {
-                    segment_id: session.partial_id.take(),
-                    defer_translation: false,
-                    text: std::mem::take(&mut session.partial),
-                }))
+                .send(InputEvent::Transcript(
+                    ServerMessage::Final {
+                        segment_id: session.partial_id.take(),
+                        start_ms: session.partial_start_ms,
+                        defer_translation: false,
+                        text: std::mem::take(&mut session.partial),
+                    },
+                    session
+                        .started_at_ms
+                        .saturating_add(session.partial_start_ms as i64),
+                ))
                 .await;
         }
         // Release translation if the connection ended before its revision arrived.
-        for (segment_id, text) in session.pending_revisions.drain() {
+        for (segment_id, (text, start_ms)) in session.pending_revisions.drain() {
             let _ = events
-                .send(InputEvent::Transcript(ServerMessage::Revised {
-                    segment_id,
-                    text,
-                }))
+                .send(InputEvent::Transcript(
+                    ServerMessage::Revised {
+                        segment_id,
+                        text,
+                        start_ms,
+                    },
+                    session.started_at_ms.saturating_add(start_ms as i64),
+                ))
                 .await;
         }
         let _ = timeout(Duration::from_millis(200), session.tx.close()).await;
@@ -183,9 +219,15 @@ async fn drain_session(mut session: Session, events: mpsc::Sender<InputEvent>) {
             match session.rx.next().await? {
                 Some(ServerMessage::Done) | None => break,
                 Some(message) => {
-                    if let ServerMessage::Partial { text, segment_id } = message {
+                    if let ServerMessage::Partial {
+                        text,
+                        segment_id,
+                        start_ms,
+                    } = message
+                    {
                         session.partial = text;
                         session.partial_id = segment_id;
+                        session.partial_start_ms = start_ms;
                     } else {
                         transcript(&mut session, message, &events).await;
                     }
@@ -221,7 +263,7 @@ async fn run(
 
     loop {
         // An End left over after a failed connection needs no new task.
-        while session.is_none() && matches!(pending.front(), Some(GateEvent::End)) {
+        while session.is_none() && matches!(pending.front(), Some((GateEvent::End, _))) {
             pending.pop_front();
         }
         if session.is_none() && connection.is_none() && retry_at.is_none() && !pending.is_empty() {
@@ -254,8 +296,8 @@ async fn run(
             result = connecting(&mut connection), if connection.is_some() => {
                 connection = None;
                 match result {
-                    Ok(pair) => {
-                        session = Some(Session::new(pair));
+                    Ok((pair, started_at_ms)) => {
+                        session = Some(Session::new(pair, started_at_ms));
                         backoff.reset();
                         let _ = events.send(InputEvent::Reset).await;
                         debug!("ASR speech task opened");
@@ -269,12 +311,12 @@ async fn run(
             _ = timer(&mut retry_at), if retry_at.is_some() => {
                 retry_at = None;
                 if session.is_none() && !pending.is_empty() {
-                    connection = Some(connect(connector.clone()));
+                    connection = Some(connect(connector.clone(), pending.front().unwrap().1));
                 }
             }
             _ = timer(&mut idle_at), if idle_at.is_some() => {
                 idle_at = None;
-                pending.extend(gate.finish());
+                pending.extend(gate.finish().into_iter().map(|event| (event, now_ms())));
             }
             packet = audio.recv() => {
                 let Some(packet) = packet else { break };
@@ -291,11 +333,21 @@ async fn run(
                     true
                 });
                 let accepted = gate.push(packet, voice).expect("validated Opus duration");
+                // Timestamp the queued audio before a provider handshake or
+                // final/revision can delay it, including VAD preroll.
+                let mut remaining = accepted.iter().filter_map(|event| match event {
+                    GateEvent::Audio(packet) => Some(u64::from(woom_audio::packet_samples(packet).unwrap())),
+                    GateEvent::End => None,
+                }).sum::<u64>();
+                let captured_at_ms = now_ms();
                 for event in accepted {
+                    let started_at_ms = captured_at_ms.saturating_sub((remaining / 48) as i64);
                     if let GateEvent::Audio(ref packet) = event {
-                        pending_samples += u64::from(woom_audio::packet_samples(packet).unwrap());
+                        let count = u64::from(woom_audio::packet_samples(packet).unwrap());
+                        pending_samples += count;
+                        remaining -= count;
                     }
-                    pending.push_back(event);
+                    pending.push_back((event, started_at_ms));
                 }
                 // Opus DTX may send sparse silence packets. Those packets
                 // must not extend the wall-clock deadline after the last voice.
@@ -309,14 +361,15 @@ async fn run(
                     pending.clear();
                     pending_samples = 0;
                     gate.finish();
-                    if session.is_some() { pending.push_back(GateEvent::End); }
+                    if session.is_some() { pending.push_back((GateEvent::End, now_ms())); }
                     connection = None;
                     idle_at = None;
                 }
             }
             _ = std::future::ready(()), if session.as_ref().is_some_and(|s| !s.finishing) && !pending.is_empty() => {
                 let s = session.as_mut().unwrap();
-                let result = match pending.pop_front().unwrap() {
+                let (event, started_at_ms) = pending.pop_front().unwrap();
+                let result = match event {
                     GateEvent::Audio(packet) => {
                         let count = u64::from(woom_audio::packet_samples(&packet).unwrap());
                         pending_samples -= count;
@@ -325,7 +378,7 @@ async fn run(
                             s.samples += count;
                         } else {
                             pending_samples += count;
-                            pending.push_front(GateEvent::Audio(packet));
+                            pending.push_front((GateEvent::Audio(packet), started_at_ms));
                         }
                         result
                     }
@@ -356,15 +409,15 @@ async fn run(
     let _ = timeout(FINAL_TIMEOUT, async {
         if session.is_none() {
             if let Some(future) = connection.take() {
-                if let Ok(pair) = future.await {
-                    session = Some(Session::new(pair));
+                if let Ok((pair, started_at_ms)) = future.await {
+                    session = Some(Session::new(pair, started_at_ms));
                     let _ = events.send(InputEvent::Reset).await;
                 }
             }
         }
         if let Some(s) = session.as_mut() {
             if !s.finishing {
-                while let Some(GateEvent::Audio(packet)) = pending.pop_front() {
+                while let Some((GateEvent::Audio(packet), _)) = pending.pop_front() {
                     s.tx.send_opus(&packet).await?;
                 }
                 s.tx.stop().await?;
@@ -454,6 +507,7 @@ mod tests {
             }
             self.state.packets.lock().unwrap().push(packet.to_vec());
             self.messages.send(ServerMessage::Partial {
+                start_ms: 0,
                 segment_id: None,
                 text: "draft".to_string(),
             })?;
@@ -466,6 +520,7 @@ mod tests {
             tokio::spawn(async move {
                 sleep(delay).await;
                 let _ = messages.send(ServerMessage::Final {
+                    start_ms: 0,
                     segment_id: None,
                     defer_translation: false,
                     text: "final sentence".to_string(),
@@ -486,12 +541,13 @@ mod tests {
     #[tokio::test]
     async fn interrupted_revisions_release_only_unrevised_finals() {
         let mock = Arc::new(Mock::default());
-        let mut session = Session::new(mock.connect().await.unwrap());
+        let mut session = Session::new(mock.connect().await.unwrap(), 1000);
         let (tx, mut rx) = mpsc::channel(16);
         for id in ["completed", "interrupted"] {
             transcript(
                 &mut session,
                 ServerMessage::Final {
+                    start_ms: 0,
                     text: format!("original {id}"),
                     segment_id: Some(id.into()),
                     defer_translation: true,
@@ -504,6 +560,7 @@ mod tests {
         transcript(
             &mut session,
             ServerMessage::Revised {
+                start_ms: 0,
                 text: "corrected".into(),
                 segment_id: "completed".into(),
             },
@@ -513,9 +570,68 @@ mod tests {
         rx.recv().await.unwrap();
         close_session(&mut Some(session), &tx).await;
         assert!(matches!(rx.recv().await, Some(InputEvent::Transcript(
-            ServerMessage::Revised { segment_id, text }
+            ServerMessage::Revised { segment_id, text, .. }, _
         )) if segment_id == "interrupted" && text == "original interrupted"));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn draining_finals_and_disconnect_fallbacks_keep_speech_time() {
+        let mock = Arc::new(Mock::default());
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut later = Session::new(mock.connect().await.unwrap(), 2000);
+        let mut earlier = Session::new(mock.connect().await.unwrap(), 1000);
+        transcript(
+            &mut later,
+            ServerMessage::Final {
+                text: "later".into(),
+                segment_id: Some("later".into()),
+                start_ms: 100,
+                defer_translation: false,
+            },
+            &tx,
+        )
+        .await;
+        transcript(
+            &mut earlier,
+            ServerMessage::Partial {
+                text: "earlier".into(),
+                segment_id: Some("earlier".into()),
+                start_ms: 200,
+            },
+            &tx,
+        )
+        .await;
+        close_session(&mut Some(earlier), &tx).await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(InputEvent::Transcript(ServerMessage::Final { .. }, 2100))
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(InputEvent::Transcript(ServerMessage::Partial { .. }, 1200))
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(InputEvent::Transcript(ServerMessage::Final { .. }, 1200))
+        ));
+        transcript(
+            &mut later,
+            ServerMessage::Final {
+                text: "unrevised".into(),
+                segment_id: Some("unrevised".into()),
+                start_ms: 400,
+                defer_translation: true,
+            },
+            &tx,
+        )
+        .await;
+        rx.recv().await.unwrap();
+        close_session(&mut Some(later), &tx).await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(InputEvent::Transcript(ServerMessage::Revised { .. }, 2400))
+        ));
     }
 
     async fn settle() {
@@ -577,7 +693,7 @@ mod tests {
         settle().await;
         let mut finals = 0;
         while let Ok(event) = events.try_recv() {
-            if let InputEvent::Transcript(ServerMessage::Final { text, .. }) = event {
+            if let InputEvent::Transcript(ServerMessage::Final { text, .. }, _) = event {
                 assert_eq!(text, "final sentence");
                 finals += 1;
             }
@@ -616,7 +732,7 @@ mod tests {
         while let Ok(event) = events.try_recv() {
             match event {
                 InputEvent::Reset => order.push("reset"),
-                InputEvent::Transcript(ServerMessage::Final { .. }) => order.push("final"),
+                InputEvent::Transcript(ServerMessage::Final { .. }, _) => order.push("final"),
                 _ => {}
             }
         }
@@ -643,7 +759,7 @@ mod tests {
         while let Ok(event) = events.try_recv() {
             assert!(!matches!(
                 event,
-                InputEvent::Transcript(ServerMessage::Final { .. })
+                InputEvent::Transcript(ServerMessage::Final { .. }, _)
             ));
         }
         cancel.cancel();

@@ -510,3 +510,173 @@ async fn vocabulary_survives_restart_reaches_qwen_ws_and_is_pruned() {
         .is_none());
     std::fs::remove_file(path).unwrap();
 }
+
+#[tokio::test]
+async fn empty_transcripts_are_successful_without_fallback_but_malformed_responses_are_not() {
+    for content in [
+        json!(""),
+        json!(" \n"),
+        json!([]),
+        json!([{"text":""}]),
+        Value::Null,
+    ] {
+        let fallback_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits = fallback_hits.clone();
+        let valid = !content.is_null();
+        let provider = serve(
+            Router::new()
+                .route(
+                    "/chat/completions",
+                    post(move || {
+                        let content = content.clone();
+                        async move { Json(json!({"choices":[{"message":{"content":content}}]})) }
+                    }),
+                )
+                .route(
+                    "/tools/asr",
+                    post(move || {
+                        let hits = hits.clone();
+                        async move {
+                            hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            Json(json!({"text":"fallback speech"}))
+                        }
+                    }),
+                ),
+        )
+        .await;
+        let config = Config {
+            qwen_url: Some(provider.url.clone()),
+            deepseek_url: Some(provider.url.clone()),
+            deepseek_api_key: Some("mock-key".into()),
+            ..Config::default()
+        };
+        let gateway = serve(router(Engine::new(config.clone()), TOKEN.into()).unwrap()).await;
+        let local = Client::new(config, None, None);
+        let remote = Client::new(Config::default(), Some(&gateway.url), Some(TOKEN));
+        for client in [local, remote] {
+            assert_eq!(
+                client.transcribe(AUDIO).await.unwrap(),
+                if valid { "" } else { "fallback speech" }
+            );
+        }
+        assert_eq!(
+            fallback_hits.load(std::sync::atomic::Ordering::SeqCst),
+            if valid { 0 } else { 2 }
+        );
+    }
+    let provider =
+        serve(Router::new().route("/tools/asr", post(|| async { Json(json!({"text":""})) }))).await;
+    let engine = Engine::new(Config {
+        deepseek_url: Some(provider.url.clone()),
+        deepseek_api_key: Some("mock-key".into()),
+        ..Config::default()
+    });
+    assert_eq!(engine.transcribe(AUDIO).await.unwrap(), "");
+}
+
+#[tokio::test]
+async fn sentence_offsets_survive_second_pass_revisions() {
+    let model = serve(Router::new().route(
+        "/",
+        get(|ws: WebSocketUpgrade| async {
+            ws.on_upgrade(|mut socket| async move {
+                socket.recv().await.unwrap().unwrap();
+                socket
+                    .send(Message::Text(json!({"type":"ready"}).to_string().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(message)) = socket.recv().await {
+                    if let Message::Text(stop) = message {
+                        if stop.contains("stop") {
+                            for end in [200, 400] {
+                                socket
+                                    .send(Message::Text(
+                                        json!({"type":"final","text":"sentence","endMs":end})
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await
+                                    .unwrap();
+                            }
+                            socket
+                                .send(Message::Text(json!({"type":"done"}).to_string().into()))
+                                .await
+                                .unwrap();
+                            break;
+                        }
+                    }
+                }
+            })
+        }),
+    ))
+    .await;
+    let offline = serve(Router::new().route(
+        "/transcribe",
+        post(|| async { Json(json!({"text":"revised sentence"})) }),
+    ))
+    .await;
+    let gateway = serve(
+        router(
+            Engine::new(Config {
+                caption_stt_provider: CaptionSttProvider::Sherpa,
+                caption_stt_fallback_ws_url: Some(model.url.replace("http:", "ws:")),
+                corrector_url: Some(offline.url.clone()),
+                ..Config::default()
+            }),
+            TOKEN.into(),
+        )
+        .unwrap(),
+    )
+    .await;
+    let mut request = format!("{}/v1/asr", gateway.url.replace("http:", "ws:"))
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    let (mut ws, _) = connect_async(request).await.unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        json!({"type":"start","sampleRate":48000,"channels":1,"format":"ogg/opus"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    ws.next().await.unwrap().unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Binary(
+        AUDIO.to_vec().into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        "{\"type\":\"stop\"}".into(),
+    ))
+    .await
+    .unwrap();
+    let mut originals = std::collections::HashMap::new();
+    let mut revised = 0;
+    while let Some(Ok(frame)) = ws.next().await {
+        let event: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        match event["type"].as_str().unwrap() {
+            "final" => {
+                originals.insert(
+                    event["segmentId"].as_str().unwrap().to_string(),
+                    event["startMs"].as_u64().unwrap(),
+                );
+            }
+            "revised" => {
+                assert_eq!(
+                    event["startMs"].as_u64(),
+                    originals.get(event["segmentId"].as_str().unwrap()).copied()
+                );
+                revised += 1;
+            }
+            "done" => break,
+            _ => {}
+        }
+    }
+    let mut times = originals.values().copied().collect::<Vec<_>>();
+    times.sort();
+    assert_eq!(times, vec![0, 200]);
+    assert_eq!(revised, 2);
+}

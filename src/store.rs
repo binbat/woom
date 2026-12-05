@@ -165,6 +165,7 @@ impl Inner {
             .is_some_and(|meeting_no| self.active_participant(meeting_no, user_id).is_some())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn checked_caption(
         &self,
         room_id: &str,
@@ -173,6 +174,7 @@ impl Inner {
         text: String,
         translations: HashMap<String, String>,
         is_final: bool,
+        started_at_ms: Option<i64>,
     ) -> Result<(String, Caption), StoreError> {
         if !self.data.rooms.contains_key(room_id) {
             return Err(StoreError::NotFound);
@@ -194,7 +196,12 @@ impl Inner {
             user_id: user_id.to_string(),
             name: participant.name,
             text,
+            translation_ts: translations
+                .keys()
+                .map(|lang| (lang.clone(), now_secs()))
+                .collect(),
             translations,
+            started_at_ms,
             is_final,
             ts: now_secs(),
         };
@@ -960,6 +967,7 @@ impl Store {
             .await
     }
 
+    #[cfg(test)]
     pub async fn caption_translated(
         &self,
         room_id: &str,
@@ -969,10 +977,40 @@ impl Store {
         translations: HashMap<String, String>,
         is_final: bool,
     ) -> Result<Command<Caption>, StoreError> {
+        self.caption_translated_at(
+            room_id,
+            user_id,
+            segment_id,
+            text,
+            translations,
+            is_final,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn caption_translated_at(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        segment_id: Option<String>,
+        text: String,
+        translations: HashMap<String, String>,
+        is_final: bool,
+        started_at_ms: Option<i64>,
+    ) -> Result<Command<Caption>, StoreError> {
         if !is_final {
             let mut inner = self.inner.write().await;
-            let (_, caption) =
-                inner.checked_caption(room_id, user_id, segment_id, text, translations, false)?;
+            let (_, caption) = inner.checked_caption(
+                room_id,
+                user_id,
+                segment_id,
+                text,
+                translations,
+                false,
+                started_at_ms,
+            )?;
             let revision = inner.next_revision(room_id);
             let event = RoomEvent::caption(room_id, revision, caption.clone());
             return Ok(Command {
@@ -981,8 +1019,15 @@ impl Store {
             });
         }
         self.persistent_command(|inner| {
-            let (meeting_no, mut caption) =
-                inner.checked_caption(room_id, user_id, segment_id, text, translations, true)?;
+            let (meeting_no, mut caption) = inner.checked_caption(
+                room_id,
+                user_id,
+                segment_id,
+                text,
+                translations,
+                true,
+                started_at_ms,
+            )?;
             let captions = inner.data.captions.entry(meeting_no).or_default();
             if let Some(existing) = captions
                 .iter_mut()
@@ -991,21 +1036,32 @@ impl Store {
                 // A later second-pass recognizer may refine an already-final
                 // live segment. Keep it in place in the archived transcript.
                 // Translations are valid only for the text they were made from.
+                caption.started_at_ms = existing.started_at_ms.or(caption.started_at_ms);
+                caption.ts = existing.ts;
                 if caption.text == existing.text {
                     for (language, translation) in &existing.translations {
                         caption
                             .translations
                             .entry(language.clone())
                             .or_insert_with(|| translation.clone());
+                        if let Some(ts) = existing.translation_ts.get(language) {
+                            caption
+                                .translation_ts
+                                .entry(language.clone())
+                                .or_insert(*ts);
+                        }
                     }
                 }
                 *existing = caption.clone();
             } else {
                 captions.push(caption.clone());
-                if captions.len() > MAX_CAPTIONS_PER_MEETING {
-                    let overflow = captions.len() - MAX_CAPTIONS_PER_MEETING;
-                    captions.drain(..overflow);
-                }
+            }
+            // Sessions drain concurrently, so final arrival order is not
+            // speech order. Stable sorting preserves legacy untimed ties.
+            captions.sort_by_key(|c| c.started_at_ms.unwrap_or(c.ts.saturating_mul(1000)));
+            if captions.len() > MAX_CAPTIONS_PER_MEETING {
+                let overflow = captions.len() - MAX_CAPTIONS_PER_MEETING;
+                captions.drain(..overflow);
             }
             Ok((
                 caption.clone(),
@@ -1045,7 +1101,10 @@ impl Store {
             }) else {
                 return Ok((None, Change::None));
             };
-            caption.translations.extend(translations);
+            for (language, text) in translations {
+                caption.translation_ts.insert(language.clone(), now_secs());
+                caption.translations.insert(language, text);
+            }
             let caption = caption.clone();
             Ok((Some(caption.clone()), Change::Caption(room_id, caption)))
         })

@@ -103,6 +103,8 @@ interface Caption {
   name: string
   text: string
   translations: Record<string, string>
+  translationTs?: Record<string, number>
+  startedAtMs?: number
   isFinal: boolean
   ts: number
 }

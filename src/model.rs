@@ -105,6 +105,12 @@ pub struct Caption {
     /// Optional live translations keyed by target language code.
     #[serde(default)]
     pub translations: std::collections::HashMap<String, String>,
+    /// Translation delivery time per language, independent of speech ordering.
+    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub translation_ts: std::collections::HashMap<String, i64>,
+    /// Original speech time from the media worker; revisions keep this value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
     pub is_final: bool,
     pub ts: i64,
 }

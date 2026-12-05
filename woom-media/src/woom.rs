@@ -65,6 +65,7 @@ pub struct CaptionSegment {
     pub id: String,
     pub user_id: String,
     pub text: String,
+    pub started_at_ms: i64,
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub translations: std::collections::HashMap<String, String>,
     pub is_final: bool,
@@ -177,6 +178,7 @@ mod tests {
             id: "segment-id".to_string(),
             user_id: "user-1".to_string(),
             text: "hello".to_string(),
+            started_at_ms: 1234,
             translations: std::collections::HashMap::new(),
             is_final: true,
             defer_translation: false,
@@ -188,6 +190,7 @@ mod tests {
                 "id": "segment-id",
                 "userId": "user-1",
                 "text": "hello",
+                "startedAtMs": 1234,
                 "isFinal": true,
             })
         );

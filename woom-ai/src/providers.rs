@@ -385,18 +385,22 @@ async fn call_deepseek_asr(
 
 fn transcription_response_text(payload: &Value) -> Option<String> {
     if let Some(text) = payload["text"].as_str() {
-        return (!text.trim().is_empty()).then(|| text.trim().to_string());
+        return Some(text.trim().to_string());
     }
     let content = &payload["choices"].as_array()?.first()?["message"]["content"];
     let text = if let Some(text) = content.as_str() {
         text.to_string()
     } else {
-        content
-            .as_array()?
+        let parts = content.as_array()?;
+        if !parts.is_empty() && !parts.iter().any(|part| part["text"].is_string()) {
+            return None;
+        }
+        parts
             .iter()
             .filter_map(|part| part["text"].as_str())
             .collect()
     };
     let text = text.trim().to_string();
-    (!text.is_empty()).then_some(text)
+    // A well-formed empty transcript means no speech, not a provider failure.
+    Some(text)
 }

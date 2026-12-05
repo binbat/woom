@@ -40,7 +40,11 @@ The gateway protocol is WOOM's own API; provider adapters handle DashScope and
 other upstream protocols. It does not expose a DashScope-compatible server API.
 
 Streaming events include `ready`, `partial`, `final`, `revised`, `done`, `error`.
-Partials and finals carry a stable `segmentId`. A final with
+Partials and finals carry a stable `segmentId` and `startMs`, the sentence's
+offset within the task audio. Revisions retain both fields. The media worker
+combines that offset with the queued audio's capture time and submits
+`startedAtMs` to WOOM, so parallel tasks archive in speech order.
+A final with
 `deferTranslation: true` is followed by `revised` with the same ID, including
 when correction fails or returns unchanged text. WOOM then translates the
 completed revision. Corrections are bounded and drained before `done`.

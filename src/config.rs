@@ -41,7 +41,7 @@ impl fmt::Display for ConfigError {
             ),
             Self::WeakLogReadToken => write!(f, "LOG_READ_TOKEN must be at least 32 bytes"),
             Self::WeakCaptionToken => write!(f, "CAPTION_TOKEN must be at least 32 bytes"),
-            Self::InvalidAiConfig => write!(f, "invalid WOOM_AI_URL/WOOM_AI_TOKEN or AI provider configuration"),
+            Self::InvalidAiConfig => f.write_str("invalid AI service or provider configuration"),
             Self::WeakMinutesConfig => {
                 write!(f, "MINUTES_MODEL must be set when MINUTES_URL is set")
             }

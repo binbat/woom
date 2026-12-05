@@ -19,7 +19,12 @@ onUnmounted(() => window.clearInterval(ticker))
 // server ts is unix seconds
 const visible = computed(() =>
   props.captions
-    .filter(c => now.value / 1000 - c.ts < EXPIRY_SECONDS)
+    .filter(c => {
+      const translatedAt = setting.captionTranslationEnabled
+        ? (c.translationTs?.[setting.captionLanguage] ?? 0)
+        : 0
+      return now.value / 1000 - Math.max(c.ts, translatedAt) < EXPIRY_SECONDS
+    })
     .slice(-MAX_VISIBLE)
 )
 

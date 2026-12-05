@@ -37,9 +37,6 @@ pub async fn transcribe_recordings(
     segments.sort_by(|a, b| {
         (a.start_ms, a.end_ms, &a.user_id).cmp(&(b.start_ms, b.end_ms, &b.user_id))
     });
-    if segments.is_empty() {
-        return Err("no speech was recognized in the meeting recordings".into());
-    }
     let text = segments
         .iter()
         .map(|s| {
@@ -388,48 +385,49 @@ mod tests {
 
     #[tokio::test]
     async fn interleaves_recording_chunks_by_audio_time_instead_of_speaker() {
-        use axum::{extract::Path, routing::get};
-        use mp4_atom::{Encode, Mfhd, Moof, Tfdt, Tfhd, Traf, Trun, TrunEntry};
-        let packet = [0xf8, 0xff, 0xfe];
-        let mut moof = Moof {
-            mfhd: Mfhd { sequence_number: 1 },
-            traf: vec![Traf {
-                tfhd: Tfhd {
-                    track_id: 1,
-                    default_base_is_moof: true,
+        for silence in [0, 1, 2] {
+            use axum::{extract::Path, routing::get};
+            use mp4_atom::{Encode, Mfhd, Moof, Tfdt, Tfhd, Traf, Trun, TrunEntry};
+            let packet = [0xf8, 0xff, 0xfe];
+            let mut moof = Moof {
+                mfhd: Mfhd { sequence_number: 1 },
+                traf: vec![Traf {
+                    tfhd: Tfhd {
+                        track_id: 1,
+                        default_base_is_moof: true,
+                        ..Default::default()
+                    },
+                    tfdt: Some(Tfdt {
+                        base_media_decode_time: 0,
+                    }),
+                    trun: vec![Trun {
+                        data_offset: Some(0),
+                        samples: (0..510)
+                            .map(|_| TrunEntry {
+                                duration: Some(960),
+                                size: Some(3),
+                                ..Default::default()
+                            })
+                            .collect::<Vec<_>>()
+                            .into(),
+                    }],
                     ..Default::default()
-                },
-                tfdt: Some(Tfdt {
-                    base_media_decode_time: 0,
-                }),
-                trun: vec![Trun {
-                    data_offset: Some(0),
-                    samples: (0..510)
-                        .map(|_| TrunEntry {
-                            duration: Some(960),
-                            size: Some(3),
-                            ..Default::default()
-                        })
-                        .collect::<Vec<_>>()
-                        .into(),
                 }],
-                ..Default::default()
-            }],
-        };
-        let mut fragment = Vec::new();
-        moof.encode(&mut fragment).unwrap();
-        moof.traf[0].trun[0].data_offset = Some(fragment.len() as i32 + 8);
-        fragment.clear();
-        moof.encode(&mut fragment).unwrap();
-        fragment.extend_from_slice(&(8u32 + 510 * 3).to_be_bytes());
-        fragment.extend_from_slice(b"mdat");
-        for _ in 0..510 {
-            fragment.extend_from_slice(&packet);
-        }
-        let fragment = Arc::new(fragment);
-        let calls = Arc::new(AtomicUsize::new(0));
-        let hits = calls.clone();
-        let app = Router::new()
+            };
+            let mut fragment = Vec::new();
+            moof.encode(&mut fragment).unwrap();
+            moof.traf[0].trun[0].data_offset = Some(fragment.len() as i32 + 8);
+            fragment.clear();
+            moof.encode(&mut fragment).unwrap();
+            fragment.extend_from_slice(&(8u32 + 510 * 3).to_be_bytes());
+            fragment.extend_from_slice(b"mdat");
+            for _ in 0..510 {
+                fragment.extend_from_slice(&packet);
+            }
+            let fragment = Arc::new(fragment);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let hits = calls.clone();
+            let app = Router::new()
             .route("/api/record/object/{speaker}/1/{name}", get(move |Path((_speaker,name)): Path<(String,String)>| {
                 let fragment = fragment.clone();
                 async move { match name.as_str() {
@@ -444,57 +442,73 @@ mod tests {
                 async move {
                     assert!(body["messages"][0]["content"].as_str().unwrap().contains("Live777"));
                     let index = hits.fetch_add(1, Ordering::SeqCst);
-                    Json(json!({"choices":[{"message":{"content":format!("chunk-{index}")}}]}))
+                    Json(json!({"choices":[{"message":{"content":if silence == 2 || (silence == 1 && index % 3 != 1) { String::new() } else { format!("chunk-{index}") }}}]}))
                 }
             }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let state = test_state(&format!("http://{address}/v1"));
-        let room = state.store.create_room("owner").await.unwrap().room_id;
-        let no = state
-            .store
-            .join(&room, "owner", None, None)
-            .await
-            .unwrap()
-            .value
-            .meeting_no;
-        state.store.end(&room, "owner").await.unwrap();
-        let mut record = state
-            .store
-            .record_for_minutes(&room, &no, "owner")
-            .await
-            .unwrap();
-        record.started_at = 100;
-        record.asr_keywords = vec!["Live777".into()];
-        record.recordings = [("alice", 100), ("bob", 102)]
-            .into_iter()
-            .map(|(id, start)| RecordingInfo {
-                stream_id: id.into(),
-                user_id: id.into(),
-                name: id.into(),
-                record_dir: format!("{id}/1"),
-                started_at: start,
-                ended_at: Some(113),
-            })
-            .collect();
-        let (text, segments) = transcribe_recordings(&state, &record).await.unwrap();
-        assert_eq!(
-            segments
-                .iter()
-                .map(|s| s.user_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["alice", "bob", "alice", "bob", "alice", "bob"]
-        );
-        assert_eq!(
-            segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
-            vec!["chunk-0", "chunk-3", "chunk-1", "chunk-4", "chunk-2", "chunk-5"]
-        );
-        assert_eq!(segments[0].start_ms, 0);
-        assert_eq!(segments[1].start_ms, 2000);
-        assert!(segments[2].start_ms >= 5000 && segments[2].start_ms < 5040);
-        assert!(text.find("bob: chunk-3").unwrap() < text.find("alice: chunk-1").unwrap());
-        task.abort();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let state = test_state(&format!("http://{address}/v1"));
+            let room = state.store.create_room("owner").await.unwrap().room_id;
+            let no = state
+                .store
+                .join(&room, "owner", None, None)
+                .await
+                .unwrap()
+                .value
+                .meeting_no;
+            state.store.end(&room, "owner").await.unwrap();
+            let mut record = state
+                .store
+                .record_for_minutes(&room, &no, "owner")
+                .await
+                .unwrap();
+            record.started_at = 100;
+            record.asr_keywords = vec!["Live777".into()];
+            record.recordings = [("alice", 100), ("bob", 102)]
+                .into_iter()
+                .map(|(id, start)| RecordingInfo {
+                    stream_id: id.into(),
+                    user_id: id.into(),
+                    name: id.into(),
+                    record_dir: format!("{id}/1"),
+                    started_at: start,
+                    ended_at: Some(113),
+                })
+                .collect();
+            let (text, segments) = transcribe_recordings(&state, &record).await.unwrap();
+            if silence == 2 {
+                assert!(text.is_empty());
+                assert!(segments.is_empty());
+                assert_eq!(calls.load(Ordering::SeqCst), 6);
+            } else if silence == 1 {
+                assert_eq!(
+                    segments
+                        .iter()
+                        .map(|s| (s.user_id.as_str(), s.text.as_str()))
+                        .collect::<Vec<_>>(),
+                    vec![("alice", "chunk-1"), ("bob", "chunk-4")]
+                );
+                assert_eq!(calls.load(Ordering::SeqCst), 6);
+            } else {
+                assert_eq!(
+                    segments
+                        .iter()
+                        .map(|s| s.user_id.as_str())
+                        .collect::<Vec<_>>(),
+                    vec!["alice", "bob", "alice", "bob", "alice", "bob"]
+                );
+                assert_eq!(
+                    segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+                    vec!["chunk-0", "chunk-3", "chunk-1", "chunk-4", "chunk-2", "chunk-5"]
+                );
+                assert_eq!(segments[0].start_ms, 0);
+                assert_eq!(segments[1].start_ms, 2000);
+                assert!(segments[2].start_ms >= 5000 && segments[2].start_ms < 5040);
+                assert!(text.find("bob: chunk-3").unwrap() < text.find("alice: chunk-1").unwrap());
+            }
+            task.abort();
+        }
     }
 
     fn test_state(base_url: &str) -> AppState {

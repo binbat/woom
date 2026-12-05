@@ -306,3 +306,61 @@ async fn delayed_caption_cannot_cross_into_a_new_meeting() {
         .1
         .is_empty());
 }
+
+#[tokio::test]
+async fn delayed_finals_archive_by_speech_time_and_revisions_keep_the_original_time() {
+    let (server, state) = spawn_app("http://127.0.0.1:9").await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room, &owner).await;
+    let no = state
+        .store
+        .keyword_context(&room)
+        .await
+        .unwrap()
+        .0
+        .meeting_no;
+    let start = crate::store::now_secs() * 1000 - 2000;
+    // A is spoken before B, but its final arrives after B. No partial is required.
+    for (id, time, text) in [
+        ("B", start + 1000, "second"),
+        ("A", start, "first"),
+        ("A", start + 1500, "first corrected"),
+    ] {
+        let response = post_caption(&client, &server, &room, json!({"meetingNo":no,"id":id,"userId":owner.stream_id,"text":text,"isFinal":true,"startedAtMs":time})).await;
+        assert_eq!(response.status(), ReqwestStatus::CREATED);
+        if id == "A" {
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["startedAtMs"],
+                start
+            );
+        }
+    }
+    assert_eq!(
+        bearer(
+            client.post(format!("{}/room/{room}/end", server.origin)),
+            &owner
+        )
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        ReqwestStatus::NO_CONTENT
+    );
+    let record = state
+        .store
+        .record_for_minutes(&room, &no, &owner.stream_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        record
+            .captions
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["A", "B"]
+    );
+    assert_eq!(record.captions[0].text, "first corrected");
+    assert_eq!(record.captions[0].started_at_ms, Some(start));
+}

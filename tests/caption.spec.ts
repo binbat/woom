@@ -8,6 +8,7 @@ interface CaptionBody {
   userId: string
   text: string
   isFinal: boolean
+  startedAtMs?: number
   translations?: Record<string, string>
 }
 
@@ -102,6 +103,83 @@ test.describe('live captions', () => {
       await aliceContext.close()
       await bobContext.close()
     }
+  })
+
+  test('late translation gets reading time only for the selected language', async ({
+    page,
+    request,
+  }) => {
+    const roomId = await createMeeting(page)
+    await joinRoom(page, 'Alice')
+    const userId = await getStreamId(page)
+    await page.getByTestId('settings-toggle').click()
+    await page.getByTestId('caption-auto-translate-toggle').check()
+    await page.getByTestId('caption-language-select').selectOption('en')
+    await page.getByTestId('settings-close').click()
+    const caption = {
+      id: 'late-translation',
+      userId,
+      text: 'source',
+      isFinal: true,
+    }
+    expect((await postCaption(request, roomId, caption)).status()).toBe(201)
+    await expect(page.getByTestId('caption-overlay')).toBeVisible()
+    await expect(page.getByTestId('caption-overlay')).toBeHidden({
+      timeout: 12_000,
+    })
+    expect(
+      (
+        await postCaption(request, roomId, {
+          ...caption,
+          translations: { 'zh-CN': '其他语言' },
+        })
+      ).status()
+    ).toBe(201)
+    await expect(page.getByTestId('caption-overlay')).toBeHidden()
+    expect(
+      (
+        await postCaption(request, roomId, {
+          ...caption,
+          translations: { en: 'late English translation' },
+        })
+      ).status()
+    ).toBe(201)
+    await expect(page.getByTestId('caption-translation-en')).toContainText(
+      'late English translation'
+    )
+    await expect(page.getByTestId('caption-overlay')).toBeHidden({
+      timeout: 12_000,
+    })
+  })
+
+  test('late finals display in speech order without earlier partials', async ({
+    page,
+    request,
+  }) => {
+    const roomId = await createMeeting(page)
+    await joinRoom(page, 'Alice')
+    const userId = await getStreamId(page)
+    const start = Date.now() - 2000
+    for (const [id, text, startedAtMs] of [
+      ['second', 'second sentence', start + 1000],
+      ['first', 'first sentence', start],
+    ] as const) {
+      expect(
+        (
+          await postCaption(request, roomId, {
+            id,
+            userId,
+            text,
+            startedAtMs,
+            isFinal: true,
+          })
+        ).status()
+      ).toBe(201)
+    }
+    await expect(page.getByTestId('caption-line')).toHaveText([
+      'Alice: first sentence',
+      'Alice: second sentence',
+    ])
   })
 
   test('renders, revises in place, and finalizes captions', async ({

@@ -1340,6 +1340,7 @@ const MAX_CAPTION_ID_LEN: usize = 64;
 #[serde(rename_all = "camelCase", default)]
 struct CaptionRequest {
     meeting_no: Option<String>,
+    started_at_ms: Option<i64>,
     id: Option<String>,
     user_id: Option<String>,
     text: Option<String>,
@@ -1398,6 +1399,15 @@ async fn create_caption(
         .id
         .map(|id| id.chars().take(MAX_CAPTION_ID_LEN).collect::<String>())
         .filter(|id| !id.is_empty());
+    if body.started_at_ms.is_some_and(|time| {
+        time < 0
+            || time
+                > crate::store::now_secs()
+                    .saturating_add(60)
+                    .saturating_mul(1000)
+    }) {
+        return error(StatusCode::BAD_REQUEST, "invalid caption speech time");
+    }
     let translations = body.translations.unwrap_or_default();
     let translation_languages =
         if body.is_final && !body.defer_translation && translations.is_empty() {
@@ -1423,7 +1433,7 @@ async fn create_caption(
     }
     match state
         .store
-        .caption_translated(
+        .caption_translated_at(
             &room_id,
             &user_id,
             segment_id,
@@ -1438,6 +1448,7 @@ async fn create_caption(
                 })
                 .collect(),
             body.is_final,
+            body.started_at_ms,
         )
         .await
     {
@@ -1479,33 +1490,33 @@ fn spawn_live_translations(
                 (language, result)
             });
         }
-        let mut translations = HashMap::new();
         while let Some(result) = jobs.join_next().await {
-            match result {
-                Ok((language, Ok(value))) => {
-                    translations.insert(language, value);
+            let (language, value) = match result {
+                Ok((language, Ok(value))) => (language, value),
+                Ok((_, Err(error))) => {
+                    tracing::warn!("live caption translation failed: {error}");
+                    continue;
                 }
-                Ok((_, Err(error))) => tracing::warn!("live caption translation failed: {error}"),
-                Err(error) => tracing::warn!("live caption translation task failed: {error}"),
+                Err(error) => {
+                    tracing::warn!("live caption translation task failed: {error}");
+                    continue;
+                }
+            };
+            let _guard = state.write_gate.lock().await;
+            match state
+                .store
+                .update_caption_translations(
+                    &room_id,
+                    &user_id,
+                    &segment_id,
+                    &expected_text,
+                    HashMap::from([(language, value)]),
+                )
+                .await
+            {
+                Ok(command) => publish(&state, &command).await,
+                Err(error) => tracing::warn!("saving live caption translations failed: {error}"),
             }
-        }
-        if translations.is_empty() {
-            return;
-        }
-        let _guard = state.write_gate.lock().await;
-        match state
-            .store
-            .update_caption_translations(
-                &room_id,
-                &user_id,
-                &segment_id,
-                &expected_text,
-                translations,
-            )
-            .await
-        {
-            Ok(command) => publish(&state, &command).await,
-            Err(error) => tracing::warn!("saving live caption translations failed: {error}"),
         }
     });
 }

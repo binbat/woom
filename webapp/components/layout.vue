@@ -224,6 +224,9 @@ const upsertCaption = (caption: Caption) => {
     captions.value[index] = caption
   } else {
     captions.value.push(caption)
+    captions.value.sort(
+      (a, b) => (a.startedAtMs ?? a.ts * 1000) - (b.startedAtMs ?? b.ts * 1000)
+    )
     if (captions.value.length > MAX_CAPTIONS)
       captions.value.splice(0, captions.value.length - MAX_CAPTIONS)
   }
