@@ -35,10 +35,15 @@ jobs:
           components: rustfmt, clippy
       - name: Check format, lints and tests
         run: npm run test:rust
-      - name: Install libopus for caption-bot
-        run: sudo apt-get update && sudo apt-get install -y libopus-dev pkg-config
+      - name: Test local Ogg/Opus model adapters
+        run: |
+          python3 -m venv /tmp/woom-adapter-tests
+          /tmp/woom-adapter-tests/bin/pip install -r caption-bot/scripts/requirements.txt
+          /tmp/woom-adapter-tests/bin/python -m unittest discover -s caption-bot/scripts -p 'test_*.py'
       - name: Check caption-bot format, lints and tests
-        run: cd caption-bot && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets
+        run: |
+          sudo apt-get update && sudo apt-get install -y cmake
+          cd caption-bot && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets
 
   e2e:
     name: Playwright e2e (${{ matrix.transport }})
@@ -108,7 +113,7 @@ jobs:
       # (caption-bot/scripts) is intentionally not built here: it downloads
       # a large ASR model tarball at image build time.
       - name: Build caption-bot image
-        run: docker build -t woom-caption:ci caption-bot/
+        run: docker build -t woom-caption:ci -f caption-bot/Dockerfile .
       - name: Start container
         run: |
           docker run -d --name woom-ci \

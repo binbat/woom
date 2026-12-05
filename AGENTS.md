@@ -34,8 +34,9 @@ WOOM is a self-hosted meeting service built on the
   records. Records also cache LLM artifacts and background ASR generated from
   recorded audio: `minutes`, `polishedTranscript`, and `audioTranscript`
   (`POST .../records/{no}/minutes`, `/cleanup`, and `/transcription`). Audio
-  transcription runs in a background task, decodes Live777 DASH audio with
-  `ffmpeg`, uses Qwen with DeepSeek fallback, and persists task status; minutes
+  transcription runs in a background task, extracts Live777 DASH Opus packets
+  with `mp4-atom` and remuxes 25-second Ogg/Opus chunks in Rust, uses Qwen with
+  DeepSeek fallback (no local decoder or ffmpeg), and persists task status; minutes
   and cleanup prefer it when present. `?force=true` regenerates cached text.
 - `src/store.rs` — Atomic domain commands and a single-process durable JSON
   store. Rooms, meeting instances, participants, chat, final caption
@@ -61,7 +62,7 @@ WOOM is a self-hosted meeting service built on the
   is the optional hosted Qwen correction endpoint. Optional DeepSeek fallback via
   `DEEPSEEK_API_KEY` or `MINUTES_FALLBACK_*`, legacy `MINUTES_*` primary
   overrides, post-meeting audio model selection via
-  `POST_MEETING_ASR_MODEL`/`POST_MEETING_ASR_FALLBACK_MODEL`, and optional paired
+  `POST_MEETING_ASR_MODEL`, and optional paired
   `ADMIN_USER` + `ADMIN_PASSWORD` enabling the admin console. Never log
   secrets, JWTs, SSE ticket query strings or room passwords.
 - Admin console: `/admin` (SPA page) + `/api/admin/*` (API), both 404 while
@@ -120,23 +121,31 @@ WOOM is a self-hosted meeting service built on the
   `woom-caption`, the live-captions worker. It polls `GET /caption/streams`
   (static `CAPTION_TOKEN` bearer, never a user JWT), WHEP-subscribes each
   speaker's audio directly from Live777 (bypassing the WOOM proxy, which
-  requires participant auth), decodes Opus to 16 kHz PCM, streams it over an
-  authenticated WebSocket to WOOM's `/caption/asr` AI gateway, and posts
+  requires participant auth), frames the original Opus packets as Ogg and
+  streams them over an authenticated WebSocket to WOOM's `/caption/asr` AI gateway, and posts
   partial/final segments to `POST /room/{id}/caption`. WOOM calls Qwen realtime
   ASR and can fall back to the sherpa reference server at
   `caption-bot/scripts/sherpa_ws_server.py`; hosted correction/translation also
   run in WOOM, so provider keys are never passed to caption-bot. The WebApp
-  overlay lives in `webapp/components/captions.vue`. The Opus dependency is
-  vendored (built via cmake, statically linked — no system libopus needed).
+  overlay lives in `webapp/components/captions.vue`. The shared
+  `crates/woom-audio` library handles Ogg framing without a codec dependency. PyAV inside the local model adapters decodes/resamples
+  audio to 16 kHz mono. WOOM never decodes audio; the worker decodes a side copy
+  to 16 kHz mono only for embedded Earshot VAD (`caption-bot/src/vad.rs`).
+  VAD defaults on: 300 ms pre-roll, 64 ms onset confirmation and 800 ms trailing
+  silence. `caption-bot/src/speech.rs` creates tasks only for speech, buffers
+  audio during connection/final flushing (10 s cap), and drains final results
+  before closing. Original Opus packets are uploaded without re-encoding.
+  `CAPTION_VAD_ENABLED=false` restores continuous streaming. The bot builds
+  vendored Opus statically via CMake; no system libopus is needed.
   The bot and the reference STT server have their own Dockerfiles and a
   `captions` compose profile. Biome/ESLint exclude `caption-bot/`; format,
   lint and test it with cargo inside that directory. By default, a local
-  int8 Paraformer service revises each finalized PCM utterance asynchronously
+  int8 Paraformer service revises each finalized Ogg/Opus utterance asynchronously
   by default (provisional prefix revisions are opt-in via
   `CAPTION_CORRECTION_INTERVAL_MS`); revisions reuse the Zipformer caption id,
   and the store replaces matching
   final segments so meeting archives do not contain duplicate lines. The
-  captions compose profile sends decoded PCM to WOOM's authenticated
+  captions compose profile sends Ogg/Opus to WOOM's authenticated
   `/caption/asr` gateway, which routes live recognition through Qwen
   Fun-ASR-Realtime with sherpa-onnx Zipformer fallback. WOOM translates final
   captions through Qwen with optional DeepSeek fallback. Live translation is off
@@ -148,7 +157,11 @@ WOOM is a self-hosted meeting service built on the
   `/caption/ai/correct` endpoint makes hosted Qwen correction available without
   exposing provider keys to caption-bot. A locally hosted Qwen3-ASR model
   remains an optional correction service.
-- `tests/` — Playwright E2E tests, see below.
+- `crates/woom-audio/` — Shared pure Rust Opus duration parsing, Ogg streaming
+  muxing/validation and bounded utterance buffers. The root Rust workspace
+  includes this crate; caption-bot depends on it via a path and its Docker
+  build context must be the repository root.
+- `tests/` — Playwright E2E tests and synthetic audio fixtures, see below.
 
 ## Build and run
 
@@ -169,8 +182,7 @@ make                   # WebApp -> static/dist, then cargo build --release --loc
 Keep `SECRET` stable across restarts. Docker uses `/data/woom.json` and expects
 a persistent `/data` volume. See README for Live777 networking and upgrades.
 The caption bot is optional and builds separately: `cargo run` inside
-`caption-bot/` (needs cmake for the vendored Opus build and a running STT
-server), or `docker compose --profile captions up -d --build`; see
+`caption-bot/` (needs CMake and a running WOOM AI gateway), or `docker compose --profile captions up -d --build`; see
 `caption-bot/README.md`.
 
 ## Testing

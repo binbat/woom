@@ -1,0 +1,9 @@
+[package]
+name = "woom-audio"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Lossless Ogg/Opus transport shared by WOOM and its caption worker"
+
+[dependencies]
+ogg = "0.9"

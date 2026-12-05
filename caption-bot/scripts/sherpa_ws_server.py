@@ -5,9 +5,9 @@ Implements the woom-caption STT WebSocket protocol, one connection per
 speaker:
 
   client -> server (text):
-      {"type":"start","sampleRate":16000,"channels":1,"format":"s16le","language":"auto"}
+      {"type":"start","sampleRate":48000,"channels":1,"format":"ogg/opus","language":"auto"}
       {"type":"stop"}
-  client -> server (binary): PCM s16le, 16 kHz, mono (~100 ms frames)
+  client -> server (binary): one continuous Ogg/Opus stream (~100 ms frames)
   server -> client (text):
       {"type":"ready"}
       {"type":"partial","text":"..."}
@@ -49,7 +49,7 @@ import json
 import os
 import sys
 
-import numpy as np
+from ogg_audio import OggOpusDecoder
 import sherpa_onnx
 from websockets.asyncio.server import serve
 
@@ -182,12 +182,18 @@ async def handle(websocket, recognizer):
     print(f"client connected: {peer}", file=sys.stderr)
     stream = None
     last_partial = ""
+    decoder = None
     try:
         async for message in websocket:
             if isinstance(message, (bytes, bytearray)):
                 if stream is None:
                     continue  # audio before "start": ignore
-                samples = np.frombuffer(message, dtype=np.int16).astype(np.float32) / 32768.0
+                try:
+                    samples = decoder.feed(message)
+                except Exception:
+                    await websocket.send(json.dumps({"type": "error", "message": "invalid Ogg/Opus audio"}))
+                    await websocket.close(code=1003)
+                    return
                 stream.accept_waveform(16000, samples)
                 while recognizer.is_ready(stream):
                     recognizer.decode_stream(stream)
@@ -210,26 +216,36 @@ async def handle(websocket, recognizer):
             msg_type = msg.get("type")
             if msg_type == "start":
                 if (
-                    msg.get("sampleRate") != 16000
+                    msg.get("sampleRate") != 48000
                     or msg.get("channels") != 1
-                    or msg.get("format") != "s16le"
+                    or msg.get("format") != "ogg/opus"
                 ):
                     await websocket.send(json.dumps({
                         "type": "error",
-                        "message": "unsupported audio format; need s16le 16 kHz mono",
+                        "message": "unsupported audio format; need Ogg/Opus 48 kHz mono",
                     }))
                     continue
+                decoder = OggOpusDecoder()
                 stream = recognizer.create_stream()
                 last_partial = ""
                 await websocket.send(json.dumps({"type": "ready"}))
             elif msg_type == "stop":
                 if stream is not None:
+                    try:
+                        stream.accept_waveform(16000, decoder.finish())
+                    except Exception:
+                        await websocket.send(json.dumps({"type": "error", "message": "unfinished Ogg/Opus audio"}))
+                        return
+                    stream.input_finished()
+                    while recognizer.is_ready(stream):
+                        recognizer.decode_stream(stream)
                     text = _result_text(recognizer.get_result(stream))
                     if text:
                         await websocket.send(json.dumps({"type": "final", "text": text}))
                     recognizer.reset(stream)
                     stream = None
                     last_partial = ""
+                await websocket.send(json.dumps({"type": "done"}))
             else:
                 await websocket.send(json.dumps({
                     "type": "error",

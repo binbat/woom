@@ -23,7 +23,7 @@ RUN apt-get update \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
-COPY sherpa_ws_server.py .
+COPY sherpa_ws_server.py ogg_audio.py ./
 
 ENV SHERPA_MODEL_DIR=/opt/${MODEL_DIR} \
     STT_WS_HOST=0.0.0.0 \

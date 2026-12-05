@@ -3,7 +3,13 @@ name = "woom"
 version = "0.1.0"
 edition = "2021"
 
+[workspace]
+members = ["crates/woom-audio"]
+exclude = ["caption-bot"]
+
 [dependencies]
+woom-audio = { path = "crates/woom-audio" }
+mp4-atom = "0.17"
 base64 = "0.22"
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
@@ -23,4 +29,5 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+ogg = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }

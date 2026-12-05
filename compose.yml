@@ -45,7 +45,9 @@ services:
       - "6007"
 
   caption-bot:
-    build: caption-bot
+    build:
+      context: .
+      dockerfile: caption-bot/Dockerfile
     profiles: ["captions"]
     depends_on:
       - paraformer
@@ -55,6 +57,10 @@ services:
       # The WOOM server usually runs on the host during development.
       WOOM_URL: http://host.docker.internal:4000
       LIVE777_URL: http://live777:7777
+      CAPTION_VAD_ENABLED: ${CAPTION_VAD_ENABLED:-true}
+      CAPTION_VAD_PRE_ROLL_MS: ${CAPTION_VAD_PRE_ROLL_MS:-300}
+      CAPTION_VAD_MIN_SPEECH_MS: ${CAPTION_VAD_MIN_SPEECH_MS:-64}
+      CAPTION_VAD_SILENCE_MS: ${CAPTION_VAD_SILENCE_MS:-800}
       CAPTION_CORRECTOR_URL: ${CAPTION_CORRECTOR_URL:-http://paraformer:6007}
       CAPTION_CORRECTOR_FALLBACK_URL: ${CAPTION_CORRECTOR_FALLBACK_URL:-http://host.docker.internal:4000/caption/ai/correct}
       CAPTION_TOKEN: ${CAPTION_TOKEN:?set CAPTION_TOKEN}

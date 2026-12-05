@@ -74,10 +74,10 @@ impl CaptionCorrector {
         })
     }
 
-    /// Re-recognize one finalized 16 kHz mono PCM segment without blocking the
+    /// Re-recognize one finalized Ogg/Opus segment without blocking the
     /// live Zipformer audio path.
-    pub async fn transcribe(&self, pcm: Vec<u8>, context: &str) -> Result<String> {
-        let body = correction_request_body(&pcm, context)?;
+    pub async fn transcribe(&self, ogg: Vec<u8>, context: &str) -> Result<String> {
+        let body = correction_request_body(&ogg, context)?;
         let transcript = match self.transcribe_at(&self.url, body.clone()).await {
             Ok(transcript) => transcript,
             Err(primary_error) => {
@@ -111,14 +111,14 @@ impl CaptionCorrector {
     }
 }
 
-fn correction_request_body(pcm: &[u8], context: &str) -> Result<Vec<u8>> {
+fn correction_request_body(ogg: &[u8], context: &str) -> Result<Vec<u8>> {
     let context_bytes = context.as_bytes();
     let context_len =
         u32::try_from(context_bytes.len()).context("caption context exceeds supported length")?;
-    let mut body = Vec::with_capacity(4 + context_bytes.len() + pcm.len());
+    let mut body = Vec::with_capacity(4 + context_bytes.len() + ogg.len());
     body.extend_from_slice(&context_len.to_le_bytes());
     body.extend_from_slice(context_bytes);
-    body.extend_from_slice(pcm);
+    body.extend_from_slice(ogg);
     Ok(body)
 }
 

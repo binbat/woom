@@ -20,7 +20,6 @@ A self-hosted meeting service built on the [Live777](https://github.com/binbat/l
 - Node.js 26 and npm
 - Stable Rust with rustfmt and Clippy
 - Live777/Liveion on port 7777
-- `ffmpeg` for background transcription of recorded meeting audio
 - Docker for the default Liveion service and container builds
 
 Start Liveion:
@@ -105,7 +104,6 @@ preserved.
 | `QWEN_TEXT_MODEL` | `qwen-plus` | Model for meeting minutes and transcript cleanup. |
 | `QWEN_REALTIME_MODEL` | `fun-asr-realtime` | Model for live streaming captions. |
 | `QWEN_REALTIME_WS_URL` | DashScope realtime endpoint | Optional WebSocket override for live streaming ASR. |
-| `QWEN_REALTIME_FORMAT` | `pcm` | Audio encoding sent to the live ASR provider. |
 | `CAPTION_STT_FALLBACK_WS_URL` | empty | Optional sherpa-onnx streaming-STT WebSocket used when Qwen realtime is unavailable. |
 | `CAPTION_CORRECTION_MODEL` | `qwen3-asr-flash` | Optional hosted Qwen model used by `/caption/ai/correct`; local Paraformer remains the caption-bot default. |
 | `DEEPSEEK_API_KEY` | empty | Enables DeepSeek fallback for meeting minutes and transcript cleanup when Qwen fails. |
@@ -113,7 +111,6 @@ preserved.
 | `MINUTES_FALLBACK_MODEL` | `deepseek-chat` | Fallback model name. |
 | `MINUTES_FALLBACK_API_KEY` | `DEEPSEEK_API_KEY` | Optional explicit fallback bearer key. |
 | `POST_MEETING_ASR_MODEL` | `qwen3-asr-flash` | Qwen audio model for background transcription of archived Live777 recordings. |
-| `POST_MEETING_ASR_FALLBACK_MODEL` | `deepseek-asr` | DeepSeek audio model used when Qwen transcription fails. |
 | `MINUTES_URL` / `MINUTES_MODEL` / `MINUTES_API_KEY` | empty | Legacy override for the primary minutes/cleanup provider; `MINUTES_MODEL` remains required when `MINUTES_URL` is set. |
 | `ADMIN_USER` | empty | Optional admin console username; both `ADMIN_USER` and `ADMIN_PASSWORD` must be set to enable the console |
 | `ADMIN_PASSWORD` | empty | Admin console password; at least 16 bytes when set |
@@ -146,7 +143,7 @@ These diagnostics contain no SDP or ICE credentials.
 
 ### Live captions
 
-WOOM supports live meeting subtitles through an optional sidecar process, [`caption-bot/`](./caption-bot/README.md) (binary `woom-caption`). For every participant publishing audio, the bot subscribes to their Live777 stream over WHEP, decodes Opus, streams PCM to an external streaming speech-to-text server (a sherpa-onnx reference implementation is included; bilingual Chinese/English, CPU-only), and posts caption segments back to WOOM. Browsers receive them as `caption` SSE events and render an overlay. Partial segments are ephemeral; final segments are archived into the meeting record and exposed through the records APIs as the meeting transcript.
+WOOM supports live meeting subtitles through an optional sidecar process, [`caption-bot/`](./caption-bot/README.md) (binary `woom-caption`). For every participant publishing audio, the bot subscribes to their Live777 stream over WHEP, detects speech locally with Earshot on a decoded side copy, frames the original Opus as Ogg without re-encoding, streams speech to WOOM’s authenticated AI gateway (Qwen Fun-ASR with a CPU-only sherpa-onnx fallback), and posts caption segments back to WOOM. VAD is enabled by default: it retains 300 ms of pre-roll, confirms 64 ms of speech and finishes each ASR task after 800 ms of trailing silence, so idle microphones do not continuously upload audio. See the bot README for tuning and disabling VAD. Browsers receive them as `caption` SSE events and render an overlay. Partial segments are ephemeral; final segments are archived into the meeting record and exposed through the records APIs as the meeting transcript.
 
 Enable the caption API on the server, then run the STT server and the bot — either directly (see [caption-bot/README.md](./caption-bot/README.md)) or with the `captions` compose profile, which builds both images:
 
@@ -158,7 +155,7 @@ docker compose --profile captions up -d --build
 
 The caption endpoints are disabled when `CAPTION_TOKEN` is unset and never accept an ordinary user JWT.
 
-With recordings enabled, a meeting participant can start background audio transcription from the meeting history. WOOM fetches the audio-only DASH fragments from Live777, decodes Opus to PCM with `ffmpeg`, sends 25-second WAV chunks to Qwen, and falls back to DeepSeek per chunk when Qwen fails. The job status and transcript are persisted on the meeting record; minutes and transcript cleanup use this recording transcript when available, otherwise they use live captions. With `QWEN_API_KEY` configured, minutes and transcript cleanup use Qwen with DeepSeek fallback as well. Artifacts are cached (`?force=true` regenerates). Existing `MINUTES_*` settings continue to override the primary provider. Audio and transcript text are sent to the configured hosted providers.
+With recordings enabled, a meeting participant can start background audio transcription from the meeting history. WOOM fetches the audio-only DASH fragments from Live777, extracts the original Opus packets in Rust, repackages them into independent 25-second Ogg/Opus chunks, sends them to Qwen, and falls back to DeepSeek per chunk when Qwen fails. No local decoding, re-encoding, resampling or `ffmpeg` executable is needed. Chunks retain 80 ms of decoder preroll marked as pre-skip, so providers warm up without repeating that audio in the transcript. DeepSeek receives multipart Ogg/Opus uploads at `/v1/tools/asr` (no model parameter; maximum 120 seconds and 8 MiB per request). The job status and transcript are persisted on the meeting record; minutes and transcript cleanup use this recording transcript when available, otherwise they use live captions. With `QWEN_API_KEY` configured, minutes and transcript cleanup use Qwen with DeepSeek fallback as well. Artifacts are cached (`?force=true` regenerates). Existing `MINUTES_*` settings continue to override the primary provider. Audio and transcript text are sent to the configured hosted providers.
 
 ### Admin console
 

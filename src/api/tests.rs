@@ -11,6 +11,7 @@ use crate::model::Message;
 
 mod admin;
 mod cable;
+mod caption_audio;
 mod logging;
 mod minutes;
 mod recording;
@@ -58,10 +59,8 @@ fn test_config(live777_url: &str) -> Config {
         minutes_fallback_url: None,
         minutes_fallback_model: None,
         minutes_fallback_api_key: None,
-        asr_fallback_model: "deepseek-asr".to_string(),
         realtime_asr_model: "fun-asr-realtime".to_string(),
         realtime_asr_ws_url: None,
-        realtime_asr_format: "pcm".to_string(),
         caption_stt_fallback_ws_url: None,
         caption_correction_model: "qwen3-asr-flash".to_string(),
         admin_user: None,
@@ -910,10 +909,8 @@ async fn event_stream_recovers_a_full_snapshot_after_lag() {
         minutes_fallback_url: None,
         minutes_fallback_model: None,
         minutes_fallback_api_key: None,
-        asr_fallback_model: "deepseek-asr".to_string(),
         realtime_asr_model: "fun-asr-realtime".to_string(),
         realtime_asr_ws_url: None,
-        realtime_asr_format: "pcm".to_string(),
         caption_stt_fallback_ws_url: None,
         caption_correction_model: "qwen3-asr-flash".to_string(),
         admin_user: None,

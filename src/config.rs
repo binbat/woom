@@ -18,11 +18,8 @@ pub struct Config {
     pub minutes_fallback_url: Option<String>,
     pub minutes_fallback_model: Option<String>,
     pub minutes_fallback_api_key: Option<String>,
-    /// Audio model for the DeepSeek fallback transcription endpoint.
-    pub asr_fallback_model: String,
     pub realtime_asr_model: String,
     pub realtime_asr_ws_url: Option<String>,
-    pub realtime_asr_format: String,
     pub caption_stt_fallback_ws_url: Option<String>,
     pub caption_correction_model: String,
     pub admin_user: Option<String>,
@@ -88,13 +85,11 @@ impl fmt::Debug for Config {
             )
             .field("minutes_fallback_url", &self.minutes_fallback_url)
             .field("minutes_fallback_model", &self.minutes_fallback_model)
-            .field("asr_fallback_model", &self.asr_fallback_model)
             .field("realtime_asr_model", &self.realtime_asr_model)
             .field(
                 "realtime_asr_ws_url",
                 &self.realtime_asr_ws_url.as_ref().map(|_| "[CONFIGURED]"),
             )
-            .field("realtime_asr_format", &self.realtime_asr_format)
             .field(
                 "caption_stt_fallback_ws_url",
                 &self
@@ -203,9 +198,6 @@ impl Config {
         let asr_model = lookup("POST_MEETING_ASR_MODEL")
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "qwen3-asr-flash".to_string());
-        let asr_fallback_model = lookup("POST_MEETING_ASR_FALLBACK_MODEL")
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "deepseek-asr".to_string());
         let realtime_asr_ws_url =
             lookup("QWEN_REALTIME_WS_URL").filter(|value| !value.trim().is_empty());
         let caption_stt_fallback_ws_url =
@@ -251,10 +243,8 @@ impl Config {
             minutes_fallback_url,
             minutes_fallback_model,
             minutes_fallback_api_key,
-            asr_fallback_model,
             realtime_asr_model: env("QWEN_REALTIME_MODEL", "fun-asr-realtime"),
             realtime_asr_ws_url,
-            realtime_asr_format: env("QWEN_REALTIME_FORMAT", "pcm"),
             caption_stt_fallback_ws_url,
             caption_correction_model,
             admin_user,

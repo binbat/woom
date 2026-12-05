@@ -146,7 +146,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/room/{roomId}/caption", post(create_caption))
         .route("/caption/streams", get(caption_streams))
-        .route("/caption/ai/correct", post(correct_caption_audio))
+        .route(
+            "/caption/ai/correct",
+            post(correct_caption_audio).layer(DefaultBodyLimit::max(8 * 1024 * 1024 + 4100)),
+        )
         .route(
             "/caption/asr",
             get(crate::caption_ai::stream_asr)
@@ -1601,8 +1604,8 @@ async fn correct_caption_audio(
         return response;
     }
     // The first four bytes encode the UTF-8 context length, followed by the
-    // context and raw 16 kHz mono s16le PCM. The cloud provider only receives
-    // the audio; context remains available to local correction models.
+    // context and a complete Ogg/Opus file. Both hosted and local correction
+    // adapters accept the same packet-preserving audio format.
     if body.len() < 6 {
         return error(
             StatusCode::BAD_REQUEST,
@@ -1610,21 +1613,24 @@ async fn correct_caption_audio(
         );
     }
     let context_len = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
-    let pcm_start = 4usize.saturating_add(context_len);
-    if context_len > 4096 || pcm_start >= body.len() {
+    let audio_start = 4usize.saturating_add(context_len);
+    if context_len > 4096 || audio_start >= body.len() {
         return error(
             StatusCode::BAD_REQUEST,
             "caption correction context is invalid",
         );
     }
-    if std::str::from_utf8(&body[4..pcm_start]).is_err() {
+    if std::str::from_utf8(&body[4..audio_start]).is_err() {
         return error(
             StatusCode::BAD_REQUEST,
             "caption correction context must be UTF-8",
         );
     }
-    let context = std::str::from_utf8(&body[4..pcm_start]).unwrap_or_default();
-    match crate::caption_ai::correct_pcm(&state, &body[pcm_start..], context).await {
+    let context = std::str::from_utf8(&body[4..audio_start]).unwrap_or_default();
+    if let Err(message) = woom_audio::validate_ogg(&body[audio_start..], 30) {
+        return error(StatusCode::BAD_REQUEST, &message.to_string());
+    }
+    match crate::caption_ai::correct_audio(&state, &body[audio_start..], context).await {
         Ok(text) => Json(json!({ "text": text })).into_response(),
         Err(message) => error(StatusCode::BAD_GATEWAY, &message),
     }

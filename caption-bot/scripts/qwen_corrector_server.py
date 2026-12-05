@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local HTTP adapter for second-pass Qwen3-ASR caption correction.
 
-The request body is raw 16 kHz mono signed-16-bit PCM. The server deliberately
+The request body contains a u32 context length, UTF-8 context and Ogg/Opus audio. The server deliberately
 runs MLX inference on its main thread: MLX streams are thread-local, and moving
 inference into an arbitrary executor thread breaks the GPU context. This
 service is separate from Zipformer's streaming WebSocket server, so inference
@@ -13,7 +13,7 @@ import os
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-import numpy as np
+from ogg_audio import decode_ogg
 import mlx.core as mx
 from mlx_audio.stt import load_model
 
@@ -40,30 +40,30 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self.send_error(400, "invalid content length")
             return
-        if length < 4 or length > MAX_AUDIO_SECONDS * 16000 * 2 + 4100:
-            self.send_error(413, "audio must be between 1 byte and 30 seconds")
+        if length < 4 or length > 8 * 1024 * 1024 + 4100:
+            self.send_error(413, "Ogg/Opus request exceeds size limit")
             return
         body = self.rfile.read(length)
         if len(body) != length:
             self.send_error(400, "incomplete request body")
             return
         context_len = int.from_bytes(body[:4], "little")
-        pcm_start = 4 + context_len
-        if context_len > 4096 or pcm_start > len(body):
+        audio_start = 4 + context_len
+        if context_len > 4096 or audio_start > len(body):
             self.send_error(400, "invalid context header")
             return
         try:
-            context = body[4:pcm_start].decode("utf-8").strip()
+            context = body[4:audio_start].decode("utf-8").strip()
         except UnicodeDecodeError:
             self.send_error(400, "context must be UTF-8")
             return
-        pcm = body[pcm_start:]
-        if not pcm or len(pcm) % 2:
-            self.send_error(400, "expected complete s16le PCM samples")
-            return
-
+        audio = body[audio_start:]
         started = time.monotonic()
-        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+        try:
+            samples = decode_ogg(audio, MAX_AUDIO_SECONDS)
+        except Exception:
+            self.send_error(400, "expected valid Ogg/Opus audio under 30 seconds")
+            return
         try:
             original_build_prompt = model._build_prompt
 
@@ -108,7 +108,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
-        print(f"recognized {len(pcm) / 32000:.1f}s in {time.monotonic() - started:.2f}s", flush=True)
+        print(f"recognized {len(samples) / 16000:.1f}s in {time.monotonic() - started:.2f}s", flush=True)
 
     def log_message(self, _format, *_args):
         return

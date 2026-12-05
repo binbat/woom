@@ -1,12 +1,10 @@
 //! Post-meeting audio transcription from Live777's fragmented DASH recordings.
 
-use std::process::Stdio;
 use std::time::Duration;
 
 use base64::Engine;
 use serde_json::{json, Value};
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use woom_audio::{OpusBuffer, SAMPLE_RATE};
 
 use crate::{
     api::AppState,
@@ -15,7 +13,7 @@ use crate::{
 
 const MAX_RECORDING_BYTES: usize = 512 * 1024 * 1024;
 const MAX_SEGMENTS: usize = 720;
-const PCM_CHUNK_BYTES: usize = 16_000 * 2 * 25;
+const CHUNK_SAMPLES: u64 = SAMPLE_RATE as u64 * 25;
 const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub async fn transcribe_recordings(state: &AppState, record: &Record) -> Result<String, String> {
@@ -24,14 +22,7 @@ pub async fn transcribe_recordings(state: &AppState, record: &Record) -> Result<
         if !valid_record_dir(&recording.record_dir) {
             return Err("recording path is invalid".into());
         }
-        let pcm = load_recording_pcm(state, recording).await?;
-        let mut chunks = Vec::new();
-        for chunk in pcm.chunks(PCM_CHUNK_BYTES) {
-            if chunk.is_empty() {
-                continue;
-            }
-            chunks.push(transcribe_audio_chunk(state, &wav_from_pcm(chunk)).await?);
-        }
+        let chunks = transcribe_recording(state, recording).await?;
         let transcript = chunks
             .into_iter()
             .filter(|chunk| !chunk.trim().is_empty())
@@ -47,10 +38,10 @@ pub async fn transcribe_recordings(state: &AppState, record: &Record) -> Result<
     Ok(outputs.join("\n\n"))
 }
 
-async fn load_recording_pcm(
+async fn transcribe_recording(
     state: &AppState,
     recording: &RecordingInfo,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<String>, String> {
     let root = state.cfg.live777_url.trim_end_matches('/');
     let prefix = format!("{}/api/record/object/{}/", root, recording.record_dir);
     let manifest = fetch_live777(state, &format!("{}manifest.mpd", prefix)).await?;
@@ -60,61 +51,34 @@ async fn load_recording_pcm(
         return Err("recording has no audio segments or exceeds the transcription limit".into());
     }
 
-    let mut fragmented_mp4 =
-        fetch_live777(state, &format!("{}{}", prefix, audio.initialization)).await?;
+    let init = fetch_live777(state, &format!("{}{}", prefix, audio.initialization)).await?;
+    let recording_audio = crate::recording_audio::RecordingAudio::new(&init)?;
+    let mut buffer = OpusBuffer::new(recording_audio.head.clone(), 30);
+    let mut total_bytes = init.len();
+    let mut transcripts = Vec::new();
     for number in audio.start_number..audio.start_number + audio.segments as u64 {
         let media = audio
             .media
             .replace("$Number%04d$", &format!("{number:04}"))
             .replace("$Number$", &number.to_string());
         let bytes = fetch_live777(state, &format!("{prefix}{media}")).await?;
-        if fragmented_mp4.len().saturating_add(bytes.len()) > MAX_RECORDING_BYTES {
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        if total_bytes > MAX_RECORDING_BYTES {
             return Err("recording is too large to transcribe".into());
         }
-        fragmented_mp4.extend_from_slice(&bytes);
+        for packet in recording_audio.packets(&bytes)? {
+            buffer.push(packet).map_err(|error| error.to_string())?;
+            if buffer.samples() >= CHUNK_SAMPLES {
+                let ogg = buffer.take().map_err(|error| error.to_string())?;
+                transcripts.push(transcribe_audio_chunk(state, &ogg).await?);
+            }
+        }
     }
-
-    let mut child = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "mp4",
-            "-i",
-            "pipe:0",
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-f",
-            "s16le",
-            "pipe:1",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "audio decoder is unavailable (install ffmpeg)".to_string())?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "audio decoder input is unavailable".to_string())?;
-    stdin
-        .write_all(&fragmented_mp4)
-        .await
-        .map_err(|_| "recording could not be decoded".to_string())?;
-    drop(stdin);
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|_| "audio decoder failed".to_string())?;
-    if !output.status.success() || output.stdout.is_empty() {
-        tracing::warn!("ffmpeg failed to decode a meeting recording");
-        return Err("recording audio could not be decoded".into());
+    if buffer.samples() > 0 {
+        let ogg = buffer.take().map_err(|error| error.to_string())?;
+        transcripts.push(transcribe_audio_chunk(state, &ogg).await?);
     }
-    Ok(output.stdout)
+    Ok(transcripts)
 }
 
 async fn fetch_live777(state: &AppState, url: &str) -> Result<Vec<u8>, String> {
@@ -235,31 +199,14 @@ fn valid_media_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.%$".contains(&byte))
 }
 
-pub(crate) fn wav_from_pcm(pcm: &[u8]) -> Vec<u8> {
-    let mut wav = Vec::with_capacity(44 + pcm.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36_u32 + pcm.len() as u32).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16_u32.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&16_000_u32.to_le_bytes());
-    wav.extend_from_slice(&32_000_u32.to_le_bytes());
-    wav.extend_from_slice(&2_u16.to_le_bytes());
-    wav.extend_from_slice(&16_u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
-    wav.extend_from_slice(pcm);
-    wav
-}
-
-async fn transcribe_audio_chunk(state: &AppState, wav: &[u8]) -> Result<String, String> {
+async fn transcribe_audio_chunk(state: &AppState, ogg: &[u8]) -> Result<String, String> {
+    woom_audio::validate_ogg(ogg, 120).map_err(|error| error.to_string())?;
     let mut primary_error = None;
     if let (Some(url), Some(model)) = (
         state.cfg.minutes_url.as_deref(),
         Some(state.cfg.asr_model.as_str()),
     ) {
-        match call_qwen_asr(state, url, model, wav).await {
+        match call_qwen_asr(state, url, model, ogg).await {
             Ok(text) => return Ok(text),
             Err(error) => primary_error = Some(error),
         }
@@ -269,7 +216,7 @@ async fn transcribe_audio_chunk(state: &AppState, wav: &[u8]) -> Result<String, 
         state.cfg.minutes_fallback_api_key.as_deref(),
     ) {
         tracing::warn!("primary post-meeting ASR failed; trying DeepSeek fallback");
-        return call_deepseek_asr(state, url, key, &state.cfg.asr_fallback_model, wav).await;
+        return call_deepseek_asr(state, url, key, ogg).await;
     }
     Err(primary_error.unwrap_or_else(|| "post-meeting ASR is not configured".into()))
 }
@@ -278,16 +225,16 @@ async fn call_qwen_asr(
     state: &AppState,
     base_url: &str,
     model: &str,
-    wav: &[u8],
+    ogg: &[u8],
 ) -> Result<String, String> {
-    let audio = base64::engine::general_purpose::STANDARD.encode(wav);
+    let audio = base64::engine::general_purpose::STANDARD.encode(ogg);
     let body = json!({
         "model": model,
         "messages": [{
             "role": "user",
             "content": [{
                 "type": "input_audio",
-                "input_audio": { "data": format!("data:audio/wav;base64,{audio}") }
+                "input_audio": { "data": format!("data:audio/ogg;base64,{audio}") }
             }]
         }],
         "stream": false
@@ -322,19 +269,12 @@ async fn call_deepseek_asr(
     state: &AppState,
     base_url: &str,
     api_key: &str,
-    model: &str,
-    wav: &[u8],
+    ogg: &[u8],
 ) -> Result<String, String> {
     let boundary = format!("woom-{}", uuid::Uuid::new_v4().simple());
-    let mut body = Vec::with_capacity(wav.len() + 512);
-    body.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n"
-        )
-        .as_bytes(),
-    );
-    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
-    body.extend_from_slice(wav);
+    let mut body = Vec::with_capacity(ogg.len() + 512);
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.ogg\"\r\nContent-Type: audio/ogg\r\n\r\n").as_bytes());
+    body.extend_from_slice(ogg);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     let response = state
         .http
@@ -409,15 +349,6 @@ mod tests {
     }
 
     #[test]
-    fn wraps_pcm_in_a_mono_16khz_wav_container() {
-        let wav = wav_from_pcm(&[1, 2, 3, 4]);
-        assert_eq!(&wav[..4], b"RIFF");
-        assert_eq!(&wav[8..12], b"WAVE");
-        assert_eq!(&wav[36..40], b"data");
-        assert_eq!(&wav[44..], &[1, 2, 3, 4]);
-    }
-
-    #[test]
     fn rejects_recording_paths_with_url_control_characters() {
         assert!(valid_record_dir("stream-id/1762842203"));
         assert!(!valid_record_dir("../secret"));
@@ -439,8 +370,9 @@ mod tests {
             .get(axum::http::header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             != Some("Bearer deepseek-secret")
-            || !String::from_utf8_lossy(&body).contains("filename=\"audio.wav\"")
-            || !String::from_utf8_lossy(&body).contains("deepseek-asr")
+            || !String::from_utf8_lossy(&body).contains("filename=\"audio.ogg\"")
+            || String::from_utf8_lossy(&body).contains("name=\"model\"")
+            || !body.windows(4).any(|bytes| bytes == b"OggS")
         {
             return axum::http::StatusCode::BAD_REQUEST.into_response();
         }
@@ -459,24 +391,80 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let base_url = format!("http://{address}/v1");
+        let state = test_state(&base_url);
+        let transcript = transcribe_audio_chunk(
+            &state,
+            &woom_audio::mux_packets(&Default::default(), [&[0xf8, 0xff, 0xfe][..]]).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transcript, "recognized speech");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        task.abort();
+    }
+    #[tokio::test]
+    async fn recorded_dash_audio_reaches_asr_as_independent_ogg() {
+        use axum::{extract::Path, routing::get};
+        async fn object(Path(name): Path<String>) -> axum::response::Response {
+            let bytes: &[u8] = match name.as_str() {
+                "manifest.mpd" => include_bytes!("../tests/fixtures/audio/manifest.mpd"),
+                "init.mp4" => include_bytes!("../tests/fixtures/audio/init.mp4"),
+                "segment-1.m4s" => include_bytes!("../tests/fixtures/audio/segment-1.m4s"),
+                "segment-2.m4s" => include_bytes!("../tests/fixtures/audio/segment-2.m4s"),
+                "segment-3.m4s" => include_bytes!("../tests/fixtures/audio/segment-3.m4s"),
+                _ => return axum::http::StatusCode::NOT_FOUND.into_response(),
+            };
+            bytes.into_response()
+        }
+        async fn accept_ogg(Json(body): Json<Value>) -> Json<Value> {
+            let data = body["messages"][0]["content"][0]["input_audio"]["data"]
+                .as_str()
+                .unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data.strip_prefix("data:audio/ogg;base64,").unwrap())
+                .unwrap();
+            assert_eq!(bytes, include_bytes!("../tests/fixtures/audio/tone.ogg"));
+            Json(json!({"choices":[{"message":{"content":"recognized tone"}}]}))
+        }
+        let app = Router::new()
+            .route("/api/record/object/speaker/1/{name}", get(object))
+            .route("/v1/chat/completions", post(accept_ogg));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let state = test_state(&format!("http://{address}/v1"));
+        let recording = RecordingInfo {
+            stream_id: "speaker".into(),
+            user_id: "speaker".into(),
+            name: "Speaker".into(),
+            record_dir: "speaker/1".into(),
+            started_at: 0,
+            ended_at: Some(1),
+        };
+        assert_eq!(
+            transcribe_recording(&state, &recording).await.unwrap(),
+            vec!["recognized tone"]
+        );
+        task.abort();
+    }
+
+    fn test_state(base_url: &str) -> AppState {
         let cfg = Config {
             secret: "test-secret-0123456789abcdef0123456789".to_string(),
             port: "0".to_string(),
-            live777_url: "http://127.0.0.1:9".to_string(),
+            live777_url: base_url.trim_end_matches("/v1").to_string(),
             live777_token: String::new(),
             log_read_token: None,
             caption_token: None,
-            minutes_url: Some(base_url.clone()),
+            minutes_url: Some(base_url.to_string()),
             minutes_model: Some("qwen-plus".to_string()),
             minutes_api_key: Some("qwen-secret".to_string()),
             asr_model: "qwen3-asr-flash".to_string(),
-            minutes_fallback_url: Some(base_url),
+            minutes_fallback_url: Some(base_url.to_string()),
             minutes_fallback_model: Some("deepseek-chat".to_string()),
             minutes_fallback_api_key: Some("deepseek-secret".to_string()),
-            asr_fallback_model: "deepseek-asr".to_string(),
             realtime_asr_model: "fun-asr-realtime".to_string(),
             realtime_asr_ws_url: None,
-            realtime_asr_format: "pcm".to_string(),
             caption_stt_fallback_ws_url: None,
             caption_correction_model: "qwen3-asr-flash".to_string(),
             admin_user: None,
@@ -484,12 +472,6 @@ mod tests {
             events_cable: false,
             data_file: PathBuf::from(":memory:"),
         };
-        let state = AppState::new(Arc::new(Store::memory()), events::new_bus(), cfg);
-        let transcript = transcribe_audio_chunk(&state, &wav_from_pcm(&[0; 320]))
-            .await
-            .unwrap();
-        assert_eq!(transcript, "recognized speech");
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
-        task.abort();
+        AppState::new(Arc::new(Store::memory()), events::new_bus(), cfg)
     }
 }

@@ -18,7 +18,7 @@ RUN apt-get update \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
-COPY paraformer_corrector_server.py .
+COPY paraformer_corrector_server.py ogg_audio.py ./
 ENV PARAFORMER_MODEL_DIR=/opt/${MODEL_DIR} \
     PARAFORMER_HOST=0.0.0.0 \
     PARAFORMER_PORT=6007 \

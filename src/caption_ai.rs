@@ -1,5 +1,5 @@
 //! Caption-time AI providers. Cloud credentials stay in the WOOM process;
-//! caption-bot only transports decoded audio and caption text.
+//! caption-bot only transports Ogg/Opus audio and caption text.
 
 use axum::{
     extract::{
@@ -47,10 +47,14 @@ async fn serve_asr(mut client: WebSocket, state: AppState) {
             .await;
         return;
     };
-    if options["type"] != "start" || options["sampleRate"] != 16000 || options["channels"] != 1 {
+    if options["type"] != "start"
+        || options["sampleRate"] != 48000
+        || options["channels"] != 1
+        || options["format"] != "ogg/opus"
+    {
         let _ = client
             .send(ClientFrame::Text(
-                json!({"type":"error","message":"need 16 kHz mono PCM"})
+                json!({"type":"error","message":"need Ogg/Opus 48 kHz mono"})
                     .to_string()
                     .into(),
             ))
@@ -149,28 +153,38 @@ async fn serve_asr(mut client: WebSocket, state: AppState) {
                             } else {
                                 let _ = provider.send(ProviderFrame::Text(text.to_string().into())).await;
                             }
-                            if qwen_mode {
-                                let _ = tokio::time::timeout(std::time::Duration::from_secs(20), async {
-                                    loop {
-                                        let Some(Ok(ProviderFrame::Text(frame))) = provider.next().await else { break };
-                                        let Ok(event) = serde_json::from_str::<Value>(&frame) else { continue };
-                                        let name = event["header"]["event"].as_str().unwrap_or_default();
-                                        if name == "task-finished" || name == "task-failed" { break; }
-                                        if name != "result-generated" { continue; }
-                                        let sentence = &event["payload"]["output"]["sentence"];
-                                        if sentence["heartbeat"] == true { continue; }
-                                        let text = sentence["text"].as_str().unwrap_or_default().trim();
-                                        if text.is_empty() { continue; }
-                                        current_text = text.to_string();
-                                        let kind = if sentence["sentence_end"] == true { "final" } else { "partial" };
-                                        if client.send(ClientFrame::Text(json!({"type":kind,"text":text}).to_string().into())).await.is_err() { break; }
-                                        if kind == "final" { current_text.clear(); }
+                            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                                loop {
+                                    let Some(Ok(frame)) = provider.next().await else { break };
+                                    let ProviderFrame::Text(frame) = frame else { continue };
+                                    let Ok(event) = serde_json::from_str::<Value>(&frame) else { continue };
+                                    if !qwen_mode {
+                                        match event["type"].as_str().unwrap_or_default() {
+                                            "done" => break,
+                                            "partial" => current_text = event["text"].as_str().unwrap_or_default().to_string(),
+                                            "final" => current_text.clear(),
+                                            _ => {}
+                                        }
+                                        if client.send(ClientFrame::Text(frame.to_string().into())).await.is_err() { break; }
+                                        continue;
                                     }
-                                }).await;
-                            }
+                                    let name = event["header"]["event"].as_str().unwrap_or_default();
+                                    if name == "task-finished" || name == "task-failed" { break; }
+                                    if name != "result-generated" { continue; }
+                                    let sentence = &event["payload"]["output"]["sentence"];
+                                    if sentence["heartbeat"] == true { continue; }
+                                    let text = sentence["text"].as_str().unwrap_or_default().trim();
+                                    if text.is_empty() { continue; }
+                                    current_text = text.to_string();
+                                    let kind = if sentence["sentence_end"] == true { "final" } else { "partial" };
+                                    if client.send(ClientFrame::Text(json!({"type":kind,"text":text}).to_string().into())).await.is_err() { break; }
+                                    if kind == "final" { current_text.clear(); }
+                                }
+                            }).await;
                             if !current_text.is_empty() {
                                 let _ = client.send(ClientFrame::Text(json!({"type":"final","text":current_text}).to_string().into())).await;
                             }
+                            let _ = client.send(ClientFrame::Text(json!({"type":"done"}).to_string().into())).await;
                             break;
                         }
                     }
@@ -204,7 +218,11 @@ async fn serve_asr(mut client: WebSocket, state: AppState) {
                     }
                     Some(Ok(ProviderFrame::Text(text))) => {
                         if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                            if value["type"] == "final" { current_text.clear(); }
+                            match value["type"].as_str().unwrap_or_default() {
+                                "partial" => current_text = value["text"].as_str().unwrap_or_default().to_string(),
+                                "final" => current_text.clear(),
+                                _ => {}
+                            }
                         }
                         if client.send(ClientFrame::Text(text.to_string().into())).await.is_err() { break; }
                     }
@@ -262,7 +280,7 @@ async fn open_qwen_stream(
     ws.send(ProviderFrame::Text(json!({
         "header":{"action":"run-task","task_id":task_id,"streaming":"duplex"},
         "payload":{"task_group":"audio","task":"asr","function":"recognition","model":state.cfg.realtime_asr_model,
-        "parameters":{"sample_rate":16000,"format":state.cfg.realtime_asr_format},"input":{}}
+        "parameters":{"sample_rate":48000,"format":"opus"},"input":{}}
     }).to_string().into())).await.map_err(|_| "start Qwen realtime task")?;
     loop {
         let frame = tokio::time::timeout(std::time::Duration::from_secs(15), ws.next())
@@ -358,23 +376,20 @@ async fn chat_completion(
     }
 }
 
-pub async fn correct_pcm(state: &AppState, pcm: &[u8], context: &str) -> Result<String, String> {
-    if pcm.is_empty() || !pcm.len().is_multiple_of(2) || pcm.len() > 30 * 16_000 * 2 {
-        return Err("caption audio must be valid 16 kHz mono PCM under 30 seconds".into());
-    }
+pub async fn correct_audio(state: &AppState, ogg: &[u8], context: &str) -> Result<String, String> {
+    woom_audio::validate_ogg(ogg, 30).map_err(|error| error.to_string())?;
     let (Some(url), Some(key)) = (
         state.cfg.minutes_url.as_deref(),
         state.cfg.minutes_api_key.as_deref(),
     ) else {
         return Err("Qwen caption correction is not configured".into());
     };
-    let wav = crate::transcription::wav_from_pcm(pcm);
-    let audio = base64::engine::general_purpose::STANDARD.encode(wav);
+    let audio = base64::engine::general_purpose::STANDARD.encode(ogg);
     let mut messages = Vec::new();
     if !context.trim().is_empty() {
         messages.push(json!({"role":"system","content":format!("Use this recent transcript context to resolve names and wording while transcribing the audio. Do not repeat this context. Context:\n{}", context)}));
     }
-    messages.push(json!({"role":"user","content":[{"type":"input_audio","input_audio":{"data":format!("data:audio/wav;base64,{audio}")}}]}));
+    messages.push(json!({"role":"user","content":[{"type":"input_audio","input_audio":{"data":format!("data:audio/ogg;base64,{audio}")}}]}));
     let body = json!({
         "model": state.cfg.caption_correction_model,
         "messages": messages,

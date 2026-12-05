@@ -8,6 +8,7 @@ mod log;
 mod model;
 mod proxy;
 mod recorder;
+mod recording_audio;
 mod spa;
 mod store;
 mod transcription;

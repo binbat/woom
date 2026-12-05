@@ -5,13 +5,14 @@ For every participant currently publishing audio in any WOOM room, it:
 
 1. subscribes to their WebRTC audio stream directly from
    [Live777](https://github.com/binbat/live777) via WHEP,
-2. decodes Opus to 16 kHz mono PCM,
-3. streams the PCM over an authenticated WebSocket to WOOM, which calls Qwen Fun-ASR-Realtime and falls back to sherpa-onnx Zipformer,
+2. detects speech locally with Earshot on a 16 kHz mono decoded side copy,
+   keeping the original Opus packets for Ogg framing without re-encoding,
+3. opens an ASR task only for speech and streams Ogg/Opus over an authenticated WebSocket to WOOM, which calls Qwen Fun-ASR-Realtime and falls back to sherpa-onnx Zipformer,
 4. receives partial/final transcripts,
 5. posts caption segments back to WOOM, which broadcasts them to browsers
    over SSE.
 
-By default, the bot keeps PCM for each recognized utterance and asynchronously
+By default, the bot keeps Opus packets for each recognized utterance and asynchronously
 re-recognizes it with the small, CPU-only Paraformer model after the stream
 finalizes the sentence. Live partials and the immediate final remain
 visible, and Paraformer then revises the same caption segment. Optional
@@ -49,12 +50,28 @@ The bot connects to WOOM at `/caption/asr` using the caption bearer token. WOOM 
 | `LIVE777_URL`              | `http://localhost:7777` | Live777 base URL (WHEP). |
 | `LIVE777_TOKEN`            | *(none)*                | Optional static bearer token for Live777. |
 | `POLL_INTERVAL_SECS`       | `3`                     | How often to poll `GET /caption/streams`. |
+| `CAPTION_VAD_ENABLED` | `true` | Suppress idle audio and open ASR tasks only for speech. Set to `false` for continuous streaming. |
+| `CAPTION_VAD_PRE_ROLL_MS` | `300` | Audio retained before detected speech, plus the onset confirmation window (80–1000 ms). |
+| `CAPTION_VAD_MIN_SPEECH_MS` | `64` | Consecutive detected speech needed to open a task; filters short noises (16–300 ms). |
+| `CAPTION_VAD_SILENCE_MS` | `800` | Trailing silence sent before finishing the task; also closes tasks on RTP/DTX gaps (200–5000 ms). |
 | `CAPTION_MIN_INTERVAL_MS`  | `300`                   | Minimum interval between partial-caption posts per speaker (finals are posted immediately). |
 | `CAPTION_CORRECTOR_URL`    | `http://127.0.0.1:6007` | Primary correction service (local Paraformer by default). Set to `off` to disable correction. |
 | `CAPTION_CORRECTOR_FALLBACK_URL` | WOOM `/caption/ai/correct` | Optional secondary correction service; WOOM uses its configured Qwen provider. |
 | `CAPTION_CORRECTION_INTERVAL_MS` | `0` | Interval for provisional prefix revisions. Default `0` runs correction only after Zipformer finalizes; set e.g. `1000` to experiment with live revisions. Keep at `0` for cloud Qwen to avoid repeated API calls. |
 | `SHERPA_RULE1_MIN_TRAILING_SILENCE` | `0.8` seconds | Silence needed to finalize after a decoded sentence (reference STT server). |
 | `SHERPA_RULE2_MIN_TRAILING_SILENCE` | `0.25` seconds | Silence needed to finalize at a mid-sentence pause. Lower values split more aggressively and may cut phrases short. |
+
+VAD runs per speaker with a small embedded Earshot detector; no model download or
+GPU is required. It preserves the sentence onset, sends trailing silence for
+provider endpointing, then explicitly finishes the ASR task and waits for its
+final result. No cloud task is created while the microphone is idle. Audio
+arriving during connection setup or final flushing is buffered (up to 10 seconds
+per speaker); provider outages beyond that limit drop buffered audio with a
+warning. Brief pauses below the silence threshold keep the same task. Decode
+failures fail open rather than silently removing voice. Only submitted audio is
+retained for optional caption correction. VAD can miss very quiet speech or
+mistake background noise for speech; adjust the timings or disable it when
+comparing recognition quality. Submitted pre-roll/tail audio is still billable.
 
 Live translation is off until a participant enables automatic caption
 translation in their settings. WOOM reads the unique target languages currently requested in the meeting and generates translations when final captions arrive. If nobody has enabled translation, WOOM makes no translation API requests.
@@ -65,8 +82,10 @@ for more detail. Tokens are never logged.
 ## Quickstart
 
 Prerequisites: a running WOOM server with `CAPTION_TOKEN` set, a running
-Live777, and a C toolchain with `cmake` (the Opus dependency is vendored
-and built from source — no system libopus needed).
+Live777, a Rust toolchain and CMake. The bot statically builds its vendored
+Opus decoder for local VAD; no system libopus or ffmpeg installation is required.
+Local model adapters use PyAV to decode/resample Ogg/Opus to 16 kHz mono
+inside their containers; PyAV wheels include the required media libraries.
 
 ```bash
 # 1. Reference streaming STT server (sherpa-onnx, bilingual Zipformer, int8 ~190 MB)
@@ -94,7 +113,7 @@ WOOM connects to the configured sherpa WebSocket fallback using `CAPTION_STT_FAL
 ### Optional Qwen correction backends
 
 Paraformer remains the default local correction model. To use a local Qwen3-ASR
-model instead, install `mlx-audio==0.3.1`, start the adapter, and point the
+model instead, install `mlx-audio==0.3.1` and `av>=14,<17`, start the adapter, and point the
 bot's `CAPTION_CORRECTOR_URL` at it:
 
 ```bash
@@ -110,7 +129,9 @@ The cloud endpoint sends the finalized segment audio to the configured provider.
 
 ## Docker
 
-The bot image is a small alpine multi-stage build (`caption-bot/Dockerfile`).
+The bot image is a small alpine multi-stage build (`caption-bot/Dockerfile`),
+built from the repository root so it includes the shared `crates/woom-audio`
+framing library: `docker build -f caption-bot/Dockerfile .`.
 The sherpa fallback image (`caption-bot/scripts/Dockerfile`) includes the bilingual
 Zipformer model; the Paraformer correction image
 (`caption-bot/scripts/corrector.Dockerfile`) includes the int8 Mandarin model.
@@ -128,17 +149,21 @@ For a split deployment point `WOOM_URL` and `LIVE777_URL` at the right hosts; co
 
 ## STT WebSocket protocol
 
-One WebSocket connection per speaker.
+One WebSocket connection per speech burst when VAD is enabled; otherwise one
+continuous connection per speaker.
 
 Client (this bot) → server:
 
-- text `{"type":"start","sampleRate":16000,"channels":1,"format":"s16le","language":"auto"}`
-- binary frames of PCM s16le, 16 kHz, mono, ~100 ms each (3200 bytes)
+- text `{"type":"start","sampleRate":48000,"channels":1,"format":"ogg/opus","language":"auto"}`
+- binary frames containing one continuous Ogg/Opus stream, ~100 ms per frame;
+  headers appear once after each start, page sequence/granules continue across
+  frames, and the final real packet is marked EOS before stop
 - text `{"type":"stop"}` on shutdown
 
 Server → client (JSON text frames):
 
 - `{"type":"ready"}` — session set up, audio may be sent
+- `{"type":"done"}` — all final results have been flushed after stop; close the task
 - `{"type":"partial","text":"..."}` — in-progress transcript of the current
   utterance; later partials replace earlier ones
 - `{"type":"final","text":"..."}` — committed transcript of a finished
@@ -213,3 +238,24 @@ downmix, 48→16 kHz resample, 100 ms chunking), `src/stt.rs` (protocol types +
 mockable WebSocket client traits), `src/speaker.rs` (per-speaker pipeline:
 reconnecting STT, partial throttling, segment ids), `scripts/` (reference STT
 server).
+
+## Audio format
+
+All audio interfaces use Ogg/Opus. The streaming gateway forwards the same Ogg
+bytes to Fun-ASR (`format=opus`, 48 kHz) or the sherpa adapter. Headers request
+mono output using Opus mapping family 0; the receiver can downmix stereo Opus
+packets without the sender decoding or re-encoding them.
+
+Correction requests retain their binary envelope: little-endian u32 UTF-8
+context length, context bytes (at most 4096), then a complete Ogg/Opus file
+(up to 30 seconds, 8 MiB). Each utterance includes its own headers and EOS.
+An 80 ms preroll at utterance cuts is marked as pre-skip. Local Paraformer
+and optional local Qwen decode with `scripts/ogg_audio.py`; hosted Qwen
+receives `data:audio/ogg;base64,...`. Old PCM clients/adapters must be updated
+together with the server. `QWEN_REALTIME_FORMAT` is no longer used.
+
+Run adapter regression tests with:
+
+```bash
+python -m unittest discover -s caption-bot/scripts -p 'test_*.py'
+```

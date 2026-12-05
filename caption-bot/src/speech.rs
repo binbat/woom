@@ -1,0 +1,589 @@
+//! Keep receiving RTP while cloud tasks connect or flush their final result.
+//! Idle speakers own no ASR task. Each speech burst gets a fresh Ogg stream.
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::{sleep, timeout, Sleep};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, warn, Instrument};
+
+use crate::speaker::Backoff;
+use crate::stt::{ServerMessage, SttConnector, SttReceiver, SttSender};
+use crate::vad::{GateEvent, SpeechGate, VadConfig, VoiceDetector};
+
+const MAX_PENDING_SAMPLES: u64 = 48_000 * 10;
+// The gateway drains its provider for up to five seconds.
+const FINAL_TIMEOUT: Duration = Duration::from_secs(6);
+type Connection = (Box<dyn SttSender>, Box<dyn SttReceiver>);
+type Connecting = Pin<Box<dyn Future<Output = Result<Connection>> + Send>>;
+type Timer = Option<Pin<Box<Sleep>>>;
+
+pub enum InputEvent {
+    /// Clears utterance audio when the recognizer starts a fresh task.
+    Reset,
+    /// Only audio actually submitted to ASR is eligible for correction.
+    Audio(Vec<u8>),
+    Transcript(ServerMessage),
+}
+
+struct Session {
+    tx: Box<dyn SttSender>,
+    rx: Box<dyn SttReceiver>,
+    partial: String,
+    finishing: bool,
+    samples: u64,
+}
+
+impl Session {
+    fn new((tx, rx): Connection) -> Self {
+        Self {
+            tx,
+            rx,
+            partial: String::new(),
+            finishing: false,
+            samples: 0,
+        }
+    }
+}
+
+pub fn spawn(
+    audio: mpsc::Receiver<Vec<u8>>,
+    connector: Arc<dyn SttConnector>,
+    cfg: VadConfig,
+    cancel: CancellationToken,
+    whep_cancel: CancellationToken,
+) -> Result<(mpsc::Receiver<InputEvent>, JoinHandle<()>)> {
+    let mut detector = cfg.enabled.then(VoiceDetector::new).transpose()?;
+    let (events, rx) = mpsc::channel(250);
+    let task = tokio::spawn(
+        run(
+            audio,
+            events,
+            connector,
+            cfg,
+            cancel,
+            whep_cancel,
+            move |packet| detector.as_mut().map_or(Ok(true), |d| d.is_voice(packet)),
+        )
+        .instrument(tracing::Span::current()),
+    );
+    Ok((rx, task))
+}
+
+fn connect(connector: Arc<dyn SttConnector>) -> Connecting {
+    Box::pin(async move {
+        timeout(Duration::from_secs(30), async move {
+            let (mut tx, mut rx) = connector.connect().await?;
+            tx.start().await?;
+            match rx.next().await? {
+                Some(ServerMessage::Ready) => Ok((tx, rx)),
+                _ => anyhow::bail!("ASR did not acknowledge start"),
+            }
+        })
+        .await
+        .context("ASR connect timeout")?
+    })
+}
+
+async fn timer(timer: &mut Timer) {
+    match timer {
+        Some(t) => t.await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn connecting(future: &mut Option<Connecting>) -> Result<Connection> {
+    match future {
+        Some(f) => f.await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn receive(session: &mut Option<Session>) -> Result<Option<ServerMessage>> {
+    match session {
+        Some(s) => s.rx.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn transcript(
+    session: &mut Session,
+    message: ServerMessage,
+    events: &mpsc::Sender<InputEvent>,
+) {
+    match &message {
+        ServerMessage::Partial { text } => session.partial.clone_from(text),
+        ServerMessage::Final { .. } => session.partial.clear(),
+        _ => {}
+    }
+    let _ = events.send(InputEvent::Transcript(message)).await;
+}
+
+async fn close_session(session: &mut Option<Session>, events: &mpsc::Sender<InputEvent>) {
+    if let Some(mut session) = session.take() {
+        // A failed provider may never finalize an already displayed partial.
+        if !session.partial.is_empty() {
+            let _ = events
+                .send(InputEvent::Transcript(ServerMessage::Final {
+                    text: std::mem::take(&mut session.partial),
+                }))
+                .await;
+        }
+        let _ = timeout(Duration::from_millis(200), session.tx.close()).await;
+        debug!(
+            audio_seconds = session.samples as f64 / 48_000.0,
+            "ASR speech task closed"
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run(
+    mut audio: mpsc::Receiver<Vec<u8>>,
+    events: mpsc::Sender<InputEvent>,
+    connector: Arc<dyn SttConnector>,
+    cfg: VadConfig,
+    cancel: CancellationToken,
+    whep_cancel: CancellationToken,
+    mut detect: impl FnMut(&[u8]) -> Result<bool> + Send,
+) {
+    let mut gate = SpeechGate::new(cfg);
+    let mut pending = VecDeque::new();
+    let mut pending_samples = 0u64;
+    let mut session: Option<Session> = None;
+    let mut connection: Option<Connecting> = None;
+    let mut retry_at: Timer = None;
+    let mut idle_at: Timer = None;
+    let mut final_at: Timer = None;
+    let mut backoff = Backoff::new(Duration::from_millis(500), Duration::from_secs(10));
+    let mut packet_errors = 0u64;
+
+    loop {
+        // An End left over after a failed connection needs no new task.
+        while session.is_none() && matches!(pending.front(), Some(GateEvent::End)) {
+            pending.pop_front();
+        }
+        if session.is_none() && connection.is_none() && retry_at.is_none() && !pending.is_empty() {
+            retry_at = Some(Box::pin(sleep(Duration::ZERO)));
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break,
+            _ = whep_cancel.cancelled() => break,
+            _ = events.closed() => break,
+            message = receive(&mut session), if session.is_some() => {
+                match message {
+                    Ok(Some(ServerMessage::Done)) | Ok(None) | Err(_) => {
+                        let interrupted = session.as_ref().is_some_and(|s| !s.finishing);
+                        close_session(&mut session, &events).await;
+                        final_at = None;
+                        if interrupted {
+                            warn!("ASR stream interrupted; reconnecting");
+                            retry_at = Some(Box::pin(sleep(backoff.next_delay())));
+                        }
+                    }
+                    Ok(Some(ServerMessage::Error { .. })) => {
+                        warn!("ASR task failed; retrying buffered audio");
+                        close_session(&mut session, &events).await;
+                        final_at = None;
+                        retry_at = Some(Box::pin(sleep(backoff.next_delay())));
+                    }
+                    Ok(Some(message)) => transcript(session.as_mut().unwrap(), message, &events).await,
+                }
+            }
+            _ = timer(&mut final_at), if final_at.is_some() => {
+                warn!("ASR final result timed out");
+                close_session(&mut session, &events).await;
+                final_at = None;
+            }
+            result = connecting(&mut connection), if connection.is_some() => {
+                connection = None;
+                match result {
+                    Ok(pair) => {
+                        session = Some(Session::new(pair));
+                        backoff.reset();
+                        let _ = events.send(InputEvent::Reset).await;
+                        debug!("ASR speech task opened");
+                    }
+                    Err(error) => {
+                        warn!("ASR connection failed; retrying: {error:#}");
+                        retry_at = Some(Box::pin(sleep(backoff.next_delay())));
+                    }
+                }
+            }
+            _ = timer(&mut retry_at), if retry_at.is_some() => {
+                retry_at = None;
+                if session.is_none() && !pending.is_empty() {
+                    connection = Some(connect(connector.clone()));
+                }
+            }
+            _ = timer(&mut idle_at), if idle_at.is_some() => {
+                idle_at = None;
+                pending.extend(gate.finish());
+            }
+            packet = audio.recv() => {
+                let Some(packet) = packet else { break };
+                if woom_audio::packet_samples(&packet).is_err() {
+                    continue;
+                }
+                // Fail open if a valid-duration packet cannot be decoded: a
+                // detector failure must not silently discard somebody's voice.
+                let voice = detect(&packet).unwrap_or_else(|_| {
+                    packet_errors += 1;
+                    if packet_errors <= 3 || packet_errors.is_multiple_of(100) {
+                        warn!("VAD decode failed; forwarding packet ({packet_errors} failures)");
+                    }
+                    true
+                });
+                let accepted = gate.push(packet, voice).expect("validated Opus duration");
+                for event in accepted {
+                    if let GateEvent::Audio(ref packet) = event {
+                        pending_samples += u64::from(woom_audio::packet_samples(packet).unwrap());
+                    }
+                    pending.push_back(event);
+                }
+                // Opus DTX may send sparse silence packets. Those packets
+                // must not extend the wall-clock deadline after the last voice.
+                if !cfg.enabled || !gate.is_active() {
+                    idle_at = None;
+                } else if voice || idle_at.is_none() {
+                    idle_at = Some(Box::pin(sleep(cfg.silence)));
+                }
+                if pending_samples > MAX_PENDING_SAMPLES {
+                    warn!("ASR audio queue exceeded 10 seconds; dropping buffered audio");
+                    pending.clear();
+                    pending_samples = 0;
+                    gate.finish();
+                    if session.is_some() { pending.push_back(GateEvent::End); }
+                    connection = None;
+                    idle_at = None;
+                }
+            }
+            _ = std::future::ready(()), if session.as_ref().is_some_and(|s| !s.finishing) && !pending.is_empty() => {
+                let s = session.as_mut().unwrap();
+                let result = match pending.pop_front().unwrap() {
+                    GateEvent::Audio(packet) => {
+                        let count = u64::from(woom_audio::packet_samples(&packet).unwrap());
+                        pending_samples -= count;
+                        let result = timeout(Duration::from_secs(2), s.tx.send_opus(&packet)).await;
+                        if matches!(result, Ok(Ok(()))) {
+                            s.samples += count;
+                            let _ = events.send(InputEvent::Audio(packet)).await;
+                        } else {
+                            pending_samples += count;
+                            pending.push_front(GateEvent::Audio(packet));
+                        }
+                        result
+                    }
+                    GateEvent::End => {
+                        s.finishing = true;
+                        final_at = Some(Box::pin(sleep(FINAL_TIMEOUT)));
+                        timeout(Duration::from_secs(2), s.tx.stop()).await
+                    }
+                };
+                if !matches!(result, Ok(Ok(()))) {
+                    warn!("ASR send failed; reconnecting");
+                    close_session(&mut session, &events).await;
+                    final_at = None;
+                    retry_at = Some(Box::pin(sleep(backoff.next_delay())));
+                }
+            }
+        }
+    }
+
+    // Keep the receiver alive until the provider flushes the final sentence.
+    // The caption consumer continues draining these events during shutdown.
+    let _ = timeout(Duration::from_secs(3), async {
+        if session.is_none() {
+            if let Some(future) = connection.take() {
+                if let Ok(pair) = future.await {
+                    session = Some(Session::new(pair));
+                    let _ = events.send(InputEvent::Reset).await;
+                }
+            }
+        }
+        if let Some(s) = session.as_mut() {
+            if !s.finishing {
+                while let Some(GateEvent::Audio(packet)) = pending.pop_front() {
+                    s.tx.send_opus(&packet).await?;
+                    let _ = events.send(InputEvent::Audio(packet)).await;
+                }
+                s.tx.stop().await?;
+            }
+            loop {
+                match s.rx.next().await? {
+                    Some(ServerMessage::Done) | None => break,
+                    Some(message) => transcript(s, message, &events).await,
+                }
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    close_session(&mut session, &events).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
+
+    #[derive(Default)]
+    struct Mock {
+        opens: AtomicUsize,
+        stops: AtomicUsize,
+        packets: Mutex<Vec<Vec<u8>>>,
+        delay: Duration,
+        failures: AtomicUsize,
+        send_failures: AtomicUsize,
+    }
+
+    struct Sender {
+        state: Arc<Mock>,
+        messages: mpsc::UnboundedSender<ServerMessage>,
+    }
+
+    struct Receiver(mpsc::UnboundedReceiver<ServerMessage>);
+
+    #[async_trait]
+    impl SttConnector for Arc<Mock> {
+        async fn connect(&self) -> Result<Connection> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            sleep(self.delay).await;
+            if self
+                .failures
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                anyhow::bail!("provider unavailable");
+            }
+            let (tx, rx) = mpsc::unbounded_channel();
+            Ok((
+                Box::new(Sender {
+                    state: self.clone(),
+                    messages: tx,
+                }),
+                Box::new(Receiver(rx)),
+            ))
+        }
+    }
+
+    #[async_trait]
+    impl SttSender for Sender {
+        async fn start(&mut self) -> Result<()> {
+            self.messages.send(ServerMessage::Ready)?;
+            Ok(())
+        }
+        async fn send_opus(&mut self, packet: &[u8]) -> Result<()> {
+            if self
+                .state
+                .send_failures
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                anyhow::bail!("send failed");
+            }
+            self.state.packets.lock().unwrap().push(packet.to_vec());
+            self.messages.send(ServerMessage::Partial {
+                text: "draft".to_string(),
+            })?;
+            Ok(())
+        }
+        async fn stop(&mut self) -> Result<()> {
+            self.state.stops.fetch_add(1, Ordering::SeqCst);
+            let messages = self.messages.clone();
+            tokio::spawn(async move {
+                sleep(Duration::from_millis(20)).await;
+                let _ = messages.send(ServerMessage::Final {
+                    text: "final sentence".to_string(),
+                });
+                let _ = messages.send(ServerMessage::Done);
+            });
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl SttReceiver for Receiver {
+        async fn next(&mut self) -> Result<Option<ServerMessage>> {
+            Ok(self.0.recv().await)
+        }
+    }
+
+    async fn settle() {
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn worker(
+        state: Arc<Mock>,
+    ) -> (
+        mpsc::Sender<Vec<u8>>,
+        mpsc::Receiver<InputEvent>,
+        CancellationToken,
+        JoinHandle<()>,
+    ) {
+        let (audio_tx, audio_rx) = mpsc::channel(250);
+        let (events_tx, events_rx) = mpsc::channel(2000);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(run(
+            audio_rx,
+            events_tx,
+            Arc::new(state),
+            VadConfig::default(),
+            cancel.clone(),
+            CancellationToken::new(),
+            |p| Ok(p[1] == 1),
+        ));
+        (audio_tx, events_rx, cancel, task)
+    }
+
+    async fn send(audio: &mpsc::Sender<Vec<u8>>, count: usize, voice: bool) {
+        for _ in 0..count {
+            audio.send(vec![0xf8, u8::from(voice), 0xfe]).await.unwrap();
+        }
+        settle().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_speakers_make_no_calls_and_connection_preserves_onset() {
+        let state = Arc::new(Mock {
+            delay: Duration::from_millis(200),
+            ..Default::default()
+        });
+        let (audio, mut events, cancel, task) = worker(state.clone());
+        send(&audio, 100, false).await;
+        tokio::time::advance(Duration::from_secs(60)).await;
+        settle().await;
+        assert_eq!(state.opens.load(Ordering::SeqCst), 0);
+        send(&audio, 4, true).await;
+        send(&audio, 5, false).await; // Arrives during the cloud handshake.
+        assert!(state.packets.lock().unwrap().is_empty());
+        tokio::time::advance(Duration::from_millis(200)).await;
+        settle().await;
+        assert_eq!(state.packets.lock().unwrap().len(), 23); // 18 onset + 5 newer packets.
+        send(&audio, 35, false).await;
+        assert_eq!(state.stops.load(Ordering::SeqCst), 1);
+        tokio::time::advance(Duration::from_millis(20)).await;
+        settle().await;
+        let mut finals = 0;
+        while let Ok(event) = events.try_recv() {
+            if let InputEvent::Transcript(ServerMessage::Final { text }) = event {
+                assert_eq!(text, "final sentence");
+                finals += 1;
+            }
+        }
+        assert_eq!(finals, 1);
+        send(&audio, 100, false).await;
+        assert_eq!(state.opens.load(Ordering::SeqCst), 1);
+        cancel.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dtx_gap_flushes_final_and_new_speech_during_flush_is_retained() {
+        let state = Arc::new(Mock::default());
+        let (audio, mut events, cancel, task) = worker(state.clone());
+        send(&audio, 4, true).await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        settle().await;
+        tokio::time::advance(Duration::from_millis(400)).await;
+        send(&audio, 1, false).await; // Sparse Opus DTX packet must not extend the deadline.
+        tokio::time::advance(Duration::from_millis(400)).await;
+        settle().await;
+        assert_eq!(state.stops.load(Ordering::SeqCst), 1);
+        send(&audio, 4, true).await; // Next utterance while previous final is pending.
+        tokio::time::advance(Duration::from_millis(20)).await;
+        settle().await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        settle().await;
+        assert_eq!(state.opens.load(Ordering::SeqCst), 2);
+        assert_eq!(state.packets.lock().unwrap().len(), 9);
+        cancel.cancel();
+        settle().await;
+        tokio::time::advance(Duration::from_millis(20)).await;
+        task.await.unwrap();
+        let mut order = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            match event {
+                InputEvent::Reset => order.push("reset"),
+                InputEvent::Transcript(ServerMessage::Final { .. }) => order.push("final"),
+                _ => {}
+            }
+        }
+        assert_eq!(order, ["reset", "final", "reset", "final"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_start_retries_without_losing_buffered_speech() {
+        let state = Arc::new(Mock {
+            failures: AtomicUsize::new(1),
+            ..Default::default()
+        });
+        let (audio, _events, cancel, task) = worker(state.clone());
+        send(&audio, 4, true).await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        settle().await;
+        tokio::time::advance(Duration::from_millis(501)).await;
+        settle().await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        settle().await;
+        assert_eq!(state.opens.load(Ordering::SeqCst), 2);
+        assert_eq!(state.packets.lock().unwrap().len(), 4);
+        cancel.cancel();
+        settle().await;
+        tokio::time::advance(Duration::from_millis(20)).await;
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_send_retries_the_packet_and_an_outage_cannot_grow_the_queue_forever() {
+        let state = Arc::new(Mock {
+            send_failures: AtomicUsize::new(1),
+            ..Default::default()
+        });
+        let (audio, _events, cancel, task) = worker(state.clone());
+        send(&audio, 4, true).await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        settle().await;
+        tokio::time::advance(Duration::from_millis(501)).await;
+        settle().await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        settle().await;
+        assert_eq!(state.packets.lock().unwrap().len(), 4);
+        cancel.cancel();
+        settle().await;
+        tokio::time::advance(Duration::from_millis(20)).await;
+        task.await.unwrap();
+
+        let state = Arc::new(Mock {
+            delay: Duration::from_secs(1),
+            ..Default::default()
+        });
+        let (audio, _events, cancel, task) = worker(state.clone());
+        send(&audio, 600, true).await; // 12 s exceeds the 10 s pending limit.
+        tokio::time::advance(Duration::from_millis(1001)).await;
+        settle().await;
+        let count = state.packets.lock().unwrap().len();
+        assert!(
+            count > 0 && count < 500,
+            "outage queue was not bounded: {count}"
+        );
+        cancel.cancel();
+        settle().await;
+        tokio::time::advance(Duration::from_millis(20)).await;
+        task.await.unwrap();
+    }
+}

@@ -1,4 +1,4 @@
-//! Per-speaker caption pipeline: WHEP audio in -> Opus decode/resample ->
+//! Per-speaker caption pipeline: WHEP audio in -> local VAD -> Ogg/Opus framing ->
 //! STT websocket -> caption posts back to WOOM.
 //!
 //! Partial transcripts of one utterance share a segment id and are throttled
@@ -19,17 +19,13 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, info_span, warn, Instrument};
 use uuid::Uuid;
 
-use crate::audio::{Chunker, OpusToPcm};
-use crate::stt::{ServerMessage, SttConnector, SttReceiver, SttSender};
+use crate::audio::{OpusBuffer, OpusHead, SAMPLE_RATE};
+use crate::speech::{self, InputEvent};
+use crate::stt::{ServerMessage, SttConnector};
 use crate::whep::WhepSubscriber;
 use crate::woom::{CaptionCorrector, CaptionSegment, WoomClient};
 use crate::{Config, SpeakerKey};
 
-/// PCM frame sent to the STT server: 100 ms of 16 kHz mono s16le.
-const PCM_CHUNK_BYTES: usize = 1600 * 2;
-
-const STT_RECONNECT_INITIAL: Duration = Duration::from_millis(500);
-const STT_RECONNECT_MAX: Duration = Duration::from_secs(10);
 const WHEP_CONNECT_INITIAL: Duration = Duration::from_secs(1);
 const WHEP_CONNECT_MAX: Duration = Duration::from_secs(15);
 
@@ -68,21 +64,12 @@ async fn run_inner(
     let Some(mut subscriber) = connect_whep_loop(&cfg, &key.user_id, &cancel).await else {
         return;
     };
-    let mut decoder = match OpusToPcm::new() {
-        Ok(decoder) => decoder,
-        Err(error) => {
-            warn!("audio pipeline init failed, giving up: {error:#}");
-            subscriber.shutdown().await;
-            return;
-        }
-    };
     info!("caption pipeline started");
 
-    let mut chunker = Chunker::new(PCM_CHUNK_BYTES);
     let mut throttle = PartialThrottle::new(cfg.caption_min_interval);
     let mut segment_id = new_segment_id();
-    let mut utterance_pcm = Vec::new();
-    let mut corrected_audio_len = 0usize;
+    let mut utterance_audio = OpusBuffer::new(OpusHead::default(), 30);
+    let mut corrected_audio_len = 0u64;
     let mut recent_context = VecDeque::new();
     let correction_generation = Arc::new(AtomicU64::new(0));
     let mut correction_tick =
@@ -92,194 +79,131 @@ async fn run_inner(
     // first provisional Paraformer pass.
     correction_tick.tick().await;
 
-    let mut stt_tx: Option<Box<dyn SttSender>> = None;
-    let mut stt_rx: Option<Box<dyn SttReceiver>> = None;
-    let mut stt_backoff = Backoff::new(STT_RECONNECT_INITIAL, STT_RECONNECT_MAX);
-    // Arm an immediate first connect attempt.
-    let mut reconnect_at: SleepOpt = Some(Box::pin(sleep(Duration::ZERO)));
+    let (_, empty_rx) = tokio::sync::mpsc::channel(1);
+    let audio = std::mem::replace(&mut subscriber.audio_rx, empty_rx);
+    let (mut input, input_task) =
+        match speech::spawn(audio, stt, cfg.vad, cancel, subscriber.cancel_token()) {
+            Ok(input) => input,
+            Err(error) => {
+                warn!("could not initialize speech detection: {error:#}");
+                subscriber.shutdown().await;
+                return;
+            }
+        };
     let mut flush_at: SleepOpt = None;
-    let mut decode_errors = 0u64;
-
-    let whep_cancel = subscriber.cancel_token();
 
     loop {
         tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                debug!("pipeline cancelled");
-                break;
-            }
-            _ = whep_cancel.cancelled() => {
-                info!("WHEP session ended, terminating pipeline");
-                break;
-            }
-            packet = subscriber.audio_rx.recv() => {
-                let Some(payload) = packet else {
-                    info!("WHEP audio channel closed");
-                    break;
-                };
-                match decoder.process(&payload) {
-                    Ok(pcm) => {
-                        decode_errors = 0;
-                        for chunk in chunker.push(&pcm) {
-                            if corrector.is_some() {
-                                utterance_pcm.extend_from_slice(&chunk);
-                                // A broken endpoint must not grow the local
-                                // correction buffer without bound.
-                                let max_bytes = PCM_CHUNK_BYTES * 300;
-                            if utterance_pcm.len() > max_bytes {
-                                let excess = utterance_pcm.len() - max_bytes;
-                                utterance_pcm.drain(..excess);
-                                corrected_audio_len = corrected_audio_len.saturating_sub(excess);
-                                }
-                            }
-                            if let Some(tx) = stt_tx.as_mut() {
-                                if let Err(error) = tx.send_pcm(&chunk).await {
-                                    warn!("STT send failed, reconnecting: {error:#}");
-                                    schedule_reconnect(
-                                        &mut stt_tx,
-                                        &mut stt_rx,
-                                        &mut stt_backoff,
-                                        &mut reconnect_at,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        decode_errors += 1;
-                        if decode_errors <= 3 || decode_errors.is_multiple_of(100) {
-                            warn!("Opus decode failed ({decode_errors} packets so far): {error:#}");
-                        } else {
-                            debug!("Opus decode failed: {error:#}");
-                        }
-                    }
-                }
-            }
-            message = next_stt_message(&mut stt_rx), if stt_rx.is_some() => {
-                match message {
-                    Ok(Some(ServerMessage::Ready)) => debug!("STT session ready"),
-                    Ok(Some(ServerMessage::Partial { text })) => {
-                        if !text.trim().is_empty() {
-                            match throttle.on_partial(text, Instant::now()) {
-                                Some(text) => {
-                                    flush_at = None;
-                                    post_caption(&woom, &key, &segment_id, &text, false).await;
-                                }
-                                None => {
-                                    if flush_at.is_none() {
-                                        if let Some(delay) = throttle.flush_after(Instant::now()) {
-                                            flush_at = Some(Box::pin(sleep(delay)));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Ok(Some(ServerMessage::Final { text })) => {
-                        // Invalidate any in-flight provisional pass so it
-                        // cannot overwrite the committed utterance.
+            event = input.recv() => {
+                match event {
+                    None => break,
+                    Some(InputEvent::Reset) => {
                         correction_generation.fetch_add(1, Ordering::AcqRel);
                         throttle.on_final();
                         flush_at = None;
-                        let text = text.trim().to_string();
-                        if text.is_empty() {
-                            debug!("ignoring empty final transcript");
-                        } else {
-                            post_caption(&woom, &key, &segment_id, &text, true).await;
-                        }
-
-                        let audio = std::mem::take(&mut utterance_pcm);
+                        segment_id = new_segment_id();
+                        utterance_audio.clear();
                         corrected_audio_len = 0;
-                        if let Some(corrector) = corrector.clone() {
-                            let context = recent_context
-                                .iter()
-                                .cloned()
-                                .collect::<Vec<String>>()
-                                .join("\n")
-                                .chars()
-                                .rev()
-                                .take(1000)
-                                .collect::<Vec<char>>()
-                                .into_iter()
-                                .rev()
-                                .collect::<String>();
-                            let correction_id = segment_id.clone();
-                            let correction_key = key.clone();
-                            let correction_woom = woom.clone();
-                            let zipformer_text = text.clone();
-                            if !audio.is_empty() {
-                                tokio::spawn(async move {
-                                    match corrector.transcribe(audio, &context).await {
-                                        Ok(corrected)
-                                            if !corrected.is_empty()
-                                                && corrected != zipformer_text =>
-                                        {
-                                            info!("second-pass model revised a finalized caption");
-                                            post_caption(
-                                                &correction_woom,
-                                                &correction_key,
-                                                &correction_id,
-                                                &corrected,
-                                                true,
-                                            )
-                                            .await;
-                                        }
-                                        Ok(_) => {}
-                                        Err(error) => {
-                                            warn!("caption correction failed: {error:#}");
+                    }
+                    Some(InputEvent::Audio(payload)) => {
+                        if corrector.is_some() {
+                            if let Err(error) = utterance_audio.push(&payload) {
+                                warn!("buffering correction audio failed: {error}");
+                            }
+                        }
+                    }
+                    Some(InputEvent::Transcript(message)) => match message {
+                        ServerMessage::Ready | ServerMessage::Done => debug!("STT session ready"),
+                        ServerMessage::Partial { text } => {
+                            if !text.trim().is_empty() {
+                                match throttle.on_partial(text, Instant::now()) {
+                                    Some(text) => {
+                                        flush_at = None;
+                                        post_caption(&woom, &key, &segment_id, &text, false).await;
+                                    }
+                                    None => {
+                                        if flush_at.is_none() {
+                                            if let Some(delay) = throttle.flush_after(Instant::now()) {
+                                                flush_at = Some(Box::pin(sleep(delay)));
+                                            }
                                         }
                                     }
-                                });
-                            }
-                            if !text.is_empty() {
-                                recent_context.push_back(text.clone());
-                                if recent_context.len() > 2 {
-                                    recent_context.pop_front();
                                 }
                             }
                         }
-                        segment_id = new_segment_id();
-                    }
-                    Ok(Some(ServerMessage::Error { message })) => {
-                        warn!("STT server error: {message}");
-                    }
-                    Ok(Some(ServerMessage::Unknown)) => {
-                        debug!("ignoring unknown STT server message");
-                    }
-                    Ok(None) => {
-                        warn!("STT connection closed, reconnecting");
-                        schedule_reconnect(&mut stt_tx, &mut stt_rx, &mut stt_backoff, &mut reconnect_at);
-                    }
-                    Err(error) => {
-                        warn!("STT receive failed, reconnecting: {error:#}");
-                        schedule_reconnect(&mut stt_tx, &mut stt_rx, &mut stt_backoff, &mut reconnect_at);
-                    }
-                }
-            }
-            _ = poll_sleep(&mut reconnect_at), if reconnect_at.is_some() => {
-                reconnect_at = None;
-                match stt.connect().await {
-                    Ok((mut tx, rx)) => match tx.start().await {
-                        Ok(()) => {
-                            info!("STT session connected");
-                            // The recognizer starts with a fresh stream; do
-                            // not send audio from before this session for
-                            // second-pass correction.
-                            utterance_pcm.clear();
-                            stt_tx = Some(tx);
-                            stt_rx = Some(rx);
-                            stt_backoff.reset();
+                        ServerMessage::Final { text } => {
+                            // Invalidate any in-flight provisional pass so it
+                            // cannot overwrite the committed utterance.
+                            correction_generation.fetch_add(1, Ordering::AcqRel);
+                            throttle.on_final();
+                            flush_at = None;
+                            let text = text.trim().to_string();
+                            if text.is_empty() {
+                                debug!("ignoring empty final transcript");
+                            } else {
+                                post_caption(&woom, &key, &segment_id, &text, true).await;
+                            }
+
+                            let audio = utterance_audio.take().unwrap_or_else(|error| {
+                                warn!("framing correction audio failed: {error}");
+                                Vec::new()
+                            });
+                            corrected_audio_len = 0;
+                            if let Some(corrector) = corrector.clone() {
+                                let context = recent_context
+                                    .iter()
+                                    .cloned()
+                                    .collect::<Vec<String>>()
+                                    .join("\n")
+                                    .chars()
+                                    .rev()
+                                    .take(1000)
+                                    .collect::<Vec<char>>()
+                                    .into_iter()
+                                    .rev()
+                                    .collect::<String>();
+                                let correction_id = segment_id.clone();
+                                let correction_key = key.clone();
+                                let correction_woom = woom.clone();
+                                let zipformer_text = text.clone();
+                                if !audio.is_empty() {
+                                    tokio::spawn(async move {
+                                        match corrector.transcribe(audio, &context).await {
+                                            Ok(corrected)
+                                                if !corrected.is_empty()
+                                                    && corrected != zipformer_text =>
+                                            {
+                                                info!("second-pass model revised a finalized caption");
+                                                post_caption(
+                                                    &correction_woom,
+                                                    &correction_key,
+                                                    &correction_id,
+                                                    &corrected,
+                                                    true,
+                                                )
+                                                .await;
+                                            }
+                                            Ok(_) => {}
+                                            Err(error) => {
+                                                warn!("caption correction failed: {error:#}");
+                                            }
+                                        }
+                                    });
+                                }
+                                if !text.is_empty() {
+                                    recent_context.push_back(text.clone());
+                                    if recent_context.len() > 2 {
+                                        recent_context.pop_front();
+                                    }
+                                }
+                            }
+                            segment_id = new_segment_id();
                         }
-                        Err(error) => {
-                            warn!("STT start failed, reconnecting: {error:#}");
-                            schedule_reconnect(&mut stt_tx, &mut stt_rx, &mut stt_backoff, &mut reconnect_at);
+                        ServerMessage::Error { message } => {
+                            warn!("STT server error: {message}");
                         }
+                        ServerMessage::Unknown => debug!("ignoring unknown STT server message"),
                     },
-                    Err(error) => {
-                        warn!("STT connect failed, retrying: {error:#}");
-                        schedule_reconnect(&mut stt_tx, &mut stt_rx, &mut stt_backoff, &mut reconnect_at);
-                    }
                 }
             }
             _ = poll_sleep(&mut flush_at), if flush_at.is_some() => {
@@ -292,9 +216,12 @@ async fn run_inner(
                 // Paraformer is offline: each pass revises the complete audio
                 // prefix accumulated for the current Zipformer utterance.
                 // Only launch when at least one new second of audio arrived.
-                if utterance_pcm.len() >= corrected_audio_len.saturating_add(PCM_CHUNK_BYTES * 10) {
-                    corrected_audio_len = utterance_pcm.len();
-                    let audio = utterance_pcm.clone();
+                if utterance_audio.samples() >= corrected_audio_len.saturating_add(u64::from(SAMPLE_RATE)) {
+                    corrected_audio_len = utterance_audio.samples();
+                    let audio = match utterance_audio.snapshot() {
+                        Ok(audio) => audio,
+                        Err(error) => { warn!("framing correction audio failed: {error}"); continue; }
+                    };
                     let context = recent_context.iter().cloned().collect::<Vec<String>>().join("\n");
                     let correction_id = segment_id.clone();
                     let correction_key = key.clone();
@@ -319,26 +246,9 @@ async fn run_inner(
         }
     }
 
-    // Graceful shutdown: flush the tail of buffered audio, say goodbye to the
-    // STT server, hang up the WHEP session.
-    if let Some(tx) = stt_tx.as_mut() {
-        if let Some(remaining) = chunker.flush() {
-            let _ = tx.send_pcm(&remaining).await;
-        }
-        let _ = tx.stop().await;
-        let _ = tx.close().await;
-    }
+    let _ = input_task.await;
     subscriber.shutdown().await;
     info!("caption pipeline stopped");
-}
-
-async fn next_stt_message(
-    stt_rx: &mut Option<Box<dyn SttReceiver>>,
-) -> anyhow::Result<Option<ServerMessage>> {
-    match stt_rx.as_mut() {
-        Some(rx) => rx.next().await,
-        None => std::future::pending().await,
-    }
 }
 
 async fn poll_sleep(sleep_opt: &mut SleepOpt) {
@@ -346,19 +256,6 @@ async fn poll_sleep(sleep_opt: &mut SleepOpt) {
         Some(sleep) => sleep.await,
         None => std::future::pending().await,
     }
-}
-
-fn schedule_reconnect(
-    stt_tx: &mut Option<Box<dyn SttSender>>,
-    stt_rx: &mut Option<Box<dyn SttReceiver>>,
-    backoff: &mut Backoff,
-    reconnect_at: &mut SleepOpt,
-) {
-    *stt_tx = None;
-    *stt_rx = None;
-    let delay = backoff.next_delay();
-    debug!("next STT reconnect attempt in {delay:?}");
-    *reconnect_at = Some(Box::pin(sleep(delay)));
 }
 
 /// WHEP subscribe with exponential backoff until success or cancellation.

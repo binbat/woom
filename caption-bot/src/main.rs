@@ -8,7 +8,9 @@
 
 mod audio;
 mod speaker;
+mod speech;
 mod stt;
+mod vad;
 mod whep;
 mod woom;
 
@@ -51,6 +53,8 @@ pub struct Config {
     pub corrector_fallback_url: Option<String>,
     /// Interval for provisional prefix corrections; zero disables them.
     pub correction_interval: Duration,
+    /// Local speech detection and idle-session suppression.
+    pub vad: vad::VadConfig,
 }
 
 impl Config {
@@ -80,6 +84,7 @@ impl Config {
                 "CAPTION_CORRECTION_INTERVAL_MS",
                 0,
             )?),
+            vad: vad::VadConfig::from_env()?,
         })
     }
 }
@@ -156,6 +161,8 @@ async fn main() -> ExitCode {
         poll_interval = ?cfg.poll_interval,
         caption_min_interval = ?cfg.caption_min_interval,
         caption_correction = cfg.corrector_url.is_some(),
+        vad_enabled = cfg.vad.enabled,
+        vad_silence_ms = cfg.vad.silence.as_millis(),
         "woom-caption starting"
     );
     match supervise(Arc::new(cfg)).await {
