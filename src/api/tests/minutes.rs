@@ -75,6 +75,13 @@ pub(super) async fn spawn_minutes_upstream(status: StatusCode) -> (TestServer, M
 }
 
 async fn spawn_app_with_minutes(minutes_url: Option<&str>) -> (TestServer, AppState) {
+    spawn_app_with_providers(minutes_url, None).await
+}
+
+async fn spawn_app_with_providers(
+    minutes_url: Option<&str>,
+    fallback_url: Option<&str>,
+) -> (TestServer, AppState) {
     let cfg = Config {
         secret: TEST_SECRET.to_string(),
         port: "0".to_string(),
@@ -82,9 +89,24 @@ async fn spawn_app_with_minutes(minutes_url: Option<&str>) -> (TestServer, AppSt
         live777_token: "upstream-token".to_string(),
         log_read_token: None,
         caption_token: Some(TEST_CAPTION_TOKEN.to_string()),
-        minutes_url: minutes_url.map(str::to_string),
-        minutes_model: minutes_url.map(|_| TEST_MINUTES_MODEL.to_string()),
-        minutes_api_key: minutes_url.map(|_| TEST_MINUTES_API_KEY.to_string()),
+        ai: woom_ai::Config {
+            minutes_url: minutes_url.map(str::to_string),
+            minutes_model: minutes_url.map(|_| TEST_MINUTES_MODEL.to_string()),
+            minutes_api_key: minutes_url.map(|_| TEST_MINUTES_API_KEY.to_string()),
+            asr_model: "qwen3-asr-flash".to_string(),
+            minutes_fallback_url: fallback_url.map(str::to_string),
+            minutes_fallback_model: fallback_url.map(|_| "fallback-model".to_string()),
+            minutes_fallback_api_key: fallback_url.map(|_| "fallback-api-key".to_string()),
+            caption_stt_provider: woom_ai::CaptionSttProvider::Qwen,
+            realtime_asr_model: "fun-asr-realtime".to_string(),
+            realtime_asr_ws_url: None,
+            caption_stt_fallback_ws_url: None,
+            caption_correction_model: "qwen3-asr-flash".to_string(),
+            corrector_url: None,
+            ..woom_ai::Config::default()
+        },
+        ai_url: None,
+        ai_token: None,
         admin_user: None,
         admin_password: None,
         events_cable: false,
@@ -93,6 +115,76 @@ async fn spawn_app_with_minutes(minutes_url: Option<&str>) -> (TestServer, AppSt
     let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
     let server = serve(router(state.clone())).await;
     (server, state)
+}
+
+#[tokio::test]
+async fn minutes_falls_back_when_primary_provider_fails() {
+    let (primary, primary_mock) = spawn_minutes_upstream(StatusCode::BAD_GATEWAY).await;
+    let (fallback, fallback_mock) = spawn_minutes_upstream(StatusCode::OK).await;
+    let primary_url = format!("{}/v1", primary.origin);
+    let fallback_url = format!("{}/v1", fallback.origin);
+    let (server, _) = spawn_app_with_providers(Some(&primary_url), Some(&fallback_url)).await;
+    let client = reqwest::Client::new();
+    let archived = archived_meeting(&client, &server, true).await;
+
+    let response = bearer(
+        post_minutes(&client, &server, &archived.room_id, &archived.meeting_no),
+        &archived.owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["minutes"],
+        MINUTES_MARKDOWN
+    );
+    assert_eq!(primary_mock.requests.lock().unwrap().len(), 1);
+    assert_eq!(fallback_mock.requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        fallback_mock.requests.lock().unwrap()[0].0,
+        "Bearer fallback-api-key"
+    );
+
+    server.task.abort();
+    primary.task.abort();
+    fallback.task.abort();
+}
+
+#[tokio::test]
+async fn minutes_use_the_transcript_regenerated_from_recordings_when_available() {
+    let (upstream, mock) = spawn_minutes_upstream(StatusCode::OK).await;
+    let base_url = format!("{}/v1", upstream.origin);
+    let (server, state) = spawn_app_with_minutes(Some(&base_url)).await;
+    let client = reqwest::Client::new();
+    let meeting = archived_meeting(&client, &server, true).await;
+    state
+        .store
+        .update_audio_transcription(
+            &meeting.room_id,
+            &meeting.meeting_no,
+            "completed",
+            Some("speaker: regenerated from the audio".to_string()),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let response = bearer(
+        post_minutes(&client, &server, &meeting.room_id, &meeting.meeting_no),
+        &meeting.owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::OK);
+    let requests = mock.requests.lock().unwrap();
+    let prompt = requests[0].1["messages"][1]["content"].as_str().unwrap();
+    assert!(prompt.contains("regenerated from the audio"));
+    assert!(!prompt.contains("draft in progress"));
+
+    server.task.abort();
+    upstream.task.abort();
 }
 
 pub(super) struct ArchivedMeeting {
@@ -182,6 +274,79 @@ fn post_cleanup(
         "{}/room/{room_id}/records/{meeting_no}/cleanup",
         server.origin
     ))
+}
+
+fn post_audio_transcription(
+    client: &reqwest::Client,
+    server: &TestServer,
+    room_id: &str,
+    meeting_no: &str,
+    force: bool,
+) -> RequestBuilder {
+    client.post(format!(
+        "{}/room/{room_id}/records/{meeting_no}/transcription{}",
+        server.origin,
+        if force { "?force=true" } else { "" }
+    ))
+}
+
+#[tokio::test]
+async fn audio_transcription_requires_provider_record_and_participant_access() {
+    let client = reqwest::Client::new();
+    let (disabled_server, _) = spawn_app_with_minutes(None).await;
+    let disabled_meeting = archived_meeting(&client, &disabled_server, true).await;
+    let disabled = bearer(
+        post_audio_transcription(
+            &client,
+            &disabled_server,
+            &disabled_meeting.room_id,
+            &disabled_meeting.meeting_no,
+            false,
+        ),
+        &disabled_meeting.owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(disabled.status(), ReqwestStatus::NOT_FOUND);
+
+    let (upstream, _) = spawn_minutes_upstream(StatusCode::OK).await;
+    let base_url = format!("{}/v1", upstream.origin);
+    let (server, _) = spawn_app_with_minutes(Some(&base_url)).await;
+    let meeting = archived_meeting(&client, &server, true).await;
+    let forbidden = bearer(
+        post_audio_transcription(
+            &client,
+            &server,
+            &meeting.room_id,
+            &meeting.meeting_no,
+            false,
+        ),
+        &meeting.outsider,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(forbidden.status(), ReqwestStatus::FORBIDDEN);
+
+    let no_recordings = bearer(
+        post_audio_transcription(
+            &client,
+            &server,
+            &meeting.room_id,
+            &meeting.meeting_no,
+            false,
+        ),
+        &meeting.owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(no_recordings.status(), ReqwestStatus::BAD_REQUEST);
+
+    disabled_server.task.abort();
+    upstream.task.abort();
+    server.task.abort();
 }
 
 #[tokio::test]
@@ -640,4 +805,47 @@ fn transcript_chunks_keep_oversized_lines_whole_and_handle_empty_input() {
     assert_eq!(chunks, vec!["intro", long.as_str(), "outro"]);
     assert_eq!(transcript_chunks("", 10), vec![""]);
     assert_eq!(transcript_chunks("single", 3), vec!["single"]);
+}
+
+#[tokio::test]
+async fn minutes_use_independent_ai_service_without_provider_keys_in_woom() {
+    let (provider, mock) = spawn_minutes_upstream(StatusCode::OK).await;
+    let ai_token = "independent-ai-token-0123456789abcdef";
+    let engine = woom_ai::Engine::new(woom_ai::Config {
+        minutes_url: Some(format!("{}/v1", provider.origin)),
+        minutes_model: Some(TEST_MINUTES_MODEL.into()),
+        minutes_api_key: Some(TEST_MINUTES_API_KEY.into()),
+        ..woom_ai::Config::default()
+    });
+    let ai = serve(woom_ai::router(engine, ai_token.into()).unwrap()).await;
+    let mut cfg = test_config("http://127.0.0.1:9");
+    cfg.caption_token = Some(TEST_CAPTION_TOKEN.into());
+    cfg.ai_url = Some(ai.origin.clone());
+    cfg.ai_token = Some(ai_token.into());
+    assert!(cfg.ai.minutes_api_key.is_none());
+    let server = serve(router(AppState::new(
+        Arc::new(Store::memory()),
+        crate::events::new_bus(),
+        cfg,
+    )))
+    .await;
+    let client = reqwest::Client::new();
+    let archived = archived_meeting(&client, &server, true).await;
+    let response = bearer(
+        post_minutes(&client, &server, &archived.room_id, &archived.meeting_no),
+        &archived.owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["minutes"],
+        MINUTES_MARKDOWN
+    );
+    assert_eq!(mock.requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        mock.requests.lock().unwrap()[0].0,
+        format!("Bearer {TEST_MINUTES_API_KEY}")
+    );
 }

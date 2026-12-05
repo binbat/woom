@@ -1,8 +1,8 @@
 [package]
-name = "woom-caption"
+name = "woom-media"
 version = "0.1.0"
 edition = "2021"
-description = "Caption bot for WOOM: subscribes to participant audio via WHEP from Live777, transcribes it with a streaming STT server, and posts caption segments back to WOOM"
+description = "WOOM media worker: WHEP audio acquisition, VAD and AI transport"
 license = "MIT"
 
 # Standalone workspace: this crate is not part of the parent repository's
@@ -13,13 +13,14 @@ license = "MIT"
 anyhow = "1"
 async-trait = "0.1"
 futures-util = "0.3"
+earshot = "2"
 opus = "0.4"
+woom-audio = { path = "../crates/woom-audio" }
 reqwest = { version = "0.13", default-features = false, features = [
   "json",
   "rustls",
 ] }
 rtc = "0.21.1"
-rubato = "5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -29,3 +30,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 webrtc = { version = "0.21.1", features = ["runtime-tokio"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

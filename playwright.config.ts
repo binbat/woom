@@ -1,6 +1,9 @@
 import { defineConfig, devices } from '@playwright/test'
 
 const baseURL = process.env.E2E_BASE_URL || 'http://localhost:4000'
+const e2ePort =
+  new URL(baseURL).port ||
+  (new URL(baseURL).protocol === 'https:' ? '443' : '80')
 
 // WebRTC flags learned from https://github.com/binbat/live777 browser tests:
 // fake media devices + auto-accept permission + autoplay without gesture.
@@ -45,6 +48,7 @@ export default defineConfig({
     reuseExistingServer: process.env.E2E_REUSE_SERVER === 'true',
     timeout: 30_000,
     env: {
+      PORT: e2ePort,
       SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
       LOG_READ_TOKEN: 'e2e-log-reader-9f6c2a84d17b43e0a5c98f21e6d04b7a',
       CAPTION_TOKEN: 'e2e-caption-9f6c2a84d17b43e0a5c98f21e6d04b7a',

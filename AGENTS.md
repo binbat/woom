@@ -31,14 +31,18 @@ WOOM is a self-hosted meeting service built on the
   events when full — loss converges via the full-state snapshots. Live-subtitle `caption`
   events share the same revision counter: partial segments are ephemeral,
   final segments persist per meeting (capped at 2000) and archive into
-  records. Records also cache LLM artifacts generated from the transcript:
-  `minutes` and `polishedTranscript` (`POST .../records/{no}/minutes` and
-  `/cleanup`, `?force=true` regenerates).
+  records. Records also cache LLM artifacts and background ASR generated from
+  recorded audio: `minutes`, `polishedTranscript`, and `audioTranscript`
+  (`POST .../records/{no}/minutes`, `/cleanup`, and `/transcription`). Audio
+  transcription runs in a background task, extracts Live777 DASH Opus packets
+  with `mp4-atom` and remuxes 25-second Ogg/Opus chunks in Rust, uses Qwen with
+  DeepSeek fallback (no local decoder or ffmpeg), and persists task status; minutes
+  and cleanup prefer it when present. `?force=true` regenerates cached text.
 - `src/store.rs` — Atomic domain commands and a single-process durable JSON
   store. Rooms, meeting instances, participants, chat, final caption
   segments and archived records are persisted with clone-on-write and
-  atomic file replacement. The data file is versioned (currently 3);
-  version 1 and 2 files are migrated on open. Presence is ephemeral with a
+  atomic file replacement. The data file is versioned (currently 4);
+  versions 1–3 are migrated on open. Presence is ephemeral with a
   45s TTL; participant offline reclamation uses a separate 24h TTL.
   `DATA_FILE=:memory:` is available for tests. Do not run multiple
   processes against one JSON file.
@@ -46,14 +50,15 @@ WOOM is a self-hosted meeting service built on the
   contain at least 32 bytes. Other variables: `PORT` 4000, `LIVE777_URL`,
   `LIVE777_TOKEN`, `DATA_FILE` (default `./data/woom.json`), optional
   `LOG_READ_TOKEN` for admin-only diagnostic export, optional
-  `CAPTION_TOKEN` enabling the caption-bot API, optional
+  `CAPTION_TOKEN` enabling the woom-media API, optional
   `EVENTS_CABLE` (unset/empty/`0`/`false` = off) dual-pushing room events
   over a Live777 cable datachannel (requires the cable messages API, on
   live777 main until 0.11.0 releases), and optional
-  `MINUTES_URL`/`MINUTES_MODEL`/`MINUTES_API_KEY` enabling LLM meeting
-  minutes through any OpenAI-compatible endpoint, and optional paired
-  `ADMIN_USER` + `ADMIN_PASSWORD` enabling the admin console. Never log
-  secrets, JWTs, SSE ticket query strings or room passwords.
+  `WOOM_AI_URL`/`WOOM_AI_TOKEN` selecting the independent AI service. Provider
+  configuration lives in `woom-ai::Config`; without a URL the same library runs
+  bundled, with native inference disabled. Optional paired `ADMIN_USER` and
+  `ADMIN_PASSWORD` enable the admin console. Never log secrets, JWTs, SSE ticket
+  query strings or room passwords.
 - Admin console: `/admin` (SPA page) + `/api/admin/*` (API), both 404 while
   unset. Login exchanges the configured credentials for a 12h admin JWT
   (`AdminClaims` with `adm`), checked by a dedicated `admin_auth` middleware;
@@ -106,20 +111,31 @@ WOOM is a self-hosted meeting service built on the
 - `static/` — WebApp build output embedded into the Rust binary via rust-embed
   (`src/spa.rs`). `static/dist` is produced by `npm run build` and must exist
   before compiling.
-- `caption-bot/` — Standalone Rust crate (own workspace and lockfile) building
-  `woom-caption`, the live-captions worker. It polls `GET /caption/streams`
-  (static `CAPTION_TOKEN` bearer, never a user JWT), WHEP-subscribes each
-  speaker's audio directly from Live777 (bypassing the WOOM proxy, which
-  requires participant auth), decodes Opus to 16 kHz PCM, streams it to an
-  external streaming-STT server over WebSocket
-  (`caption-bot/scripts/sherpa_ws_server.py` is the reference server), and
-  posts partial/final segments to `POST /room/{id}/caption`. The WebApp
-  overlay lives in `webapp/components/captions.vue`. The Opus dependency is
-  vendored (built via cmake, statically linked — no system libopus needed).
-  The bot and the reference STT server have their own Dockerfiles and a
-  `captions` compose profile. Biome/ESLint exclude `caption-bot/`; format,
-  lint and test it with cargo inside that directory.
-- `tests/` — Playwright E2E tests, see below.
+- `woom-media/` — Separate Rust workspace/binary, renamed from caption-bot.
+  Polls caption streams with CAPTION_TOKEN, WHEP-subscribes directly to Live777,
+  uses Earshot VAD on a decoded side copy, streams original Ogg/Opus through
+  WOOM's authenticated `/caption/asr`, and posts captions. VAD defaults to
+  300 ms pre-roll, 64 ms onset and 800 ms silence. Speech tasks buffer up to
+  10 seconds while connecting/flushing. Provider keys and model logic are absent.
+  Revised events reuse the same segment ID and release deferred translation;
+  disconnect recovery releases pending original finals. Opus is vendored via
+  CMake. Run cargo fmt, Clippy and tests in this separate workspace.
+- `woom-ai/` — Separate Rust workspace owning AI providers, correction audio
+  buffering and orchestration. `serve` exposes authenticated HTTP/WS on 6005;
+  optional `local-speech` feature enables native sherpa-onnx `streaming` (6006)
+  and `corrector` (6007). Main WOOM depends on it without native features.
+  Supports Qwen, DeepSeek fallback and native Ollama text generation. Default
+  correction is full offline int8 Paraformer-zh; corrections run once per final,
+  reuse segment IDs and finish before translation. Optional local Qwen Python
+  scripts live here. Native services need neither Python nor FFmpeg. Local
+  model ports are trusted-network interfaces; gateway routes require AI token.
+  Run fmt, Clippy, default and no-default-feature tests separately. See README
+  for API, environment variables and opt-in real-model tests.
+- `crates/woom-audio/` — Shared pure Rust Opus duration parsing, Ogg streaming
+  muxing/validation and bounded utterance buffers. The root Rust workspace
+  includes this crate; woom-media depends on it via a path and its Docker
+  build context must be the repository root.
+- `tests/` — Playwright E2E tests and synthetic audio fixtures, see below.
 
 ## Build and run
 
@@ -140,9 +156,8 @@ make                   # WebApp -> static/dist, then cargo build --release --loc
 Keep `SECRET` stable across restarts. Docker uses `/data/woom.json` and expects
 a persistent `/data` volume. See README for Live777 networking and upgrades.
 The caption bot is optional and builds separately: `cargo run` inside
-`caption-bot/` (needs cmake for the vendored Opus build and a running STT
-server), or `docker compose --profile captions up -d --build`; see
-`caption-bot/README.md`.
+`woom-media/` (needs CMake and a running WOOM AI gateway), or `docker compose --profile captions up -d --build`; see
+`woom-media/README.md`.
 
 ## Testing
 
@@ -182,7 +197,7 @@ E2E conventions:
   indent, trailing commas only when multiline. Use `npm run format` for safe
   fixes and `npm run lint` for all checks; lint is part of `npm run build`.
 - Rust must pass `cargo fmt --check` and
-  `cargo clippy --all-targets -- -D warnings` (root crate; `caption-bot/` is a
+  `cargo clippy --all-targets -- -D warnings` (root crate; `woom-media/` is a
   separate workspace — run the same checks inside it).
 - Commits: Conventional Commits with scope, for example `feat(webapp): ...`,
   `fix(server): ...`, `test(e2e): ...`.

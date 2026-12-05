@@ -1,4 +1,4 @@
-//! Per-speaker caption pipeline: WHEP audio in -> Opus decode/resample ->
+//! Per-speaker caption pipeline: WHEP audio in -> local VAD -> Ogg/Opus framing ->
 //! STT websocket -> caption posts back to WOOM.
 //!
 //! Partial transcripts of one utterance share a segment id and are throttled
@@ -17,22 +17,18 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, info_span, warn, Instrument};
 use uuid::Uuid;
 
-use crate::audio::{Chunker, OpusToPcm};
-use crate::stt::{ServerMessage, SttConnector, SttReceiver, SttSender};
+use crate::speech::{self, InputEvent};
+use crate::stt::{ServerMessage, SttConnector};
 use crate::whep::WhepSubscriber;
 use crate::woom::{CaptionSegment, WoomClient};
 use crate::{Config, SpeakerKey};
 
-/// PCM frame sent to the STT server: 100 ms of 16 kHz mono s16le.
-const PCM_CHUNK_BYTES: usize = 1600 * 2;
-
-const STT_RECONNECT_INITIAL: Duration = Duration::from_millis(500);
-const STT_RECONNECT_MAX: Duration = Duration::from_secs(10);
 const WHEP_CONNECT_INITIAL: Duration = Duration::from_secs(1);
 const WHEP_CONNECT_MAX: Duration = Duration::from_secs(15);
 
 type SleepOpt = Option<Pin<Box<Sleep>>>;
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     cfg: Arc<Config>,
     key: SpeakerKey,
@@ -52,6 +48,7 @@ pub async fn run(
         .await;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_inner(
     cfg: Arc<Config>,
     key: SpeakerKey,
@@ -62,169 +59,82 @@ async fn run_inner(
     let Some(mut subscriber) = connect_whep_loop(&cfg, &key.user_id, &cancel).await else {
         return;
     };
-    let mut decoder = match OpusToPcm::new() {
-        Ok(decoder) => decoder,
-        Err(error) => {
-            warn!("audio pipeline init failed, giving up: {error:#}");
-            subscriber.shutdown().await;
-            return;
-        }
-    };
     info!("caption pipeline started");
 
-    let mut chunker = Chunker::new(PCM_CHUNK_BYTES);
     let mut throttle = PartialThrottle::new(cfg.caption_min_interval);
     let mut segment_id = new_segment_id();
-
-    let mut stt_tx: Option<Box<dyn SttSender>> = None;
-    let mut stt_rx: Option<Box<dyn SttReceiver>> = None;
-    let mut stt_backoff = Backoff::new(STT_RECONNECT_INITIAL, STT_RECONNECT_MAX);
-    // Arm an immediate first connect attempt.
-    let mut reconnect_at: SleepOpt = Some(Box::pin(sleep(Duration::ZERO)));
+    let (_, empty_rx) = tokio::sync::mpsc::channel(1);
+    let audio = std::mem::replace(&mut subscriber.audio_rx, empty_rx);
+    let (mut input, input_task) =
+        match speech::spawn(audio, stt, cfg.vad, cancel, subscriber.cancel_token()) {
+            Ok(input) => input,
+            Err(error) => {
+                warn!("could not initialize speech detection: {error:#}");
+                subscriber.shutdown().await;
+                return;
+            }
+        };
     let mut flush_at: SleepOpt = None;
-    let mut decode_errors = 0u64;
-
-    let whep_cancel = subscriber.cancel_token();
 
     loop {
         tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                debug!("pipeline cancelled");
-                break;
-            }
-            _ = whep_cancel.cancelled() => {
-                info!("WHEP session ended, terminating pipeline");
-                break;
-            }
-            packet = subscriber.audio_rx.recv() => {
-                let Some(payload) = packet else {
-                    info!("WHEP audio channel closed");
-                    break;
-                };
-                match decoder.process(&payload) {
-                    Ok(pcm) => {
-                        decode_errors = 0;
-                        for chunk in chunker.push(&pcm) {
-                            if let Some(tx) = stt_tx.as_mut() {
-                                if let Err(error) = tx.send_pcm(&chunk).await {
-                                    warn!("STT send failed, reconnecting: {error:#}");
-                                    schedule_reconnect(
-                                        &mut stt_tx,
-                                        &mut stt_rx,
-                                        &mut stt_backoff,
-                                        &mut reconnect_at,
-                                    );
-                                }
-                            }
-                        }
+            event = input.recv() => {
+                match event {
+                    None => break,
+                    Some(InputEvent::Reset) => {
+                        throttle.on_final();
+                        flush_at = None;
+                        segment_id = new_segment_id();
                     }
-                    Err(error) => {
-                        decode_errors += 1;
-                        if decode_errors <= 3 || decode_errors.is_multiple_of(100) {
-                            warn!("Opus decode failed ({decode_errors} packets so far): {error:#}");
-                        } else {
-                            debug!("Opus decode failed: {error:#}");
-                        }
-                    }
-                }
-            }
-            message = next_stt_message(&mut stt_rx), if stt_rx.is_some() => {
-                match message {
-                    Ok(Some(ServerMessage::Ready)) => debug!("STT session ready"),
-                    Ok(Some(ServerMessage::Partial { text })) => {
-                        if !text.trim().is_empty() {
-                            match throttle.on_partial(text, Instant::now()) {
-                                Some(text) => {
-                                    flush_at = None;
-                                    post_caption(&woom, &key, &segment_id, &text, false).await;
-                                }
-                                None => {
-                                    if flush_at.is_none() {
-                                        if let Some(delay) = throttle.flush_after(Instant::now()) {
-                                            flush_at = Some(Box::pin(sleep(delay)));
+                    Some(InputEvent::Transcript(message)) => match message {
+                        ServerMessage::Ready | ServerMessage::Done => debug!("STT session ready"),
+                        ServerMessage::Partial { text, segment_id: id } => {
+                            if let Some(id)=id {segment_id=id;}
+                            if !text.trim().is_empty() {
+                                match throttle.on_partial(text, Instant::now()) {
+                                    Some(text) => {
+                                        flush_at = None;
+                                        post_caption(&woom, &key, &segment_id, &text, false, false).await;
+                                    }
+                                    None => {
+                                        if flush_at.is_none() {
+                                            if let Some(delay) = throttle.flush_after(Instant::now()) {
+                                                flush_at = Some(Box::pin(sleep(delay)));
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    Ok(Some(ServerMessage::Final { text })) => {
-                        throttle.on_final();
-                        flush_at = None;
-                        if text.trim().is_empty() {
-                            debug!("ignoring empty final transcript");
-                        } else {
-                            post_caption(&woom, &key, &segment_id, &text, true).await;
+                        ServerMessage::Final { text, segment_id: id, defer_translation } => {
+                            throttle.on_final();flush_at=None;
+                            let id=id.unwrap_or_else(||segment_id.clone());
+                            if !text.trim().is_empty(){post_caption(&woom,&key,&id,text.trim(),true,defer_translation).await;}
+                            segment_id=new_segment_id();
                         }
-                        segment_id = new_segment_id();
-                    }
-                    Ok(Some(ServerMessage::Error { message })) => {
-                        warn!("STT server error: {message}");
-                    }
-                    Ok(Some(ServerMessage::Unknown)) => {
-                        debug!("ignoring unknown STT server message");
-                    }
-                    Ok(None) => {
-                        warn!("STT connection closed, reconnecting");
-                        schedule_reconnect(&mut stt_tx, &mut stt_rx, &mut stt_backoff, &mut reconnect_at);
-                    }
-                    Err(error) => {
-                        warn!("STT receive failed, reconnecting: {error:#}");
-                        schedule_reconnect(&mut stt_tx, &mut stt_rx, &mut stt_backoff, &mut reconnect_at);
-                    }
-                }
-            }
-            _ = poll_sleep(&mut reconnect_at), if reconnect_at.is_some() => {
-                reconnect_at = None;
-                match stt.connect().await {
-                    Ok((mut tx, rx)) => match tx.start().await {
-                        Ok(()) => {
-                            info!("STT session connected");
-                            stt_tx = Some(tx);
-                            stt_rx = Some(rx);
-                            stt_backoff.reset();
+                        ServerMessage::Revised { text, segment_id: id } => {
+                            if !text.trim().is_empty(){post_caption(&woom,&key,&id,text.trim(),true,false).await;}
                         }
-                        Err(error) => {
-                            warn!("STT start failed, reconnecting: {error:#}");
-                            schedule_reconnect(&mut stt_tx, &mut stt_rx, &mut stt_backoff, &mut reconnect_at);
+                        ServerMessage::Error { message } => {
+                            warn!("STT server error: {message}");
                         }
+                        ServerMessage::Unknown => debug!("ignoring unknown STT server message"),
                     },
-                    Err(error) => {
-                        warn!("STT connect failed, retrying: {error:#}");
-                        schedule_reconnect(&mut stt_tx, &mut stt_rx, &mut stt_backoff, &mut reconnect_at);
-                    }
                 }
             }
             _ = poll_sleep(&mut flush_at), if flush_at.is_some() => {
                 flush_at = None;
                 if let Some(text) = throttle.flush(Instant::now()) {
-                    post_caption(&woom, &key, &segment_id, &text, false).await;
+                    post_caption(&woom, &key, &segment_id, &text, false, false).await;
                 }
             }
+
         }
     }
 
-    // Graceful shutdown: flush the tail of buffered audio, say goodbye to the
-    // STT server, hang up the WHEP session.
-    if let Some(tx) = stt_tx.as_mut() {
-        if let Some(remaining) = chunker.flush() {
-            let _ = tx.send_pcm(&remaining).await;
-        }
-        let _ = tx.stop().await;
-        let _ = tx.close().await;
-    }
+    let _ = input_task.await;
     subscriber.shutdown().await;
     info!("caption pipeline stopped");
-}
-
-async fn next_stt_message(
-    stt_rx: &mut Option<Box<dyn SttReceiver>>,
-) -> anyhow::Result<Option<ServerMessage>> {
-    match stt_rx.as_mut() {
-        Some(rx) => rx.next().await,
-        None => std::future::pending().await,
-    }
 }
 
 async fn poll_sleep(sleep_opt: &mut SleepOpt) {
@@ -232,19 +142,6 @@ async fn poll_sleep(sleep_opt: &mut SleepOpt) {
         Some(sleep) => sleep.await,
         None => std::future::pending().await,
     }
-}
-
-fn schedule_reconnect(
-    stt_tx: &mut Option<Box<dyn SttSender>>,
-    stt_rx: &mut Option<Box<dyn SttReceiver>>,
-    backoff: &mut Backoff,
-    reconnect_at: &mut SleepOpt,
-) {
-    *stt_tx = None;
-    *stt_rx = None;
-    let delay = backoff.next_delay();
-    debug!("next STT reconnect attempt in {delay:?}");
-    *reconnect_at = Some(Box::pin(sleep(delay)));
 }
 
 /// WHEP subscribe with exponential backoff until success or cancellation.
@@ -283,12 +180,15 @@ async fn post_caption(
     segment_id: &str,
     text: &str,
     is_final: bool,
+    defer_translation: bool,
 ) {
     let segment = CaptionSegment {
         id: segment_id.to_string(),
         user_id: key.user_id.clone(),
         text: text.to_string(),
+        translations: std::collections::HashMap::new(),
         is_final,
+        defer_translation,
     };
     if let Err(error) = woom.post_caption(&key.room_id, &segment).await {
         warn!(is_final, "posting caption failed (dropped): {error:#}");

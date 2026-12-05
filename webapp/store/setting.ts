@@ -13,6 +13,8 @@ type MeetingLayout = 'auto' | 'grid' | 'speaker'
 interface SettingState {
   layout: MeetingLayout
   language: Locale
+  captionLanguage: Locale
+  captionTranslationEnabled: boolean
   theme: Theme
   virtualBackground: VirtualBackgroundId
   videoResolution: string
@@ -23,6 +25,8 @@ interface SettingState {
 const defaultState = (): SettingState => ({
   layout: 'auto',
   language: 'en',
+  captionLanguage: 'en',
+  captionTranslationEnabled: false,
   theme: 'dark',
   virtualBackground: 'studio',
   videoResolution: '480',
@@ -51,6 +55,10 @@ function load(): SettingState {
         ? stored.layout
         : 'auto',
       language: normalizeLocale(stored.language),
+      captionLanguage: normalizeLocale(
+        stored.captionLanguage ?? stored.language
+      ),
+      captionTranslationEnabled: stored.captionTranslationEnabled === true,
       theme,
       virtualBackground,
     }
@@ -91,6 +99,8 @@ watch(
         JSON.stringify({
           layout: s.layout,
           language: s.language,
+          captionLanguage: s.captionLanguage,
+          captionTranslationEnabled: s.captionTranslationEnabled,
           theme: s.theme,
           virtualBackground: s.virtualBackground,
           videoResolution: s.videoResolution,

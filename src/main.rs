@@ -1,5 +1,6 @@
 mod api;
 mod cable;
+mod caption_ai;
 mod config;
 mod events;
 mod helper;
@@ -7,8 +8,10 @@ mod log;
 mod model;
 mod proxy;
 mod recorder;
+mod recording_audio;
 mod spa;
 mod store;
+mod transcription;
 
 use std::sync::Arc;
 

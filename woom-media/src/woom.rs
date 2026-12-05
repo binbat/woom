@@ -40,6 +40,8 @@ pub struct RoomSpeakers {
     pub room_id: String,
     #[serde(default)]
     pub speakers: Vec<SpeakerInfo>,
+    #[serde(default)]
+    pub translation_languages: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -57,7 +59,12 @@ pub struct CaptionSegment {
     pub id: String,
     pub user_id: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub translations: std::collections::HashMap<String, String>,
     pub is_final: bool,
+    /// Suppress translation until the second-pass result is submitted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub defer_translation: bool,
 }
 
 impl WoomClient {
@@ -132,10 +139,11 @@ mod tests {
 
     #[test]
     fn parses_caption_streams_contract_example() {
-        let body = r#"{"rooms":[{"roomId":"123-456-789","speakers":[{"userId":"<uuid>","name":"Alice"}]}]}"#;
+        let body = r#"{"rooms":[{"roomId":"123-456-789","speakers":[{"userId":"<uuid>","name":"Alice"}],"translationLanguages":["en","zh-CN"]}]}"#;
         let streams: CaptionStreams = serde_json::from_str(body).unwrap();
         assert_eq!(streams.rooms.len(), 1);
         assert_eq!(streams.rooms[0].room_id, "123-456-789");
+        assert_eq!(streams.rooms[0].translation_languages, ["en", "zh-CN"]);
         assert_eq!(
             streams.rooms[0].speakers,
             vec![SpeakerInfo {
@@ -152,6 +160,7 @@ mod tests {
         let streams: CaptionStreams =
             serde_json::from_str(r#"{"rooms":[{"roomId":"r1"}]}"#).unwrap();
         assert!(streams.rooms[0].speakers.is_empty());
+        assert!(streams.rooms[0].translation_languages.is_empty());
     }
 
     #[test]
@@ -160,7 +169,9 @@ mod tests {
             id: "segment-id".to_string(),
             user_id: "user-1".to_string(),
             text: "hello".to_string(),
+            translations: std::collections::HashMap::new(),
             is_final: true,
+            defer_translation: false,
         };
         let json = serde_json::to_value(&segment).unwrap();
         assert_eq!(

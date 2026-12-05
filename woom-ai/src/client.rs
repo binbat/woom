@@ -1,0 +1,187 @@
+use crate::{
+    service::{TextRequest, TranslationRequest},
+    Config, Engine,
+};
+use axum::extract::ws::{Message, WebSocket};
+use futures_util::{SinkExt, StreamExt};
+use reqwest::multipart::{Form, Part};
+use serde_json::Value;
+use std::time::Duration;
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, Message as Frame},
+};
+
+/// The independent service is preferred. Bundled mode shares exactly the same
+/// provider implementation and preserves existing single-process deployments.
+#[derive(Clone)]
+pub struct Client {
+    backend: Backend,
+    http: reqwest::Client,
+}
+#[derive(Clone)]
+enum Backend {
+    Bundled(Box<Engine>),
+    Remote { url: String, token: String },
+}
+impl Client {
+    pub fn new(config: Config, url: Option<&str>, token: Option<&str>) -> Self {
+        let backend = match url {
+            Some(url) => Backend::Remote {
+                url: url.trim_end_matches('/').to_string(),
+                token: token.unwrap_or_default().to_string(),
+            },
+            None => Backend::Bundled(Box::new(Engine::new(config))),
+        };
+        Self {
+            backend,
+            http: reqwest::Client::new(),
+        }
+    }
+    async fn json(&self, path: &str, body: &impl serde::Serialize) -> Result<String, String> {
+        let Backend::Remote { url, token } = &self.backend else {
+            unreachable!()
+        };
+        let response = self
+            .http
+            .post(format!("{url}{path}"))
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(125))
+            .json(body)
+            .send()
+            .await
+            .map_err(|_| "AI service unavailable")?;
+        Self::response(response).await
+    }
+    async fn response(response: reqwest::Response) -> Result<String, String> {
+        if !response.status().is_success() {
+            return Err("AI service request failed".into());
+        }
+        let body: Value = response
+            .json()
+            .await
+            .map_err(|_| "invalid AI service response")?;
+        body["text"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "AI service response has no text".into())
+    }
+    pub async fn complete(&self, system: &str, user: &str) -> Result<String, String> {
+        match &self.backend {
+            Backend::Bundled(e) => e.complete(system, user).await,
+            _ => {
+                self.json(
+                    "/v1/text/completions",
+                    &TextRequest {
+                        system: system.into(),
+                        user: user.into(),
+                    },
+                )
+                .await
+            }
+        }
+    }
+    pub async fn translate(&self, text: &str, language: &str) -> Result<String, String> {
+        match &self.backend {
+            Backend::Bundled(e) => e.translate(text, language).await,
+            _ => {
+                self.json(
+                    "/v1/translations",
+                    &TranslationRequest {
+                        text: text.into(),
+                        language: language.into(),
+                    },
+                )
+                .await
+            }
+        }
+    }
+    async fn audio(&self, path: &str, ogg: &[u8], context: &str) -> Result<String, String> {
+        let Backend::Remote { url, token } = &self.backend else {
+            unreachable!()
+        };
+        let form = Form::new()
+            .part(
+                "file",
+                Part::bytes(ogg.to_vec())
+                    .file_name("audio.ogg")
+                    .mime_str("audio/ogg")
+                    .map_err(|_| "invalid audio format")?,
+            )
+            .text("context", context.to_string());
+        let response = self
+            .http
+            .post(format!("{url}{path}"))
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(125))
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|_| "AI service unavailable")?;
+        Self::response(response).await
+    }
+    pub async fn correct(&self, ogg: &[u8], context: &str) -> Result<String, String> {
+        match &self.backend {
+            Backend::Bundled(e) => e.correct(ogg, context).await,
+            _ => self.audio("/v1/audio/corrections", ogg, context).await,
+        }
+    }
+    pub async fn transcribe(&self, ogg: &[u8]) -> Result<String, String> {
+        match &self.backend {
+            Backend::Bundled(e) => e.transcribe(ogg).await,
+            _ => self.audio("/v1/audio/transcriptions", ogg, "").await,
+        }
+    }
+    pub async fn serve_asr(&self, mut client: WebSocket) {
+        let Backend::Remote { url, token } = &self.backend else {
+            let Backend::Bundled(engine) = &self.backend else {
+                unreachable!()
+            };
+            crate::stream::serve_asr(client, engine.as_ref().clone()).await;
+            return;
+        };
+        let Ok(mut url) = reqwest::Url::parse(&format!("{url}/v1/asr")) else {
+            return;
+        };
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        if url.set_scheme(scheme).is_err() {
+            return;
+        }
+        let Ok(mut request) = url.as_str().into_client_request() else {
+            return;
+        };
+        let Ok(header) = format!("Bearer {token}").parse() else {
+            return;
+        };
+        request.headers_mut().insert("authorization", header);
+        let connection =
+            tokio::time::timeout(Duration::from_secs(15), connect_async(request)).await;
+        let Ok(Ok((mut upstream, _))) = connection else {
+            let _ = client
+                .send(Message::Text(
+                    r#"{"type":"error","message":"AI service unavailable"}"#.into(),
+                ))
+                .await;
+            return;
+        };
+        loop {
+            tokio::select! {
+                message=client.recv()=>match message{
+                    Some(Ok(Message::Text(s)))=>if upstream.send(Frame::Text(s.to_string().into())).await.is_err(){break},
+                    Some(Ok(Message::Binary(b)))=>if upstream.send(Frame::Binary(b)).await.is_err(){break},
+                    Some(Ok(Message::Ping(b)))=>{let _=client.send(Message::Pong(b)).await;},
+                    Some(Ok(Message::Pong(_)))=>{},
+                    _=>break,
+                },
+                message=upstream.next()=>match message{
+                    Some(Ok(Frame::Text(s)))=>if client.send(Message::Text(s.to_string().into())).await.is_err(){break},
+                    Some(Ok(Frame::Binary(b)))=>if client.send(Message::Binary(b)).await.is_err(){break},
+                    Some(Ok(Frame::Ping(b)))=>{let _=upstream.send(Frame::Pong(b)).await;},
+                    Some(Ok(Frame::Pong(_)))=>{},
+                    _=>break,
+                }
+            }
+        }
+        let _ = upstream.close(None).await;
+    }
+}

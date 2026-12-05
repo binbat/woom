@@ -77,7 +77,8 @@ pub struct Message {
 
 /// One caption segment for a speaker. Partial segments are ephemeral: they
 /// are broadcast over SSE but never persisted. Final segments are persisted
-/// per meeting and archived into the meeting `Record` when it ends.
+/// per meeting and archived into the meeting `Record` when it ends; a later
+/// recognizer pass may revise a final segment with the same id.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Caption {
@@ -85,6 +86,9 @@ pub struct Caption {
     pub user_id: String,
     pub name: String,
     pub text: String,
+    /// Optional live translations keyed by target language code.
+    #[serde(default)]
+    pub translations: std::collections::HashMap<String, String>,
     pub is_final: bool,
     pub ts: i64,
 }
@@ -104,6 +108,9 @@ pub struct CaptionSpeaker {
 pub struct CaptionRoom {
     pub room_id: String,
     pub speakers: Vec<CaptionSpeaker>,
+    /// Unique target languages requested by active participants.
+    #[serde(default)]
+    pub translation_languages: Vec<String>,
 }
 
 /// One participant stream recorded during a meeting via the Live777
@@ -145,4 +152,13 @@ pub struct Record {
     /// Cached LLM-polished transcript; empty means not yet generated.
     #[serde(default)]
     pub polished_transcript: String,
+    /// ASR regenerated from the meeting's recorded audio.
+    #[serde(default)]
+    pub audio_transcript: String,
+    /// idle, processing, completed, failed, or interrupted.
+    #[serde(default)]
+    pub audio_transcription_status: String,
+    /// Safe user-facing error text; provider response bodies are never stored.
+    #[serde(default)]
+    pub audio_transcription_error: String,
 }

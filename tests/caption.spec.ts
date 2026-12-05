@@ -8,6 +8,7 @@ interface CaptionBody {
   userId: string
   text: string
   isFinal: boolean
+  translations?: Record<string, string>
 }
 
 // Server-side transcription endpoint; same shape the caption bot uses
@@ -26,6 +27,83 @@ function postCaption(
 // Live captions: segments arrive over SSE and render as an overlay on the
 // video stage; partial results share an id and revise in place.
 test.describe('live captions', () => {
+  test('shows each participant their selected translation language', async ({
+    browser,
+    request,
+  }) => {
+    const aliceContext = await browser.newContext()
+    const bobContext = await browser.newContext()
+    const alice = await aliceContext.newPage()
+    const bob = await bobContext.newPage()
+
+    try {
+      const roomId = await createMeeting(alice)
+      await joinRoom(alice, 'Alice')
+      const aliceUserId = await getStreamId(alice)
+      await alice.getByTestId('settings-toggle').click()
+      await expect(
+        alice.getByTestId('caption-auto-translate-toggle')
+      ).not.toBeChecked()
+      await alice.getByTestId('caption-auto-translate-toggle').check()
+      await alice.getByTestId('caption-language-select').selectOption('en')
+      await alice.getByTestId('settings-close').click()
+
+      await bob.goto(`/${roomId}`)
+      await bob.getByTestId('join-meeting').click()
+      await joinRoom(bob, 'Bob')
+      await bob.getByTestId('settings-toggle').click()
+      await bob.getByTestId('caption-auto-translate-toggle').check()
+      await bob.getByTestId('caption-language-select').selectOption('zh-CN')
+      await bob.getByTestId('settings-close').click()
+
+      await expect(async () => {
+        const res = await postCaption(request, roomId, {
+          id: 'translated',
+          userId: aliceUserId,
+          text: '你好，世界',
+          isFinal: true,
+          translations: { en: 'Hello, world', 'zh-CN': '你好，世界' },
+        })
+        expect(res.status()).toBe(201)
+        await expect(alice.getByTestId('caption-line')).toContainText(
+          '你好，世界',
+          { timeout: 1_000 }
+        )
+        await expect(alice.getByTestId('caption-translation-en')).toContainText(
+          'Hello, world',
+          { timeout: 1_000 }
+        )
+        await expect(
+          bob.getByTestId('caption-translation-zh-CN')
+        ).toContainText('你好，世界', { timeout: 1_000 })
+      }).toPass({ timeout: 15_000 })
+
+      await expect(alice.getByTestId('caption-translation-en')).toContainText(
+        'Hello, world'
+      )
+      await expect(alice.getByTestId('caption-translation-zh-CN')).toHaveCount(
+        0
+      )
+      await expect(bob.getByTestId('caption-translation-zh-CN')).toContainText(
+        '你好，世界'
+      )
+      await expect(bob.getByTestId('caption-translation-en')).toHaveCount(0)
+
+      await expect
+        .poll(() =>
+          bob.evaluate(
+            () =>
+              JSON.parse(localStorage.getItem('setting-storage') || '{}')
+                .captionLanguage
+          )
+        )
+        .toBe('zh-CN')
+    } finally {
+      await aliceContext.close()
+      await bobContext.close()
+    }
+  })
+
   test('renders, revises in place, and finalizes captions', async ({
     browser,
     request,
@@ -79,6 +157,20 @@ test.describe('live captions', () => {
       await expect(alice.getByTestId('caption-line')).toHaveCount(1)
       await expect(alice.getByTestId('caption-line')).toContainText(
         '你好，世界'
+      )
+
+      // A second-pass recognizer can revise that committed line using the
+      // same id; it must not create a duplicate caption.
+      res = await postCaption(request, roomId, {
+        id: 's1',
+        userId,
+        text: '你好，世界！',
+        isFinal: true,
+      })
+      expect(res.status()).toBe(201)
+      await expect(alice.getByTestId('caption-line')).toHaveCount(1)
+      await expect(alice.getByTestId('caption-line')).toContainText(
+        '你好，世界！'
       )
 
       // a new segment id adds a second line
