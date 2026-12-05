@@ -11,10 +11,8 @@ permissions:
   contents: read
 
 env:
-  # Pinned live777 commit for the e2e live777 server (the cable messages API
-  # used by EVENTS_CABLE is merged but unreleased; no registry image tracks
-  # main). Keep compose.yml in sync.
-  LIVE777_REF: 07a20d211e554c1d5f9394914f011d3eb41a8a22
+  # Pinned live777 main commit after v0.10.2. Keep compose.yml in sync.
+  LIVE777_REF: 7c0639327a6999ca0198858c9698aceeaf72078c
 
 jobs:
   rust:

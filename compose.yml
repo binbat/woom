@@ -1,15 +1,15 @@
 services:
   live777:
-    # Pinned live777 commit (the cable messages API and the recorder fixes —
-    # empty-body record start, codec fail-fast, streamed/ranged object reads,
-    # recording file deletion — are merged but unreleased). Bump by updating
-    # the hash — keep LIVE777_REF in .github/workflows/test.yml in sync. The
-    # image builds from source on first `up` (slow); rebuild with
+    # Pinned live777 main commit after v0.10.2. Includes the cable messages
+    # API and recorder fixes (empty-body start, codec fail-fast, streamed/
+    # ranged object reads, file deletion, RTP timestamp discontinuities).
+    # Bump the hash together with LIVE777_REF in .github/workflows/test.yml.
+    # The image builds from source on first `up` (slow); rebuild with
     # `docker compose build live777`.
     build:
-      context: https://github.com/binbat/live777.git#07a20d211e554c1d5f9394914f011d3eb41a8a22
+      context: https://github.com/binbat/live777.git#7c0639327a6999ca0198858c9698aceeaf72078c
       dockerfile: docker/Dockerfile.liveion
-    image: liveion-main:local
+    image: liveion:local
     container_name: live777
     hostname: live777
     ports:
