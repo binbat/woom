@@ -49,6 +49,10 @@ export default defineConfig({
     timeout: 30_000,
     env: {
       PORT: e2ePort,
+      LIVE777_URL:
+        process.env.E2E_LIVE777_URL ||
+        process.env.LIVE777_URL ||
+        'http://localhost:7777',
       SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
       LOG_READ_TOKEN: 'e2e-log-reader-9f6c2a84d17b43e0a5c98f21e6d04b7a',
       CAPTION_TOKEN: 'e2e-caption-9f6c2a84d17b43e0a5c98f21e6d04b7a',

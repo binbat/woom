@@ -36,6 +36,7 @@ import Chat from './chat.vue'
 import DeviceBar from './device.vue'
 import LayoutSelect from './layout-select.vue'
 import MeetingPanel from './meeting-panel.vue'
+import MeetingUsage from './meeting-usage.vue'
 import Members from './members.vue'
 import Player from './player/player.vue'
 import WhepPlayer from './player/whep-player.vue'
@@ -702,6 +703,9 @@ onUnmounted(() => {
       </MeetingPanel>
     </div>
 
+    <div v-if="roomInfo.owner === localStreamId" class="px-4 pb-2">
+      <MeetingUsage :room-id="meetingId" :meeting-no="joinedMeetingNo" />
+    </div>
     <div class="flex justify-center px-2 pb-4 sm:px-4" :style="{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom, 0px))' }">
       <div class="panel flex w-full flex-nowrap items-center justify-center gap-1 px-2 py-2 sm:gap-3 sm:px-4 md:w-auto md:overflow-x-auto" data-testid="meeting-controls">
         <button class="hidden md:flex items-center gap-2 rounded-xl bg-transparent px-3 py-2 text-accent transition-colors hover:bg-control-hover" data-testid="meeting-id-copy" @click="copyMeetingLink">

@@ -31,7 +31,14 @@ pub async fn transcribe_recordings(
         if !valid_record_dir(&recording.record_dir) {
             return Err("recording path is invalid".into());
         }
-        segments.extend(transcribe_recording(state, recording, record.started_at, &context).await?);
+        let mut attributed = state.clone();
+        attributed.ai = state.ai.scoped(
+            crate::usage::context(&record.meeting_no, &recording.user_id, "transcription"),
+            "transcription",
+        );
+        segments.extend(
+            transcribe_recording(&attributed, recording, record.started_at, &context).await?,
+        );
     }
     segments.retain(|s| !s.text.trim().is_empty());
     segments.sort_by(|a, b| {
@@ -544,6 +551,7 @@ mod tests {
             admin_user: None,
             admin_password: None,
             events_cable: false,
+            usage_database: ":memory:".into(),
             data_file: PathBuf::from(":memory:"),
         };
         AppState::new(Arc::new(Store::memory()), events::new_bus(), cfg)

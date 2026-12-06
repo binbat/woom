@@ -60,6 +60,7 @@ pub struct AppState {
     pub cfg: Config,
     pub http: reqwest::Client,
     pub ai: woom_ai::Client,
+    pub usage: woom_usage::Journal,
     pub(crate) cable: Option<CableEvents>,
     pub(crate) logs: ClientLogStore,
     pub(crate) media_sessions: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
@@ -80,7 +81,10 @@ impl AppState {
             cfg.ai_url.as_deref(),
             cfg.ai_token.as_deref(),
         );
+        let usage =
+            woom_usage::Journal::open(&cfg.usage_database).expect("could not open usage database");
         Self {
+            usage,
             ai,
             store,
             bus,
@@ -120,6 +124,7 @@ pub fn router(state: AppState) -> Router {
             "/room/{roomId}/recording",
             post(start_recording).delete(stop_recording),
         )
+        .route("/room/{roomId}/usage", get(crate::usage::meeting_usage))
         .route("/room/{roomId}/records", get(room_records))
         .route(
             "/room/{roomId}/records/{meetingNo}/playback/ticket",
@@ -199,6 +204,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         return Router::new();
     }
     let records = Router::new()
+        .route(
+            "/api/admin/records/{meetingNo}/usage",
+            get(crate::usage::admin_usage),
+        )
         .route("/api/admin/records", get(admin_records))
         .route(
             "/api/admin/records/{meetingNo}",
@@ -806,6 +815,15 @@ async fn generate_artifact(
     if !force && !cached.is_empty() {
         return Json(json!({ kind.response_key(): cached, "cached": true })).into_response();
     }
+    let mut attributed = state.clone();
+    attributed.ai = state.ai.scoped(
+        crate::usage::context(&record.meeting_no, "", kind.response_key()),
+        match kind {
+            ArtifactKind::Minutes => "minutes",
+            ArtifactKind::Cleanup => "cleanup",
+        },
+    );
+    let state = &attributed;
     let generated = match kind {
         ArtifactKind::Minutes => {
             call_minutes_upstream(
@@ -1455,6 +1473,11 @@ async fn create_caption(
         Ok(command) => {
             publish(&state, &command).await;
             let response_caption = command.value.clone();
+            let translation_meeting = state
+                .store
+                .keyword_context(&room_id)
+                .await
+                .map(|(m, _)| m.meeting_no);
             drop(_guard);
             if !translation_languages.is_empty() {
                 spawn_live_translations(
@@ -1464,6 +1487,7 @@ async fn create_caption(
                     response_caption.id.clone(),
                     response_caption.text.clone(),
                     translation_languages,
+                    translation_meeting.unwrap_or_default(),
                 );
             }
             (StatusCode::CREATED, Json(response_caption)).into_response()
@@ -1479,12 +1503,18 @@ fn spawn_live_translations(
     segment_id: String,
     expected_text: String,
     languages: Vec<String>,
+    meeting_no: String,
 ) {
     tokio::spawn(async move {
+        let context = crate::usage::context(&meeting_no, &user_id, "translation");
         let mut jobs = tokio::task::JoinSet::new();
         for language in languages.into_iter().take(8) {
             let state = state.clone();
             let text = expected_text.clone();
+            let mut state = state;
+            let mut context = context.clone();
+            context.purpose = format!("translation:{language}");
+            state.ai = state.ai.scoped(context, "translation");
             jobs.spawn(async move {
                 let result = crate::caption_ai::translate(&state, &text, &language).await;
                 (language, result)

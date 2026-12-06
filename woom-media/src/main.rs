@@ -62,8 +62,10 @@ impl Config {
         Ok(Self {
             woom_url: env_or("WOOM_URL", "http://localhost:4000"),
             caption_token,
-            live777_url: env_or("LIVE777_URL", "http://localhost:7777"),
-            live777_token: std::env::var("LIVE777_TOKEN")
+            live777_url: std::env::var("LIVEMAN_URL")
+                .unwrap_or_else(|_| env_or("LIVE777_URL", "http://localhost:7777")),
+            live777_token: std::env::var("LIVEMAN_TOKEN")
+                .or_else(|_| std::env::var("LIVE777_TOKEN"))
                 .ok()
                 .filter(|token| !token.is_empty()),
             poll_interval: Duration::from_secs(parse_env_u64("POLL_INTERVAL_SECS", 3)?),
@@ -207,7 +209,8 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
             let mut url = reqwest::Url::parse(&stt_url)?;
             url.query_pairs_mut()
                 .append_pair("roomId", &key.room_id)
-                .append_pair("meetingNo", &info.meeting_no);
+                .append_pair("meetingNo", &info.meeting_no)
+                .append_pair("userId", &key.user_id);
             let stt: Arc<dyn SttConnector> =
                 Arc::new(WsSttConnector::new(url.as_str(), &cfg.caption_token));
             let join = tokio::spawn(speaker::run(

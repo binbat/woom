@@ -13,7 +13,7 @@ async function waitForManifest(page: Page, streamId: string): Promise<string> {
     .poll(
       async () => {
         const res = await page.request.get(
-          `http://localhost:7777/api/playback/${streamId}`
+          `${process.env.E2E_LIVE777_URL || 'http://localhost:7777'}/api/playback/${streamId}`
         )
         if (!res.ok()) return 0
         const entries = (await res.json()) as { mpd_path: string }[]
@@ -79,7 +79,7 @@ test('owner records a meeting and plays the recording back', async ({
   await expect
     .poll(async () => {
       const res = await page.request.get(
-        `http://localhost:7777/api/playback/${streamId}`
+        `${process.env.E2E_LIVE777_URL || 'http://localhost:7777'}/api/playback/${streamId}`
       )
       return res.ok() ? ((await res.json()) as unknown[]).length : -1
     })
@@ -87,7 +87,7 @@ test('owner records a meeting and plays the recording back', async ({
   // The object is no longer served (live777 answers 500 for missing objects
   // rather than 404).
   const object = await page.request.get(
-    `http://localhost:7777/api/record/object/${mpdPath}`
+    `${process.env.E2E_LIVE777_URL || 'http://localhost:7777'}/api/record/object/${mpdPath}`
   )
   expect(object.ok()).toBe(false)
 })

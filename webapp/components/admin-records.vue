@@ -22,6 +22,7 @@ import {
   t,
 } from '../lib/i18n'
 import AdminReplay from './admin-replay.vue'
+import MeetingUsage from './meeting-usage.vue'
 import DashPlayer from './player/dash-player.vue'
 import Loading from './svg/loading.vue'
 
@@ -448,6 +449,7 @@ onMounted(load)
             </div>
 
             <AdminReplay v-else :record="detail" />
+            <MeetingUsage :room-id="detail.roomId" :meeting-no="detail.meetingNo" admin />
 
             <div class="flex justify-end border-t border-line pt-3">
               <button

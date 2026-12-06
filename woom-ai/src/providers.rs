@@ -8,6 +8,9 @@ const CORRECTION_ATTEMPT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub struct Engine {
+    pub usage: Option<std::sync::Arc<woom_usage::Meter>>,
+    pub usage_context: woom_usage::Context,
+    pub usage_feature: String,
     pub cfg: Config,
     pub http: reqwest::Client,
     pub(crate) vocabulary_updates: Arc<tokio::sync::Mutex<()>>,
@@ -17,12 +20,50 @@ pub struct Engine {
 impl Engine {
     pub fn new(cfg: Config) -> Self {
         let vocabularies = crate::keywords::load(cfg.vocabulary_file.as_deref());
+        let usage = cfg.usage_database.as_deref().map(|path| {
+            std::sync::Arc::new(
+                woom_usage::Meter::open(path, cfg.usage_rates_file.as_deref())
+                    .expect("invalid AI usage configuration"),
+            )
+        });
         Self {
+            usage,
+            usage_context: Default::default(),
+            usage_feature: "text".into(),
             cfg,
             http: reqwest::Client::new(),
             vocabularies: Arc::new(tokio::sync::Mutex::new(vocabularies)),
             vocabulary_updates: Default::default(),
             correction_capacity: Arc::new(Semaphore::new(2)),
+        }
+    }
+    pub fn scoped(&self, context: woom_usage::Context, feature: &str) -> Self {
+        Self {
+            usage_context: context,
+            usage_feature: feature.into(),
+            ..self.clone()
+        }
+    }
+    pub(crate) async fn begin_attempt(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> Option<woom_usage::Attempt> {
+        let meter = self.usage.as_ref()?;
+        match meter
+            .begin(
+                self.usage_context.clone(),
+                &self.usage_feature,
+                provider,
+                model,
+            )
+            .await
+        {
+            Ok(a) => Some(a),
+            Err(_) => {
+                tracing::error!("AI usage persistence unavailable; meeting processing continues");
+                None
+            }
         }
     }
     pub async fn complete(&self, system: &str, user: &str) -> Result<String, String> {
@@ -68,6 +109,15 @@ impl Engine {
         system: &str,
         user: &str,
     ) -> Result<String, String> {
+        let provider = if self.cfg.deepseek_url.as_deref() == Some(url) || url.contains("deepseek")
+        {
+            "deepseek"
+        } else if self.cfg.qwen_url.as_deref() == Some(url) || url.contains("dashscope") {
+            "qwen"
+        } else {
+            "openai-compatible"
+        };
+        let mut attempt = self.begin_attempt(provider, model).await;
         let mut request=self.http.post(format!("{}/chat/completions",url.trim_end_matches('/')))
             .timeout(Duration::from_secs(60)).json(&json!({"model":model,"messages":[{"role":"system","content":system},{"role":"user","content":user}],"stream":false}));
         if let Some(key) = key {
@@ -78,12 +128,19 @@ impl Engine {
             .await
             .map_err(|_| "text provider request failed")?;
         if !response.status().is_success() {
+            failed_attempt(attempt.take(), response).await;
             return Err("text provider returned an error".into());
         }
         let body: Value = response
             .json()
             .await
             .map_err(|_| "invalid text provider response")?;
+        if let Some(mut a) = attempt.take() {
+            a.response(&body, None);
+            if a.finish("completed").await.is_err() {
+                tracing::error!("AI usage completion could not be persisted");
+            }
+        }
         nonempty(response_text(&body))
     }
     async fn ollama(
@@ -93,16 +150,22 @@ impl Engine {
         system: &str,
         user: &str,
     ) -> Result<String, String> {
+        let mut attempt = self.begin_attempt("ollama", model).await;
         let response=self.http.post(format!("{}/api/chat",url.trim_end_matches('/')))
             .timeout(Duration::from_secs(60)).json(&json!({"model":model,"messages":[{"role":"system","content":system},{"role":"user","content":user}],"stream":false}))
             .send().await.map_err(|_| "Ollama request failed")?;
         if !response.status().is_success() {
+            failed_attempt(attempt.take(), response).await;
             return Err("Ollama returned an error".into());
         }
         let body: Value = response
             .json()
             .await
             .map_err(|_| "invalid Ollama response")?;
+        if let Some(mut a) = attempt.take() {
+            a.response(&body, None);
+            let _ = a.finish("completed").await;
+        }
         nonempty(
             body["message"]["content"]
                 .as_str()
@@ -118,12 +181,16 @@ impl Engine {
         cfg.minutes_fallback_url = cfg.deepseek_url.clone();
         cfg.minutes_fallback_api_key = cfg.deepseek_api_key.clone();
         cfg.minutes_fallback_model = Some("deepseek-chat".into());
-        Engine { cfg, ..self.clone() }.complete(&format!("Translate this meeting caption into {language}. Preserve names and meaning. Return only the translation."),text).await
+        Engine { cfg, usage_feature:"translation".into(), ..self.clone() }.complete(&format!("Translate this meeting caption into {language}. Preserve names and meaning. Return only the translation."),text).await
     }
     pub async fn correct(&self, ogg: &[u8], context: &str) -> Result<String, String> {
-        tokio::time::timeout(CORRECTION_TIMEOUT, self.correct_bounded(ogg, context))
-            .await
-            .map_err(|_| "correction deadline exceeded".to_string())?
+        tokio::time::timeout(
+            CORRECTION_TIMEOUT,
+            self.scoped(self.usage_context.clone(), "caption_correction")
+                .correct_bounded(ogg, context),
+        )
+        .await
+        .map_err(|_| "correction deadline exceeded".to_string())?
     }
     async fn correct_bounded(&self, ogg: &[u8], context: &str) -> Result<String, String> {
         woom_audio::validate_ogg(ogg, 30).map_err(|e| e.to_string())?;
@@ -157,6 +224,9 @@ impl Engine {
         if url == "qwen" {
             return correct_cloud_audio(self, ogg, context).await;
         }
+        let mut attempt = self
+            .begin_attempt("local", &self.cfg.local_correction_model)
+            .await;
         let endpoint = if url.ends_with("/transcribe") {
             url.to_string()
         } else {
@@ -176,12 +246,20 @@ impl Engine {
             .await
             .map_err(|_| "correction provider request failed")?;
         if !response.status().is_success() {
+            failed_attempt(attempt.take(), response).await;
             return Err("correction provider returned an error".into());
         }
         let body: Value = response
             .json()
             .await
             .map_err(|_| "invalid correction response")?;
+        if let Some(mut a) = attempt.take() {
+            a.response(&body, None);
+            let ms = audio_ms(ogg);
+            a.record.measurements.insert("audio.input.ms".into(), ms);
+            a.record.completeness = "complete".into();
+            let _ = a.finish("completed").await;
+        }
         nonempty(body["text"].as_str().unwrap_or_default().to_string())
     }
     pub async fn transcribe(&self, ogg: &[u8]) -> Result<String, String> {
@@ -192,7 +270,12 @@ impl Engine {
         ogg: &[u8],
         context: &str,
     ) -> Result<String, String> {
-        transcribe_audio_chunk(self, ogg, context).await
+        transcribe_audio_chunk(
+            &self.scoped(self.usage_context.clone(), "transcription"),
+            ogg,
+            context,
+        )
+        .await
     }
 }
 fn nonempty(text: String) -> Result<String, String> {
@@ -215,6 +298,9 @@ pub async fn correct_cloud_audio(
     ) else {
         return Err("Qwen caption correction is not configured".into());
     };
+    let mut attempt = state
+        .begin_attempt("qwen", &state.cfg.caption_correction_model)
+        .await;
     let audio = base64::engine::general_purpose::STANDARD.encode(ogg);
     let mut messages = Vec::new();
     if !context.trim().is_empty() {
@@ -238,12 +324,20 @@ pub async fn correct_cloud_audio(
         .map_err(|_| "Qwen caption correction request failed".to_string())?;
     if !response.status().is_success() {
         tracing::warn!("Qwen caption correction returned {}", response.status());
+        failed_attempt(attempt.take(), response).await;
         return Err("Qwen caption correction failed".into());
     }
     let payload: Value = response
         .json()
         .await
         .map_err(|_| "Qwen correction response was invalid".to_string())?;
+    if let Some(mut a) = attempt.take() {
+        a.response(&payload, None);
+        a.record
+            .measurements
+            .insert("audio.submitted.ms".into(), audio_ms(ogg));
+        let _ = a.finish("completed").await;
+    }
     let text = response_text(&payload).trim().to_string();
     if text.is_empty() {
         Err("Qwen returned no corrected caption".into())
@@ -301,6 +395,7 @@ async fn call_qwen_asr(
     ogg: &[u8],
     context: &str,
 ) -> Result<String, String> {
+    let mut attempt = state.begin_attempt("qwen", model).await;
     let audio = base64::engine::general_purpose::STANDARD.encode(ogg);
     let mut body = json!({
         "model": model,
@@ -336,12 +431,20 @@ async fn call_qwen_asr(
         .map_err(|_| "Qwen audio transcription request failed".to_string())?;
     if !response.status().is_success() {
         tracing::warn!("Qwen audio transcription returned {}", response.status());
+        failed_attempt(attempt.take(), response).await;
         return Err("Qwen audio transcription failed".into());
     }
     let payload: Value = response
         .json()
         .await
         .map_err(|_| "Qwen audio transcription response was invalid".to_string())?;
+    if let Some(mut a) = attempt.take() {
+        a.response(&payload, None);
+        a.record
+            .measurements
+            .insert("audio.submitted.ms".into(), audio_ms(ogg));
+        let _ = a.finish("completed").await;
+    }
     transcription_response_text(&payload).ok_or_else(|| "Qwen returned no transcript".into())
 }
 
@@ -351,6 +454,7 @@ async fn call_deepseek_asr(
     api_key: &str,
     ogg: &[u8],
 ) -> Result<String, String> {
+    let mut attempt = state.begin_attempt("deepseek", "deepseek-asr").await;
     let boundary = format!("woom-{}", uuid::Uuid::new_v4().simple());
     let mut body = Vec::with_capacity(ogg.len() + 512);
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.ogg\"\r\nContent-Type: audio/ogg\r\n\r\n").as_bytes());
@@ -374,12 +478,20 @@ async fn call_deepseek_asr(
             "DeepSeek audio transcription returned {}",
             response.status()
         );
+        failed_attempt(attempt.take(), response).await;
         return Err("DeepSeek audio transcription failed".into());
     }
     let payload: Value = response
         .json()
         .await
         .map_err(|_| "DeepSeek audio transcription response was invalid".to_string())?;
+    if let Some(mut a) = attempt.take() {
+        a.response(&payload, None);
+        a.record
+            .measurements
+            .insert("audio.submitted.ms".into(), audio_ms(ogg));
+        let _ = a.finish("completed").await;
+    }
     transcription_response_text(&payload).ok_or_else(|| "DeepSeek returned no transcript".into())
 }
 
@@ -403,4 +515,39 @@ fn transcription_response_text(payload: &Value) -> Option<String> {
     let text = text.trim().to_string();
     // A well-formed empty transcript means no speech, not a provider failure.
     Some(text)
+}
+
+pub(crate) fn audio_ms(ogg: &[u8]) -> u64 {
+    let mut reader = ogg::reading::PacketReader::new(std::io::Cursor::new(ogg));
+    let mut samples = 0u64;
+    let mut skip = 0;
+    while let Ok(Some(packet)) = reader.read_packet() {
+        if packet.data.starts_with(b"OpusHead") {
+            skip = u64::from(
+                packet
+                    .data
+                    .get(10..12)
+                    .and_then(|s| s.try_into().ok())
+                    .map(u16::from_le_bytes)
+                    .unwrap_or(0),
+            );
+        } else if !packet.data.starts_with(b"OpusTags") {
+            samples += woom_audio::packet_samples(&packet.data).unwrap_or(0) as u64;
+        }
+    }
+    samples.saturating_sub(skip) * 1000 / 48000
+}
+
+async fn failed_attempt(attempt: Option<woom_usage::Attempt>, response: reqwest::Response) {
+    if let Some(mut a) = attempt {
+        let request_id = response
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        if let Ok(body) = response.json::<Value>().await {
+            a.response(&body, request_id.as_deref());
+        }
+        let _ = a.finish("failed").await;
+    }
 }

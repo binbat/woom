@@ -654,3 +654,62 @@ export {
   stopRecording,
   token,
 }
+
+export interface UsageRecord {
+  id: string
+  context: {
+    resourceId: string
+    participantId: string
+    purpose: string
+    operationId: string
+  }
+  category: string
+  feature: string
+  provider: string
+  model: string
+  status: string
+  completeness: string
+  costStatus: string
+  accountingBoundary: string
+  paths?: {
+    id: string
+    localType: string
+    remoteType: string
+    protocol: string
+    ingressBytes: number
+    egressBytes: number
+  }[]
+  measurements: Record<string, number>
+  costs: {
+    rate: {
+      id: string
+      currency: string
+      metric: string
+      unitQuantity: number
+      unitCostNanos: number
+    }
+    quantity: number
+    amountNanos: string
+  }[]
+}
+export interface UsageReport {
+  records: UsageRecord[]
+  standardCostNanos: Record<string, string>
+  unpricedRecords: number
+  incompleteRecords: number
+  sources: Record<string, { available: boolean; checkedAtMs: number }>
+}
+export async function getMeetingUsage(
+  roomId: string,
+  meetingNo: string,
+  admin = false
+): Promise<UsageReport> {
+  const url = admin
+    ? `/api/admin/records/${encodeURIComponent(meetingNo)}/usage`
+    : `/room/${encodeURIComponent(roomId)}/usage?meetingNo=${encodeURIComponent(meetingNo)}`
+  const res = await fetch(url, {
+    headers: admin ? adminHeaders() : authHeaders(),
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+  return res.json()
+}

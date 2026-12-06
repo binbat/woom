@@ -13,6 +13,7 @@ mod recording_audio;
 mod spa;
 mod store;
 mod transcription;
+mod usage;
 
 use std::sync::Arc;
 
@@ -38,6 +39,7 @@ async fn main() {
             .unwrap_or_else(|error| panic!("failed to open data file: {error}")),
     );
     let state = AppState::new(store, events::new_bus(), cfg.clone());
+    usage::spawn(state.clone());
     asr_keywords::spawn(state.clone());
 
     {

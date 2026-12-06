@@ -220,3 +220,16 @@ E2E conventions:
   `.github/workflows/test.yml` (Rust quality, E2E, Docker smoke), and
   `.github/workflows/flyio.yml` (deploy only after reusable Build and Test
   workflows succeed).
+
+## Usage and standard costs
+
+`src/usage.rs` collects authenticated liveman/node and woom-ai cumulative usage
+into a separate SQLite journal. `crates/woom-usage` wraps the pinned upstream
+`live777-usage` journal/rate types and records actual AI attempts; never sum
+successive snapshots or token parent/subset metrics. Pass server-derived
+meetingNo/participant context using `Client::scoped` for every paid task, also
+background keywords and post-meeting work. Source failures and unknown prices
+must remain explicit. `webapp/components/meeting-usage.vue` shows owner/admin
+standard costs; no balance checks or charging are implemented. See
+[docs/usage-costs.md](docs/usage-costs.md). `LIVEMAN_URL`/`LIVEMAN_TOKEN` override
+legacy upstream configuration in both WOOM and woom-media.

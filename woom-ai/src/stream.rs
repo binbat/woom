@@ -76,8 +76,10 @@ impl Emitter {
                     && !text.is_empty();
                 event["deferTranslation"] = revise.into();
                 if revise {
-                    let engine = self.engine.clone();
                     let id = self.segment.clone();
+                    let mut context = self.engine.usage_context.clone();
+                    context.operation_id = id.clone();
+                    let engine = self.engine.scoped(context, "caption_correction");
                     let original = text.clone();
                     let audio = audio.unwrap().0;
                     let mut context = format!("{}{}", self.keywords, self.context);
@@ -253,11 +255,29 @@ pub(crate) async fn serve_asr_with_hints(
     } else {
         format!("Meeting terminology: {}.\n", hints.keywords.join(", "))
     };
+    let mut primary_attempt = if state.cfg.caption_stt_provider == CaptionSttProvider::Qwen {
+        state
+            .begin_attempt("qwen", &state.cfg.realtime_asr_model)
+            .await
+    } else {
+        None
+    };
     let qwen = if state.cfg.caption_stt_provider == CaptionSttProvider::Qwen {
         Some(open_qwen_stream(&state, &hints).await)
     } else {
         None
     };
+    let mut attempt = if qwen.as_ref().is_some_and(|r| r.is_ok()) {
+        primary_attempt.take()
+    } else {
+        if let Some(a) = primary_attempt.take() {
+            let _ = a.finish("failed").await;
+        }
+        state
+            .begin_attempt("local", &state.cfg.local_asr_model)
+            .await
+    };
+    let mut provider_completed = false;
     let (mut provider, qwen_task_id, qwen_mode) = match qwen {
         Some(Ok((provider, task_id))) => (provider, Some(task_id), true),
         result => {
@@ -298,6 +318,11 @@ pub(crate) async fn serve_asr_with_hints(
                                 .ok()
                                 .is_some_and(|v| v["type"] == "ready") =>
                         {
+                            if let Some(a) = &mut attempt {
+                                if let Ok(payload) = serde_json::from_str::<Value>(&ready) {
+                                    a.response(&payload, None);
+                                }
+                            }
                             tracing::info!(provider = "sherpa", "live ASR provider connected");
                             (provider, None, false)
                         }
@@ -364,7 +389,7 @@ pub(crate) async fn serve_asr_with_hints(
                                     let Ok(event) = serde_json::from_str::<Value>(&frame) else { continue };
                                     if !qwen_mode {
                                         match event["type"].as_str().unwrap_or_default() {
-                                            "done" => break,
+                                            "done" => {provider_completed=true;break},
                                             "partial" => current_text = event["text"].as_str().unwrap_or_default().to_string(),
                                             "final" => current_text.clear(),
                                             _ => {}
@@ -372,7 +397,9 @@ pub(crate) async fn serve_asr_with_hints(
                                         if client.send(ClientFrame::Text(frame.to_string().into())).await.is_err() { break; }
                                         continue;
                                     }
+                                    capture_usage(&mut attempt,&event,qwen_task_id.as_deref()).await;
                                     let name = event["header"]["event"].as_str().unwrap_or_default();
+                                    if name=="task-finished" {provider_completed=true;}
                                     if name == "task-finished" || name == "task-failed" { break; }
                                     if name != "result-generated" { continue; }
                                     let sentence = &event["payload"]["output"]["sentence"];
@@ -404,6 +431,8 @@ pub(crate) async fn serve_asr_with_hints(
                 match response {
                     Some(Ok(ProviderFrame::Text(text))) if qwen_mode => {
                         let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
+                        capture_usage(&mut attempt,&event,qwen_task_id.as_deref()).await;
+                        if event["header"]["event"]=="task-finished" {provider_completed=true;}
                         let name = event["header"]["event"].as_str().unwrap_or_default();
                         if name == "task-failed" { break; }
                         if name == "task-finished" {
@@ -425,6 +454,7 @@ pub(crate) async fn serve_asr_with_hints(
                     }
                     Some(Ok(ProviderFrame::Text(text))) => {
                         if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                            if value["type"]=="done" {provider_completed=true;}
                             match value["type"].as_str().unwrap_or_default() {
                                 "partial" => current_text = value["text"].as_str().unwrap_or_default().to_string(),
                                 "final" => current_text.clear(),
@@ -443,6 +473,26 @@ pub(crate) async fn serve_asr_with_hints(
         }
     }
     let _ = provider.close(None).await;
+    if let Some(mut a) = attempt.take() {
+        let ms = crate::providers::audio_ms(&client.audio);
+        a.record
+            .measurements
+            .insert("audio.submitted.ms".into(), ms);
+        if !qwen_mode && provider_completed {
+            a.record.measurements.insert("audio.input.ms".into(), ms);
+            a.record.completeness = "complete".into();
+        }
+        if !provider_completed {
+            a.record.completeness = "incomplete".into();
+        }
+        let _ = a
+            .finish(if provider_completed {
+                "completed"
+            } else {
+                "interrupted"
+            })
+            .await;
+    }
     let _ = client.finish().await;
 }
 
@@ -509,6 +559,19 @@ async fn open_qwen_stream(
                 "task-failed" => return Err("Qwen realtime task failed to start".into()),
                 _ => {}
             }
+        }
+    }
+}
+
+async fn capture_usage(
+    attempt: &mut Option<woom_usage::Attempt>,
+    event: &Value,
+    task: Option<&str>,
+) {
+    if let Some(a) = attempt {
+        if event["payload"]["usage"].is_object() {
+            a.response(&json!({"usage":event["payload"]["usage"]}), task);
+            let _ = a.checkpoint().await;
         }
     }
 }

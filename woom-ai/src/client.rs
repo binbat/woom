@@ -16,6 +16,8 @@ use tokio_tungstenite::{
 /// provider implementation and preserves existing single-process deployments.
 #[derive(Clone)]
 pub struct Client {
+    usage_context: woom_usage::Context,
+    usage_feature: String,
     backend: Backend,
     http: reqwest::Client,
 }
@@ -34,8 +36,47 @@ impl Client {
             None => Backend::Bundled(Box::new(Engine::new(config))),
         };
         Self {
+            usage_context: Default::default(),
+            usage_feature: "text".into(),
             backend,
             http: reqwest::Client::new(),
+        }
+    }
+    pub fn scoped(&self, context: woom_usage::Context, feature: &str) -> Self {
+        let backend = match &self.backend {
+            Backend::Bundled(e) => Backend::Bundled(Box::new(e.scoped(context.clone(), feature))),
+            other => other.clone(),
+        };
+        Self {
+            backend,
+            usage_context: context,
+            usage_feature: feature.into(),
+            ..self.clone()
+        }
+    }
+    pub async fn usage_page(&self, cursor: u64) -> Result<woom_usage::Page, String> {
+        match &self.backend {
+            Backend::Bundled(e) => match &e.usage {
+                Some(m) => m
+                    .journal
+                    .page(cursor, None, 256)
+                    .await
+                    .map_err(|_| "AI usage store unavailable".into()),
+                None => Err("AI usage disabled".into()),
+            },
+            Backend::Remote { url, token } => self
+                .http
+                .get(format!("{url}/v1/usage"))
+                .bearer_auth(token)
+                .query(&[("cursor", cursor)])
+                .send()
+                .await
+                .map_err(|_| "AI usage unavailable")?
+                .error_for_status()
+                .map_err(|_| "AI usage unavailable")?
+                .json()
+                .await
+                .map_err(|_| "invalid AI usage response".into()),
         }
     }
     async fn json(&self, path: &str, body: &impl serde::Serialize) -> Result<String, String> {
@@ -46,6 +87,11 @@ impl Client {
             .http
             .post(format!("{url}{path}"))
             .bearer_auth(token)
+            .header(
+                woom_usage::CONTEXT_HEADER,
+                serde_json::to_string(&self.usage_context).unwrap_or_default(),
+            )
+            .header("x-woom-ai-feature", &self.usage_feature)
             .timeout(Duration::from_secs(185))
             .json(body)
             .send()
@@ -113,6 +159,11 @@ impl Client {
             .http
             .post(format!("{url}{path}"))
             .bearer_auth(token)
+            .header(
+                woom_usage::CONTEXT_HEADER,
+                serde_json::to_string(&self.usage_context).unwrap_or_default(),
+            )
+            .header("x-woom-ai-feature", &self.usage_feature)
             .timeout(if path.ends_with("/corrections") {
                 Duration::from_secs(10)
             } else {
@@ -184,6 +235,17 @@ impl Client {
             return;
         };
         request.headers_mut().insert("authorization", header);
+        if let Ok(value) = serde_json::to_string(&self.usage_context)
+            .unwrap_or_default()
+            .parse()
+        {
+            request
+                .headers_mut()
+                .insert(woom_usage::CONTEXT_HEADER, value);
+        }
+        if let Ok(value) = self.usage_feature.parse() {
+            request.headers_mut().insert("x-woom-ai-feature", value);
+        }
         let connection =
             tokio::time::timeout(Duration::from_secs(15), connect_async(request)).await;
         let Ok(Ok((mut upstream, _))) = connection else {

@@ -10,6 +10,7 @@ use axum::{
 pub struct StreamQuery {
     room_id: Option<String>,
     meeting_no: Option<String>,
+    user_id: Option<String>,
 }
 pub async fn stream_asr(
     State(state): State<AppState>,
@@ -29,9 +30,17 @@ pub async fn stream_asr(
         },
         None => woom_ai::SpeechHints::default(),
     };
+    let ai = state.ai.scoped(
+        crate::usage::context(
+            &hints.meeting_id,
+            query.user_id.as_deref().unwrap_or_default(),
+            "realtime_asr",
+        ),
+        "realtime_asr",
+    );
     upgrade
         .max_message_size(4 * 1024 * 1024)
-        .on_upgrade(move |socket| async move { state.ai.serve_asr_with_hints(socket, hints).await })
+        .on_upgrade(move |socket| async move { ai.serve_asr_with_hints(socket, hints).await })
         .into_response()
 }
 pub async fn translate(state: &AppState, text: &str, language: &str) -> Result<String, String> {

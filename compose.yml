@@ -7,7 +7,7 @@ services:
     # The image builds from source on first `up` (slow); rebuild with
     # `docker compose build live777`.
     build:
-      context: https://github.com/binbat/live777.git#7c0639327a6999ca0198858c9698aceeaf72078c
+      context: https://github.com/binbat/live777.git#6ab5813ac6be1ede88f1dcf6183a7b7cea85a067
       dockerfile: docker/Dockerfile.liveion
     image: liveion:local
     container_name: live777
@@ -70,6 +70,8 @@ services:
       QWEN_TEXT_MODEL: ${QWEN_TEXT_MODEL:-qwen-plus}
       QWEN_TRANSLATION_MODEL: ${QWEN_TRANSLATION_MODEL:-qwen-plus}
       WOOM_AI_VOCABULARY_FILE: /data/asr-vocabularies.json
+      WOOM_AI_USAGE_DATABASE: /data/ai-usage.sqlite
+      WOOM_AI_RATES_FILE: ${WOOM_AI_RATES_FILE:-}
       QWEN_REALTIME_MODEL: ${QWEN_REALTIME_MODEL:-fun-asr-realtime}
       QWEN_REALTIME_WS_URL: ${QWEN_REALTIME_WS_URL:-}
       POST_MEETING_ASR_MODEL: ${POST_MEETING_ASR_MODEL:-qwen3-asr-flash}
@@ -103,6 +105,7 @@ services:
     environment:
       WOOM_URL: http://host.docker.internal:4000
       LIVE777_URL: http://live777:7777
+      LIVEMAN_URL: ${WOOM_MEDIA_LIVEMAN_URL:-http://live777:7777}
       CAPTION_VAD_ENABLED: ${CAPTION_VAD_ENABLED:-true}
       CAPTION_VAD_PRE_ROLL_MS: ${CAPTION_VAD_PRE_ROLL_MS:-300}
       CAPTION_VAD_MIN_SPEECH_MS: ${CAPTION_VAD_MIN_SPEECH_MS:-64}

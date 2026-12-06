@@ -8,6 +8,10 @@ pub enum CaptionSttProvider {
 
 #[derive(Clone)]
 pub struct Config {
+    pub local_asr_model: String,
+    pub local_correction_model: String,
+    pub usage_database: Option<String>,
+    pub usage_rates_file: Option<String>,
     /// Speech providers stay independent from legacy text-only MINUTES overrides.
     pub qwen_url: Option<String>,
     pub qwen_api_key: Option<String>,
@@ -162,6 +166,12 @@ impl Config {
             return Err(ConfigError::InvalidOllamaConfig);
         }
         Ok(Self {
+            local_asr_model: lookup("LOCAL_ASR_MODEL")
+                .unwrap_or_else(|| "local-streaming-asr".into()),
+            local_correction_model: lookup("LOCAL_CORRECTION_MODEL")
+                .unwrap_or_else(|| "paraformer-zh".into()),
+            usage_database: lookup("WOOM_AI_USAGE_DATABASE").filter(|s| !s.is_empty()),
+            usage_rates_file: lookup("WOOM_AI_RATES_FILE").filter(|s| !s.is_empty()),
             qwen_url: qwen_api_url,
             qwen_api_key,
             deepseek_url,

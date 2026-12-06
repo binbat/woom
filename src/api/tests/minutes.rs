@@ -112,6 +112,7 @@ async fn spawn_app_with_providers(
         admin_user: None,
         admin_password: None,
         events_cable: false,
+        usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
     };
     let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);

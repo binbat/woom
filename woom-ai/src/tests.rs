@@ -680,3 +680,60 @@ async fn sentence_offsets_survive_second_pass_revisions() {
     assert_eq!(times, vec![0, 200]);
     assert_eq!(revised, 2);
 }
+
+#[tokio::test]
+async fn remote_usage_preserves_context_tokens_actual_model_and_price_snapshot() {
+    let upstream=serve(Router::new().route("/chat/completions",post(||async {Json(json!({"id":"provider-request","model":"actual-model","choices":[{"message":{"content":"result"}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":40}}}))}))).await;
+    let path = std::env::temp_dir().join(format!("woom-usage-test-{}.json", uuid::Uuid::new_v4()));
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&vec![woom_usage::Rate {
+            id: "price-v1".into(),
+            provider: "qwen".into(),
+            model: "actual-model".into(),
+            feature: "minutes".into(),
+            metric: "input.uncached.tokens".into(),
+            currency: "CNY".into(),
+            unit_quantity: 1000,
+            unit_cost_nanos: 1_000_000_000,
+        }])
+        .unwrap(),
+    )
+    .unwrap();
+    let engine = Engine::new(Config {
+        usage_database: Some(":memory:".into()),
+        usage_rates_file: Some(path.to_string_lossy().into()),
+        qwen_url: Some(upstream.url.clone()),
+        minutes_url: Some(upstream.url.clone()),
+        minutes_model: Some("requested-model".into()),
+        ..Default::default()
+    });
+    let server = serve(router(engine, TOKEN.into()).unwrap()).await;
+    let client = Client::new(Config::default(), Some(&server.url), Some(TOKEN)).scoped(
+        woom_usage::Context {
+            resource_id: "meeting-one".into(),
+            participant_id: "speaker".into(),
+            purpose: "minutes".into(),
+            ..Default::default()
+        },
+        "minutes",
+    );
+    assert_eq!(client.complete("system", "user").await.unwrap(), "result");
+    let page = client.usage_page(0).await.unwrap();
+    assert_eq!(page.records.len(), 1);
+    let r = &page.records[0];
+    assert_eq!(r.context.resource_id, "meeting-one");
+    assert_eq!(r.model, "actual-model");
+    assert_eq!(r.provider_request_id, "provider-request");
+    assert_eq!(r.measurements["input.uncached.tokens"], 60);
+    assert_eq!(r.costs[0].amount_nanos, "60000000");
+    assert_eq!(r.costs[0].rate.id, "price-v1");
+    assert!(!serde_json::to_string(r).unwrap().contains("system"));
+    assert!(client
+        .usage_page(page.cursor)
+        .await
+        .unwrap()
+        .records
+        .is_empty());
+    std::fs::remove_file(path).unwrap();
+}

@@ -29,7 +29,7 @@ use super::{
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Event {
-    Ready,
+    Ready { model: String },
     Partial { text: String },
     Final { text: String },
     Done,
@@ -131,7 +131,9 @@ impl Session {
                         }
                         self.stream = Some(self.model.create_stream());
                         self.decoder = OggOpusDecoder::default();
-                        Ok(vec![Event::Ready])
+                        Ok(vec![Event::Ready {
+                            model: self.model.name(),
+                        }])
                     }
                     Some("stop") => {
                         let mut events = Vec::new();
@@ -272,6 +274,7 @@ async fn transcribe(State(state): State<CorrectionState>, body: Bytes) -> Respon
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let audio = audio.to_vec();
+    let model_name = state.model.name();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let samples = decode_ogg(&audio, 30).map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -289,7 +292,7 @@ async fn transcribe(State(state): State<CorrectionState>, body: Bytes) -> Respon
     })
     .await;
     match result {
-        Ok(Ok(text)) => Json(serde_json::json!({"text": text})).into_response(),
+        Ok(Ok(text)) => Json(serde_json::json!({"text": text,"model":model_name})).into_response(),
         Ok(Err(status)) => status.into_response(),
         Err(error) => {
             tracing::error!("correction task failed: {error}");
