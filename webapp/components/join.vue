@@ -102,7 +102,23 @@ onMounted(() => {
 <template>
   <div class="panel w-full max-w-2xl p-6 sm:p-8 flex flex-col gap-5">
     <div class="flex flex-wrap items-stretch justify-center gap-3">
-      <button class="btn-primary" data-testid="new-meeting" :disabled="!!tmpId || creating" @click="newMeeting()">{{ t('new_meeting') }}</button>
+      <div class="inline-flex shrink-0 rounded-xl" :class="{ 'shadow-lg shadow-indigo-950/40': !tmpId }">
+        <button class="btn-primary shadow-none" :class="{ 'rounded-r-none': !tmpId }" data-testid="new-meeting" :disabled="!!tmpId || creating" @click="newMeeting()">{{ t('new_meeting') }}</button>
+        <button
+          v-if="!tmpId"
+          class="inline-flex items-center justify-center gap-1 rounded-r-xl border-l border-indigo-400/40 bg-indigo-600 px-3 text-white transition-colors hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-300 disabled:pointer-events-none disabled:bg-slate-600"
+          :aria-label="t('ai_create_options')"
+          :title="t('ai_create_options')"
+          :aria-expanded="showAi"
+          aria-controls="create-ai-options"
+          :disabled="creating"
+          data-testid="create-ai-toggle"
+          @click="toggleAi"
+        >
+          <span class="text-xs font-semibold tracking-wide">AI</span>
+          <svg class="size-3.5 transition-transform" :class="{ 'rotate-180': showAi }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        </button>
+      </div>
       <input
         v-model="tmpId"
         class="input-control flex-1 min-w-40 text-center text-xl font-mono tracking-widest"
@@ -113,10 +129,10 @@ onMounted(() => {
       <button class="btn-primary" data-testid="join-meeting" :disabled="!tmpId" @click="joinMeeting()">{{ t('join') }}</button>
       <button class="icon-btn" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true"><SvgSetting /></button>
     </div>
-    <button v-if="!tmpId" class="text-sm text-muted underline underline-offset-2 self-start" data-testid="create-ai-toggle" @click="toggleAi">{{ t('ai_create_options') }}</button>
-    <div v-if="showAi && !tmpId" class="rounded-xl border border-line p-4" data-testid="create-ai-options">
+    <div v-if="showAi && !tmpId" id="create-ai-options" class="rounded-xl border border-line bg-control p-4 sm:p-5" data-testid="create-ai-options">
+      <h3 class="mb-4 text-sm font-semibold text-heading">{{ t('ai_create_options') }}</h3>
       <AiModels v-if="catalog" v-model="ai" :catalog="catalog" :stages="['realtimeAsr', 'correction', 'translation']" prefix="create-ai" />
-      <p class="mt-3 text-xs text-muted">{{ t('ai_translation_help') }}</p>
+      <p class="mt-4 border-t border-line pt-3 text-xs leading-relaxed text-muted">{{ t('ai_translation_help') }}</p>
     </div>
     <p v-if="createError" class="text-sm text-danger" data-testid="create-meeting-error">{{ errorText(createError) }}</p>
     <p class="text-center text-sm text-muted">
