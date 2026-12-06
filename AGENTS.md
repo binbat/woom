@@ -91,6 +91,7 @@ WOOM is a self-hosted meeting service built on the
   SFCs). State uses module-level `ref`/`shallowRef` (`webapp/store/atoms.ts`),
   persisted settings (`webapp/store/setting.ts`), and localStorage for
   user/token (`webapp/lib/storage.ts`). Join passwords remain in memory only.
+  Personal settings (language, layout and each participant's translation toggle/target language) stay in the personal Settings dialog. Meeting AI model choices are shared meeting configuration and live in the owner-only Meeting AI section of the Members panel; do not add them to personal preferences. Creation-time AI choices are meeting defaults.
   Welcome/Meeting views are switched by `meetingId` in `webapp/app.vue`; the
   admin console (`pages/admin.vue`) is a third top-level view gated by
   `adminMode` (path `/admin`), with its token in sessionStorage.

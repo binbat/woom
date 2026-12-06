@@ -248,5 +248,6 @@
   "ai_switch_help": "修改对下一段语音或新任务生效。正在运行的任务会使用原来的模型完成。",
   "ai_translation_help": "选择翻译模型不会开启翻译。参会者开启自动翻译后才会生成翻译字幕。",
   "ai_saved": "AI 设置已保存。",
-  "save": "保存"
+  "save": "保存",
+  "meeting_ai_settings": "会议 AI 设置"
 }

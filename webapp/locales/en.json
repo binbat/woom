@@ -248,5 +248,6 @@
   "ai_switch_help": "Changes apply to the next utterance or new task. Tasks already running will finish with their original model.",
   "ai_translation_help": "Choosing a translation model does not enable translation. It starts when a participant turns on auto-translate.",
   "ai_saved": "AI settings saved.",
-  "save": "Save"
+  "save": "Save",
+  "meeting_ai_settings": "Meeting AI settings"
 }

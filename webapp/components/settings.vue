@@ -1,9 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { t } from '../lib/i18n'
-import { meetingJoined } from '../store/atoms'
 import SettingAdvanced from './settings-advanced.vue'
-import SettingAi from './settings-ai.vue'
 import SettingGeneral from './settings-general.vue'
 import SettingMedia from './settings-media.vue'
 import SvgAdvanced from './svg/advanced.vue'
@@ -17,19 +15,13 @@ const emit = defineEmits<{
   close: []
 }>()
 
-const activeTab = ref<'general' | 'media' | 'advanced' | 'ai'>('general')
+const activeTab = ref<'general' | 'media' | 'advanced'>('general')
 const modal = ref<HTMLDialogElement>()
-const settingsOptions = computed(
-  () =>
-    [
-      { id: 'general', label: 'general', icon: SvgGeneral },
-      { id: 'media', label: 'media', icon: SvgMedia },
-      { id: 'advanced', label: 'advanced', icon: SvgAdvanced },
-      ...(meetingJoined.value
-        ? [{ id: 'ai', label: 'ai', icon: SvgAdvanced } as const]
-        : []),
-    ] as const
-)
+const settingsOptions = [
+  { id: 'general', label: 'general', icon: SvgGeneral },
+  { id: 'media', label: 'media', icon: SvgMedia },
+  { id: 'advanced', label: 'advanced', icon: SvgAdvanced },
+] as const
 
 onMounted(() => {
   modal.value?.showModal()
@@ -71,7 +63,6 @@ onMounted(() => {
             </nav>
             <main class="flex-1 min-w-0 p-4 overflow-auto" data-testid="settings-content">
               <h2 class="text-base font-semibold text-heading mb-4">{{ t(activeTab) }}</h2>
-              <SettingAi v-if="activeTab === 'ai'" />
               <SettingGeneral v-if="activeTab === 'general'" />
               <SettingMedia v-if="activeTab === 'media'" :stream-id="streamId" />
               <SettingAdvanced v-if="activeTab === 'advanced'" />
