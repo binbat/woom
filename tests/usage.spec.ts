@@ -1,11 +1,19 @@
 import { expect, test } from '@playwright/test'
-import { createMeeting, joinRoom } from './helper'
+import { createMeeting, getApiToken, joinRoom } from './helper'
 
-test('meeting owner sees standard costs and explicit incomplete accounting', async ({
+test('meeting owner sees costs in completed meeting history, outside the call', async ({
   page,
 }) => {
   const roomId = await createMeeting(page)
   await joinRoom(page, 'Cost owner')
+  await expect(page.getByTestId('meeting-usage')).toHaveCount(0)
+  const ended = await page.request.post(`/room/${roomId}/end`, {
+    headers: { Authorization: `Bearer ${await getApiToken(page)}` },
+  })
+  expect(ended.ok()).toBe(true)
+  await page.goto(`/${roomId}`)
+  await expect(page.getByTestId('record-item')).toHaveCount(1)
+  await page.getByTestId('record-expand').click()
   await page.route(`**/room/${roomId}/usage?*`, route =>
     route.fulfill({
       json: {
@@ -22,7 +30,7 @@ test('meeting owner sees standard costs and explicit incomplete accounting', asy
             feature: 'media',
             provider: 'live777',
             model: '',
-            status: 'active',
+            status: 'completed',
             completeness: 'complete',
             costStatus: 'standard',
             accountingBoundary: 'transport',

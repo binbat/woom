@@ -134,8 +134,8 @@ contains its original metric, quantity and frozen rate. Meeting totals keep
 increasing when authorized post-meeting transcription/minutes run. Ending or
 reusing a room does not move historical usage to another meeting.
 
-The meeting owner sees live usage in-call and in archived records. Admin record
-details expose the same report. Function/model totals are grouped; expanding
+The meeting owner sees usage in archived meeting records. The in-call interface
+has no cost entry. Admin record details expose the same report. Function/model totals are grouped; expanding
 shows up to 100 audit records, while the API returns the complete meeting view.
 The page labels standard costs, missing prices and incomplete sources, and never
 shows an unknown total as a confirmed zero. It does not turn the computed cost

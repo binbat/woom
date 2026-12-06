@@ -231,6 +231,5 @@
   "usage_cleanup": "转写整理",
   "usage_keywords": "关键词提取",
   "usage_audit": "用量与价格明细",
-  "usage_audit_limit": "展示前 100 条记录，合计包含全部记录；完整明细可通过 API 查询。",
-  "usage_short": "资源成本"
+  "usage_audit_limit": "展示前 100 条记录，合计包含全部记录；完整明细可通过 API 查询。"
 }

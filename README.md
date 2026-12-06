@@ -292,6 +292,6 @@ The suite covers meeting and chat flows, authorization boundaries, media lifecyc
 WOOM can report per-meeting media/TURN and AI function/model usage with
 traceable, versioned standard costs. Configure authenticated liveman metering
 and `WOOM_AI_RATES_FILE`; use `LIVEMAN_URL`/`LIVEMAN_TOKEN` for cluster control.
-Owners see usage in the meeting and its history; administrators see it in record
+Owners see usage in completed meeting history; administrators see it in record
 details. Missing prices or incomplete sources are explicit. This does not
 implement balances or deductions. See [the setup and accounting guide](docs/usage-costs.md).

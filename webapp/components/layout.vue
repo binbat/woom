@@ -36,7 +36,6 @@ import Chat from './chat.vue'
 import DeviceBar from './device.vue'
 import LayoutSelect from './layout-select.vue'
 import MeetingPanel from './meeting-panel.vue'
-import MeetingUsage from './meeting-usage.vue'
 import Members from './members.vue'
 import Player from './player/player.vue'
 import WhepPlayer from './player/whep-player.vue'
@@ -633,7 +632,6 @@ onUnmounted(() => {
       <div class="flex min-w-0 flex-1 flex-col">
         <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pt-2" data-testid="layout-controls">
           <LayoutSelect />
-          <MeetingUsage v-if="roomInfo.owner === localStreamId" :room-id="meetingId" :meeting-no="joinedMeetingNo" floating />
           <select v-if="setting.layout === 'speaker'" :value="pinnedStreamId" class="input-control min-w-0 max-w-48 px-2 py-1.5 text-sm" :aria-label="t('focus_participant')" data-testid="focus-participant" @change="pinnedStreamId = ($event.target as HTMLSelectElement).value">
             <option value="">{{ t('automatic_focus') }}</option>
             <option :value="localStreamId">{{ whip.userStatus.name }}{{ t('me_suffix') }}</option>

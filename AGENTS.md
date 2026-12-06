@@ -229,7 +229,7 @@ into a separate SQLite journal. `crates/woom-usage` wraps the pinned upstream
 successive snapshots or token parent/subset metrics. Pass server-derived
 meetingNo/participant context using `Client::scoped` for every paid task, also
 background keywords and post-meeting work. Source failures and unknown prices
-must remain explicit. `webapp/components/meeting-usage.vue` shows owner/admin
-standard costs; no balance checks or charging are implemented. See
+must remain explicit. `webapp/components/meeting-usage.vue` shows standard costs in owner/admin
+meeting records; keep cost reporting out of the in-call interface; no balance checks or charging are implemented. See
 [docs/usage-costs.md](docs/usage-costs.md). `LIVEMAN_URL`/`LIVEMAN_TOKEN` override
 legacy upstream configuration in both WOOM and woom-media.
