@@ -351,6 +351,10 @@ pub(crate) async fn serve_asr_with_hints(
             }
         }
     };
+    if let Some(a) = &mut attempt {
+        a.record.provider_request_id = qwen_task_id.clone().unwrap_or_default();
+        let _ = a.checkpoint().await;
+    }
     if client
         .send(ClientFrame::Text(
             json!({"type":"ready"}).to_string().into(),
