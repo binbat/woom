@@ -633,6 +633,7 @@ onUnmounted(() => {
       <div class="flex min-w-0 flex-1 flex-col">
         <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pt-2" data-testid="layout-controls">
           <LayoutSelect />
+          <MeetingUsage v-if="roomInfo.owner === localStreamId" :room-id="meetingId" :meeting-no="joinedMeetingNo" floating />
           <select v-if="setting.layout === 'speaker'" :value="pinnedStreamId" class="input-control min-w-0 max-w-48 px-2 py-1.5 text-sm" :aria-label="t('focus_participant')" data-testid="focus-participant" @change="pinnedStreamId = ($event.target as HTMLSelectElement).value">
             <option value="">{{ t('automatic_focus') }}</option>
             <option :value="localStreamId">{{ whip.userStatus.name }}{{ t('me_suffix') }}</option>
@@ -703,9 +704,6 @@ onUnmounted(() => {
       </MeetingPanel>
     </div>
 
-    <div v-if="roomInfo.owner === localStreamId" class="px-4 pb-2">
-      <MeetingUsage :room-id="meetingId" :meeting-no="joinedMeetingNo" />
-    </div>
     <div class="flex justify-center px-2 pb-4 sm:px-4" :style="{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom, 0px))' }">
       <div class="panel flex w-full flex-nowrap items-center justify-center gap-1 px-2 py-2 sm:gap-3 sm:px-4 md:w-auto md:overflow-x-auto" data-testid="meeting-controls">
         <button class="hidden md:flex items-center gap-2 rounded-xl bg-transparent px-3 py-2 text-accent transition-colors hover:bg-control-hover" data-testid="meeting-id-copy" @click="copyMeetingLink">

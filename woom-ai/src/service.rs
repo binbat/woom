@@ -121,7 +121,12 @@ struct UsageQuery {
 async fn usage(State(s): State<Service>, Query(q): Query<UsageQuery>) -> Response {
     match &s.engine.usage {
         Some(m) => match m.journal.page(q.cursor, None, 256).await {
-            Ok(p) => Json(p).into_response(),
+            Ok(mut p) => {
+                if !m.healthy() {
+                    p.warnings.push("ai_usage_persistence_failed".into());
+                }
+                Json(p).into_response()
+            }
             Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         },
         None => StatusCode::NOT_FOUND.into_response(),

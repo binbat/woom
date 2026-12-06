@@ -2,13 +2,20 @@
 use anyhow::Result;
 pub use live777_usage::*;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 #[derive(Clone)]
 pub struct Meter {
     pub journal: Journal,
     rates: Arc<Vec<Rate>>,
     boot_id: String,
+    healthy: Arc<AtomicBool>,
 }
 impl Meter {
     pub fn open(path: &str, rates_file: Option<&str>) -> Result<Self> {
@@ -16,11 +23,14 @@ impl Meter {
             journal: Journal::open(path)?,
             rates: Arc::new(load_rates(rates_file)?),
             boot_id: uuid::Uuid::new_v4().to_string(),
+            healthy: Arc::new(AtomicBool::new(true)),
         };
         let recovery = meter.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let _ = recovery.recover().await;
+                if recovery.recover().await.is_err() {
+                    recovery.healthy.store(false, Ordering::Relaxed);
+                }
             });
         }
         Ok(meter)
@@ -51,6 +61,9 @@ impl Meter {
         Ok(())
     }
 
+    pub fn healthy(&self) -> bool {
+        self.healthy.load(Ordering::Relaxed)
+    }
     pub async fn begin(
         &self,
         mut context: Context,
@@ -79,11 +92,15 @@ impl Meter {
             ..Default::default()
         };
         record.freeze_rates(&self.rates);
-        self.journal.import(vec![record.clone()], None).await?;
+        self.journal
+            .import(vec![record.clone()], None)
+            .await
+            .inspect_err(|_| self.healthy.store(false, Ordering::Relaxed))?;
         Ok(Attempt {
             journal: self.journal.clone(),
             record,
             rates: self.rates.clone(),
+            healthy: self.healthy.clone(),
             finished: false,
         })
     }
@@ -93,13 +110,17 @@ pub struct Attempt {
     pub record: Record,
     rates: Arc<Vec<Rate>>,
     finished: bool,
+    healthy: Arc<AtomicBool>,
 }
 impl Attempt {
     pub async fn checkpoint(&mut self) -> Result<()> {
         self.record.revision += 1;
         self.record.observed_at_ms = now_ms();
         self.record.price();
-        self.journal.import(vec![self.record.clone()], None).await
+        self.journal
+            .import(vec![self.record.clone()], None)
+            .await
+            .inspect_err(|_| self.healthy.store(false, Ordering::Relaxed))
     }
     pub async fn finish(mut self, status: &str) -> Result<()> {
         self.record.status = status.into();
@@ -175,7 +196,11 @@ impl Attempt {
             .or_else(|| usage["seconds"].as_u64().and_then(|s| s.checked_mul(1000)))
             .or_else(|| usage["duration"].as_u64().and_then(|s| s.checked_mul(1000)))
         {
-            self.record.measurements.insert("audio.input.ms".into(), ms);
+            self.record
+                .measurements
+                .entry("audio.input.ms".into())
+                .and_modify(|previous| *previous = (*previous).max(ms))
+                .or_insert(ms);
         }
         if !self.record.measurements.is_empty() {
             self.record.completeness = "complete".into();
@@ -194,9 +219,11 @@ impl Drop for Attempt {
         record.ended_at_ms = Some(now_ms());
         record.price();
         let journal = self.journal.clone();
+        let healthy = self.healthy.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 if journal.import(vec![record], None).await.is_err() {
+                    healthy.store(false, Ordering::Relaxed);
                     tracing_fallback();
                 }
             });

@@ -7,6 +7,7 @@ const props = defineProps<{
   roomId: string
   meetingNo: string
   admin?: boolean
+  floating?: boolean
 }>()
 const opened = ref(false)
 const report = ref<UsageReport | null>(null)
@@ -106,10 +107,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <details class="rounded-xl bg-control px-3 py-2 text-sm" data-testid="meeting-usage" @toggle="opened = ($event.target as HTMLDetailsElement).open">
-    <summary class="cursor-pointer font-medium text-foreground" data-testid="usage-toggle">{{ t('usage_title') }}</summary>
+  <details class="relative rounded-xl bg-control px-3 py-2 text-sm" data-testid="meeting-usage" @toggle="opened = ($event.target as HTMLDetailsElement).open">
+    <summary class="cursor-pointer font-medium text-foreground" data-testid="usage-toggle">{{ t(floating ? 'usage_short' : 'usage_title') }}</summary>
     <p v-if="error" class="mt-2 text-danger" data-testid="usage-error">{{ errorText(error) }}</p>
-    <div v-if="report" class="mt-2 flex flex-col gap-2">
+    <div v-if="report" class="mt-2 flex flex-col gap-2" :class="floating ? 'absolute right-0 top-full z-40 max-h-[60dvh] w-80 max-w-[90vw] overflow-auto rounded-xl bg-surface p-4 shadow-xl ring-1 ring-line' : ''">
       <p class="text-muted">{{ t('usage_cost_note') }}</p>
       <p v-if="Object.keys(report.standardCostNanos).length" data-testid="usage-total">
         <span v-for="(value, currency) in report.standardCostNanos" :key="currency" class="mr-3 font-medium">{{ amount(value, currency) }}</span>

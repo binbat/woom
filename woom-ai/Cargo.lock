@@ -1031,7 +1031,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "live777-usage"
 version = "0.10.2"
-source = "git+https://github.com/binbat/live777?rev=6ab5813ac6be1ede88f1dcf6183a7b7cea85a067#6ab5813ac6be1ede88f1dcf6183a7b7cea85a067"
+source = "git+https://github.com/binbat/live777?rev=a4f5f75cd21e90e3279f28758699f51dc0ff0f64#a4f5f75cd21e90e3279f28758699f51dc0ff0f64"
 dependencies = [
  "anyhow",
  "rusqlite",

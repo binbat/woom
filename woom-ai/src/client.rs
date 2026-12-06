@@ -57,11 +57,17 @@ impl Client {
     pub async fn usage_page(&self, cursor: u64) -> Result<woom_usage::Page, String> {
         match &self.backend {
             Backend::Bundled(e) => match &e.usage {
-                Some(m) => m
-                    .journal
-                    .page(cursor, None, 256)
-                    .await
-                    .map_err(|_| "AI usage store unavailable".into()),
+                Some(m) => {
+                    let mut page = m
+                        .journal
+                        .page(cursor, None, 256)
+                        .await
+                        .map_err(|_| "AI usage store unavailable".to_string())?;
+                    if !m.healthy() {
+                        page.warnings.push("ai_usage_persistence_failed".into());
+                    }
+                    Ok(page)
+                }
                 None => Err("AI usage disabled".into()),
             },
             Backend::Remote { url, token } => self

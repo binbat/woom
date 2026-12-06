@@ -231,5 +231,6 @@
   "usage_cleanup": "Transcript cleanup",
   "usage_keywords": "Keyword extraction",
   "usage_audit": "Usage and price details",
-  "usage_audit_limit": "Showing the first 100 records. The totals include all records; full details are available through the API."
+  "usage_audit_limit": "Showing the first 100 records. The totals include all records; full details are available through the API.",
+  "usage_short": "Resource costs"
 }
