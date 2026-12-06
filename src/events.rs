@@ -12,6 +12,8 @@ const EVENT_BUFFER: usize = 64;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    pub ai: woom_ai::Selection,
+    pub ai_version: u64,
     #[serde(rename = "type")]
     pub kind: &'static str,
     pub revision: u64,
@@ -37,6 +39,8 @@ impl Snapshot {
 
     pub fn ended(revision: u64) -> Self {
         Self {
+            ai: Default::default(),
+            ai_version: 0,
             kind: "snapshot",
             revision,
             meeting_no: None,

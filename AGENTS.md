@@ -91,6 +91,7 @@ WOOM is a self-hosted meeting service built on the
   SFCs). State uses module-level `ref`/`shallowRef` (`webapp/store/atoms.ts`),
   persisted settings (`webapp/store/setting.ts`), and localStorage for
   user/token (`webapp/lib/storage.ts`). Join passwords remain in memory only.
+  Personal settings (language, layout and each participant's translation toggle/target language) stay in the personal Settings dialog. Meeting AI model choices are shared meeting configuration and live in the owner-only Meeting AI section of the Members panel; do not add them to personal preferences. Creation-time AI choices are meeting defaults.
   Welcome/Meeting views are switched by `meetingId` in `webapp/app.vue`; the
   admin console (`pages/admin.vue`) is a third top-level view gated by
   `adminMode` (path `/admin`), with its token in sessionStorage.
@@ -137,6 +138,13 @@ WOOM is a self-hosted meeting service built on the
   scripts live here. Native services need neither Python nor FFmpeg. Local
   model ports are trusted-network interfaces; gateway routes require AI token.
   MINUTES overrides affect meeting text only, never speech or translation.
+  `Selection`/the safe configured model catalog support per-meeting live ASR,
+  correction and translation, plus per-task recording transcription/minutes/cleanup.
+  Owner updates require meetingNo and expected aiVersion; persisted aiHistory
+  archives with the record. New ASR sockets capture settings without restarting
+  media; running tasks finish using their captured config. Empty model IDs retain
+  defaults/fallbacks, explicit IDs use only that configured model. Gateway HTTP/WS
+  propagates selection/version headers and validates IDs against its own catalog.
   Translations publish as each language completes; per-language `translationTs`
   gives the selected language eight seconds of reading time on late delivery.
   Per-meeting DashScope hotword tables persist in WOOM_AI_VOCABULARY_FILE;
@@ -220,3 +228,16 @@ E2E conventions:
   `.github/workflows/test.yml` (Rust quality, E2E, Docker smoke), and
   `.github/workflows/flyio.yml` (deploy only after reusable Build and Test
   workflows succeed).
+
+## Usage and standard costs
+
+`src/usage.rs` collects authenticated liveman/node and woom-ai cumulative usage
+into a separate SQLite journal. `crates/woom-usage` wraps the pinned upstream
+`live777-usage` journal/rate types and records actual AI attempts; never sum
+successive snapshots or token parent/subset metrics. Pass server-derived
+meetingNo/participant context using `Client::scoped` for every paid task, also
+background keywords and post-meeting work. Source failures and unknown prices
+must remain explicit. `webapp/components/meeting-usage.vue` shows standard costs in owner/admin
+meeting records; keep cost reporting out of the in-call interface; no balance checks or charging are implemented. See
+[docs/usage-costs.md](docs/usage-costs.md). `LIVEMAN_URL`/`LIVEMAN_TOKEN` override
+legacy upstream configuration in both WOOM and woom-media.

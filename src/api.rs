@@ -60,6 +60,7 @@ pub struct AppState {
     pub cfg: Config,
     pub http: reqwest::Client,
     pub ai: woom_ai::Client,
+    pub usage: woom_usage::Journal,
     pub(crate) cable: Option<CableEvents>,
     pub(crate) logs: ClientLogStore,
     pub(crate) media_sessions: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
@@ -80,7 +81,10 @@ impl AppState {
             cfg.ai_url.as_deref(),
             cfg.ai_token.as_deref(),
         );
+        let usage =
+            woom_usage::Journal::open(&cfg.usage_database).expect("could not open usage database");
         Self {
+            usage,
             ai,
             store,
             bus,
@@ -99,6 +103,7 @@ impl AppState {
 
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
+        .route("/ai/models", get(ai_models))
         .route("/room/", post(create_room))
         .route("/room/{roomId}", get(show_room).patch(update_room))
         .route("/room/{roomId}/join", post(join_meeting))
@@ -115,11 +120,13 @@ pub fn router(state: AppState) -> Router {
             patch(set_caption_translation),
         )
         .route("/room/{roomId}/asr-keywords", patch(set_asr_keywords))
+        .route("/room/{roomId}/ai", patch(set_meeting_ai))
         .route("/room/{roomId}/message", post(create_message))
         .route(
             "/room/{roomId}/recording",
             post(start_recording).delete(stop_recording),
         )
+        .route("/room/{roomId}/usage", get(crate::usage::meeting_usage))
         .route("/room/{roomId}/records", get(room_records))
         .route(
             "/room/{roomId}/records/{meetingNo}/playback/ticket",
@@ -199,6 +206,11 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         return Router::new();
     }
     let records = Router::new()
+        .route(
+            "/api/admin/records/{meetingNo}/usage",
+            get(crate::usage::admin_usage),
+        )
+        .route("/api/admin/ai/models", get(ai_models))
         .route("/api/admin/records", get(admin_records))
         .route(
             "/api/admin/records/{meetingNo}",
@@ -333,6 +345,7 @@ fn store_error(error: StoreError) -> Response {
     let status = match error {
         StoreError::NotFound | StoreError::NoMeeting => StatusCode::NOT_FOUND,
         StoreError::NotParticipant | StoreError::Forbidden => StatusCode::FORBIDDEN,
+        StoreError::Conflict(_) => StatusCode::CONFLICT,
         StoreError::Invalid(_) => StatusCode::BAD_REQUEST,
         StoreError::RoomIdExhausted => StatusCode::SERVICE_UNAVAILABLE,
         StoreError::InvalidData(_)
@@ -466,12 +479,82 @@ async fn room_detail(
 
 // ---------- room ----------
 
+async fn ai_models(State(state): State<AppState>) -> Response {
+    match state.ai.catalog().await {
+        Ok(catalog) => ([(header::CACHE_CONTROL, "no-store")], Json(catalog)).into_response(),
+        Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "AI models unavailable"),
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct CreateRoom {
+    ai: woom_ai::Selection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MeetingAiRequest {
+    meeting_no: String,
+    version: u64,
+    ai: woom_ai::Selection,
+}
+async fn set_meeting_ai(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+    Json(body): Json<MeetingAiRequest>,
+) -> Response {
+    if let Err(e) = state.store.require_active(&room_id, &user.0).await {
+        return store_error(e);
+    }
+    match state.store.room_state(&room_id).await {
+        Some(room) if room.room.owner == user.0 => {}
+        _ => {
+            return error(
+                StatusCode::FORBIDDEN,
+                "only the owner can change AI settings",
+            )
+        }
+    }
+    let catalog = match state.ai.catalog().await {
+        Ok(c) => c,
+        Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "AI models unavailable"),
+    };
+    if let Err(message) = body.ai.validate(&catalog) {
+        return error(StatusCode::BAD_REQUEST, &message);
+    }
+    let _guard = state.write_gate.lock().await;
+    match state
+        .store
+        .set_ai(&room_id, &user.0, &body.meeting_no, body.version, body.ai)
+        .await
+    {
+        Ok(command) => {
+            publish(&state, &command).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => store_error(e),
+    }
+}
+
 async fn create_room(
     State(state): State<AppState>,
     axum::Extension(user): axum::Extension<UserId>,
+    body: Option<Json<CreateRoom>>,
 ) -> Response {
+    let ai = body.map(|b| b.0.ai).unwrap_or_default();
+    if ai != woom_ai::Selection::default() {
+        let catalog = match state.ai.catalog().await {
+            Ok(c) => c,
+            Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "AI models unavailable"),
+        };
+        if let Err(message) = ai.validate(&catalog) {
+            return error(StatusCode::BAD_REQUEST, &message);
+        }
+    }
     let _guard = state.write_gate.lock().await;
-    match state.store.create_room(&user.0).await {
+    match state.store.create_room_with_ai(&user.0, ai).await {
         Ok(room) => Json(RoomDetail::new(
             RoomState {
                 room,
@@ -785,27 +868,74 @@ fn minutes_config(state: &AppState) -> Option<()> {
     (state.cfg.ai_url.is_some() || state.cfg.ai.text_enabled()).then_some(())
 }
 
-/// Shared minutes/cleanup pipeline for both the user-facing and the admin
-/// endpoints. The caller resolves and authorizes the record; this only runs
-/// the LLM generation and caches the result on the record.
+/// Resolve a task model after the caller has authorized the archived record.
+async fn record_ai(
+    state: &AppState,
+    record: &Record,
+    stage: &str,
+    model: Option<&str>,
+) -> Result<woom_ai::Client, Box<Response>> {
+    let mut ai = record.ai.for_feature(stage);
+    if let Some(model) = model {
+        match stage {
+            "minutes" => ai.minutes = model.into(),
+            "cleanup" => ai.cleanup = model.into(),
+            "transcription" => ai.transcription = model.into(),
+            _ => {}
+        }
+    }
+    if ai != woom_ai::Selection::default() {
+        let catalog = state.ai.catalog().await.map_err(|_| {
+            Box::new(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "AI models unavailable",
+            ))
+        })?;
+        ai.validate(&catalog)
+            .map_err(|e| Box::new(error(StatusCode::BAD_REQUEST, &e)))?;
+    }
+    state
+        .ai
+        .selected(ai, record.ai_version)
+        .map_err(|e| Box::new(error(StatusCode::BAD_REQUEST, &e)))
+}
+
 async fn generate_artifact(
     state: &AppState,
     record: &Record,
     force: bool,
     kind: ArtifactKind,
     size: usize,
+    model: Option<&str>,
 ) -> Response {
     let Some(()) = minutes_config(state) else {
         return StatusCode::NOT_FOUND.into_response();
+    };
+    let feature = match kind {
+        ArtifactKind::Minutes => "minutes",
+        ArtifactKind::Cleanup => "cleanup",
     };
     let transcript = transcript_for_record(record);
     if transcript.trim().is_empty() {
         return error(StatusCode::BAD_REQUEST, "no transcript");
     }
     let cached = kind.cached_of(record);
-    if !force && !cached.is_empty() {
+    if model.is_none() && !force && !cached.is_empty() {
         return Json(json!({ kind.response_key(): cached, "cached": true })).into_response();
     }
+    let selected = match record_ai(state, record, feature, model).await {
+        Ok(ai) => ai,
+        Err(e) => return *e,
+    };
+    let mut attributed = state.clone();
+    attributed.ai = selected.scoped(
+        crate::usage::context(&record.meeting_no, "", kind.response_key()),
+        match kind {
+            ArtifactKind::Minutes => "minutes",
+            ArtifactKind::Cleanup => "cleanup",
+        },
+    );
+    let state = &attributed;
     let generated = match kind {
         ArtifactKind::Minutes => {
             call_minutes_upstream(
@@ -849,6 +979,7 @@ async fn generate_artifact(
 #[derive(Deserialize)]
 struct ArtifactQuery {
     force: Option<bool>,
+    model: Option<String>,
 }
 
 async fn meeting_minutes(
@@ -874,6 +1005,7 @@ async fn meeting_minutes(
         query.force.unwrap_or(false),
         ArtifactKind::Minutes,
         MINUTES_TRANSCRIPT_LIMIT,
+        query.model.as_deref(),
     )
     .await
 }
@@ -901,6 +1033,7 @@ async fn cleanup_transcript(
         query.force.unwrap_or(false),
         ArtifactKind::Cleanup,
         CLEANUP_CHUNK_LIMIT,
+        query.model.as_deref(),
     )
     .await
 }
@@ -908,6 +1041,7 @@ async fn cleanup_transcript(
 #[derive(Deserialize)]
 struct TranscriptionQuery {
     force: Option<bool>,
+    model: Option<String>,
 }
 
 async fn start_audio_transcription(
@@ -930,7 +1064,10 @@ async fn start_audio_transcription(
     if record.recordings.is_empty() {
         return error(StatusCode::BAD_REQUEST, "no recordings");
     }
-    if !query.force.unwrap_or(false) && record.audio_transcription_status == "completed" {
+    if query.model.is_none()
+        && !query.force.unwrap_or(false)
+        && record.audio_transcription_status == "completed"
+    {
         return Json(json!({
             "status": "completed",
             "audioTranscript": record.audio_transcript,
@@ -938,6 +1075,10 @@ async fn start_audio_transcription(
         }))
         .into_response();
     }
+    let selected = match record_ai(&state, &record, "transcription", query.model.as_deref()).await {
+        Ok(ai) => ai,
+        Err(e) => return *e,
+    };
     let task_key = format!("{}:{}", room_id, meeting_no);
     let mut tasks = state.transcription_tasks.lock().await;
     if tasks.contains(&task_key) {
@@ -960,7 +1101,8 @@ async fn start_audio_transcription(
     tasks.insert(task_key.clone());
     drop(tasks);
 
-    let worker_state = state.clone();
+    let mut worker_state = state.clone();
+    worker_state.ai = selected;
     tokio::spawn(async move {
         let result = crate::transcription::transcribe_recordings(&worker_state, &record).await;
         match result {
@@ -1455,6 +1597,11 @@ async fn create_caption(
         Ok(command) => {
             publish(&state, &command).await;
             let response_caption = command.value.clone();
+            let translation_meeting = state
+                .store
+                .keyword_context(&room_id)
+                .await
+                .map(|(m, _)| m.meeting_no);
             drop(_guard);
             if !translation_languages.is_empty() {
                 spawn_live_translations(
@@ -1464,6 +1611,7 @@ async fn create_caption(
                     response_caption.id.clone(),
                     response_caption.text.clone(),
                     translation_languages,
+                    translation_meeting.unwrap_or_default(),
                 );
             }
             (StatusCode::CREATED, Json(response_caption)).into_response()
@@ -1479,12 +1627,30 @@ fn spawn_live_translations(
     segment_id: String,
     expected_text: String,
     languages: Vec<String>,
+    meeting_no: String,
 ) {
     tokio::spawn(async move {
+        let Some((meeting, _)) = state.store.keyword_context(&room_id).await else {
+            return;
+        };
+        if meeting.meeting_no != meeting_no {
+            return;
+        }
+        let Ok(ai) = state
+            .ai
+            .selected(meeting.ai.for_feature("translation"), meeting.ai_version)
+        else {
+            return;
+        };
+        let context = crate::usage::context(&meeting_no, &user_id, "translation");
         let mut jobs = tokio::task::JoinSet::new();
         for language in languages.into_iter().take(8) {
             let state = state.clone();
             let text = expected_text.clone();
+            let mut state = state;
+            let mut context = context.clone();
+            context.purpose = format!("translation:{language}");
+            state.ai = ai.scoped(context, "translation");
             jobs.spawn(async move {
                 let result = crate::caption_ai::translate(&state, &text, &language).await;
                 (language, result)
@@ -1683,6 +1849,7 @@ async fn admin_generate_artifact(
     force: bool,
     kind: ArtifactKind,
     size: usize,
+    model: Option<&str>,
 ) -> Response {
     if minutes_config(state).is_none() {
         return StatusCode::NOT_FOUND.into_response();
@@ -1691,7 +1858,7 @@ async fn admin_generate_artifact(
         Ok(record) => record,
         Err(error) => return store_error(error),
     };
-    generate_artifact(state, &record, force, kind, size).await
+    generate_artifact(state, &record, force, kind, size, model).await
 }
 
 async fn admin_meeting_minutes(
@@ -1705,6 +1872,7 @@ async fn admin_meeting_minutes(
         query.force.unwrap_or(false),
         ArtifactKind::Minutes,
         MINUTES_TRANSCRIPT_LIMIT,
+        query.model.as_deref(),
     )
     .await
 }
@@ -1720,6 +1888,7 @@ async fn admin_cleanup_transcript(
         query.force.unwrap_or(false),
         ArtifactKind::Cleanup,
         CLEANUP_CHUNK_LIMIT,
+        query.model.as_deref(),
     )
     .await
 }

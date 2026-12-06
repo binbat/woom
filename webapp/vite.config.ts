@@ -66,6 +66,7 @@ export default defineConfig({
       '^/room/.*': 'http://localhost:4000',
       '^/user/.*': 'http://localhost:4000',
       '^/api/.*': 'http://localhost:4000',
+      '^/ai/.*': 'http://localhost:4000',
     },
   },
   build: {

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Room {
+    pub ai: woom_ai::Selection,
     pub room_id: String,
     pub owner: String,
     pub topic: String,
@@ -18,11 +19,25 @@ pub struct Room {
     pub created_at: i64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiConfigRevision {
+    pub version: u64,
+    pub ai: woom_ai::Selection,
+    pub changed_at_ms: i64,
+}
+
 /// One meeting instance ("one sitting") of a room. A room has at most one
 /// ongoing meeting; when it ends it is archived as a `Record`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Meeting {
+    #[serde(default)]
+    pub ai: woom_ai::Selection,
+    #[serde(default)]
+    pub ai_version: u64,
+    #[serde(default)]
+    pub ai_history: Vec<AiConfigRevision>,
     pub meeting_no: String,
     pub room_id: String,
     pub started_at: i64,
@@ -168,6 +183,12 @@ pub struct AudioTranscriptSegment {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
+    #[serde(default)]
+    pub ai: woom_ai::Selection,
+    #[serde(default)]
+    pub ai_version: u64,
+    #[serde(default)]
+    pub ai_history: Vec<AiConfigRevision>,
     pub meeting_no: String,
     pub room_id: String,
     pub started_at: i64,

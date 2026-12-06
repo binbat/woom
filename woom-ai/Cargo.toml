@@ -12,10 +12,11 @@ default = ["local-speech"]
 local-speech = ["dep:opus", "dep:sherpa-onnx"]
 
 [dependencies]
+woom-usage = { path = "../crates/woom-usage" }
 base64 = "0.22"
 ogg = "0.9"
 futures-util = "0.3"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream", "multipart"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "stream", "multipart"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"

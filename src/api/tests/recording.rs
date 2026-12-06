@@ -195,6 +195,7 @@ async fn spawn_recording_app(upstream_url: &str) -> (TestServer, AppState) {
         admin_user: Some(TEST_ADMIN_USER.to_string()),
         admin_password: Some(TEST_ADMIN_PASSWORD.to_string()),
         events_cable: false,
+        usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
     };
     let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);

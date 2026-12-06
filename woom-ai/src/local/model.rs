@@ -4,6 +4,9 @@ use sherpa_onnx::{OfflineRecognizer, OnlineRecognizer, OnlineStream};
 use std::sync::Arc;
 
 pub trait StreamingModel: Send + Sync {
+    fn name(&self) -> String {
+        "local-streaming-asr".into()
+    }
     fn create_stream(&self) -> Box<dyn RecognitionStream>;
 }
 
@@ -12,12 +15,27 @@ pub trait RecognitionStream: Send {
 }
 
 pub trait CorrectionModel: Send + Sync {
+    fn name(&self) -> String {
+        "local-corrector".into()
+    }
     fn transcribe(&self, samples: &[f32]) -> Result<String>;
 }
 
 pub struct SherpaStreaming(pub Arc<OnlineRecognizer>);
 
 impl StreamingModel for SherpaStreaming {
+    fn name(&self) -> String {
+        std::env::var("LOCAL_ASR_MODEL").unwrap_or_else(|_| {
+            std::env::var("SHERPA_MODEL_DIR")
+                .ok()
+                .and_then(|p| {
+                    std::path::Path::new(&p)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| "zipformer".into())
+        })
+    }
     fn create_stream(&self) -> Box<dyn RecognitionStream> {
         Box::new(SherpaStream {
             stream: self.0.create_stream(),
@@ -69,6 +87,9 @@ impl RecognitionStream for SherpaStream {
 pub struct SherpaCorrection(pub OfflineRecognizer);
 
 impl CorrectionModel for SherpaCorrection {
+    fn name(&self) -> String {
+        "paraformer-zh".into()
+    }
     fn transcribe(&self, samples: &[f32]) -> Result<String> {
         let stream = self.0.create_stream();
         stream.accept_waveform(16_000, samples);

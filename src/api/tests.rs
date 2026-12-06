@@ -10,6 +10,7 @@ use super::*;
 use crate::model::Message;
 
 mod admin;
+mod ai_selection;
 mod cable;
 mod caption_audio;
 mod caption_translation;
@@ -17,6 +18,7 @@ mod logging;
 mod minutes;
 mod recording;
 mod revocation;
+mod usage;
 
 const TEST_SECRET: &str = "test-secret-0123456789abcdef0123456789";
 const TEST_LOG_READ_TOKEN: &str = "log-read-token-0123456789abcdef0123456789";
@@ -74,6 +76,7 @@ fn test_config(live777_url: &str) -> Config {
         admin_user: None,
         admin_password: None,
         events_cable: false,
+        usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
     }
 }
@@ -931,6 +934,7 @@ async fn event_stream_recovers_a_full_snapshot_after_lag() {
         admin_user: None,
         admin_password: None,
         events_cable: false,
+        usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
     };
     let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);

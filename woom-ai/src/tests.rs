@@ -680,3 +680,395 @@ async fn sentence_offsets_survive_second_pass_revisions() {
     assert_eq!(times, vec![0, 200]);
     assert_eq!(revised, 2);
 }
+
+#[tokio::test]
+async fn remote_usage_preserves_context_tokens_actual_model_and_price_snapshot() {
+    let upstream=serve(Router::new().route("/chat/completions",post(||async {Json(json!({"id":"provider-request","model":"actual-model","choices":[{"message":{"content":"result"}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":40}}}))}))).await;
+    let path = std::env::temp_dir().join(format!("woom-usage-test-{}.json", uuid::Uuid::new_v4()));
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&vec![woom_usage::Rate {
+            id: "price-v1".into(),
+            provider: "qwen".into(),
+            model: "actual-model".into(),
+            feature: "minutes".into(),
+            metric: "input.uncached.tokens".into(),
+            currency: "CNY".into(),
+            unit_quantity: 1000,
+            unit_cost_nanos: 1_000_000_000,
+        }])
+        .unwrap(),
+    )
+    .unwrap();
+    let engine = Engine::new(Config {
+        usage_database: Some(":memory:".into()),
+        usage_rates_file: Some(path.to_string_lossy().into()),
+        qwen_url: Some(upstream.url.clone()),
+        minutes_url: Some(upstream.url.clone()),
+        minutes_model: Some("requested-model".into()),
+        ..Default::default()
+    });
+    let server = serve(router(engine, TOKEN.into()).unwrap()).await;
+    let client = Client::new(Config::default(), Some(&server.url), Some(TOKEN)).scoped(
+        woom_usage::Context {
+            resource_id: "meeting-one".into(),
+            participant_id: "speaker".into(),
+            purpose: "minutes".into(),
+            ..Default::default()
+        },
+        "minutes",
+    );
+    assert_eq!(client.complete("system", "user").await.unwrap(), "result");
+    let page = client.usage_page(0).await.unwrap();
+    assert_eq!(page.records.len(), 1);
+    let r = &page.records[0];
+    assert_eq!(r.context.resource_id, "meeting-one");
+    assert_eq!(r.model, "actual-model");
+    assert_eq!(r.provider_request_id, "provider-request");
+    assert_eq!(r.measurements["input.uncached.tokens"], 60);
+    assert_eq!(r.costs[0].amount_nanos, "60000000");
+    assert_eq!(r.costs[0].rate.id, "price-v1");
+    assert!(!serde_json::to_string(r).unwrap().contains("system"));
+    assert!(client
+        .usage_page(page.cursor)
+        .await
+        .unwrap()
+        .records
+        .is_empty());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn selected_models_cross_remote_boundary_isolate_stages_and_meter_versions() {
+    let upstream = serve(Router::new().route("/chat/completions", post(|Json(body): Json<Value>| async move {
+        Json(json!({"model":body["model"],"choices":[{"message":{"content":body["model"]}}],"usage":{"prompt_tokens":10,"completion_tokens":2}}))
+    }))).await;
+    let cfg = Config {
+        usage_database: Some(":memory:".into()),
+        qwen_url: Some(upstream.url.clone()),
+        qwen_api_key: Some("qwen-test-secret".into()),
+        minutes_url: Some(upstream.url.clone()),
+        minutes_model: Some("primary-model".into()),
+        minutes_fallback_url: Some(upstream.url.clone()),
+        minutes_fallback_model: Some("secondary-model".into()),
+        minutes_fallback_api_key: Some("fallback-test-secret".into()),
+        deepseek_url: Some(upstream.url.clone()),
+        deepseek_api_key: Some("deepseek-test-secret".into()),
+        ..Default::default()
+    };
+    let gateway = serve(router(Engine::new(cfg.clone()), TOKEN.into()).unwrap()).await;
+    for client in [
+        Client::new(cfg, None, None),
+        Client::new(Config::default(), Some(&gateway.url), Some(TOKEN)),
+    ] {
+        let catalog = client.catalog().await.unwrap();
+        let serialized = serde_json::to_string(&catalog).unwrap();
+        assert!(!serialized.contains("secret"));
+        assert!(!serialized.contains(&upstream.url));
+        assert!(Selection {
+            minutes: "arbitrary-model".into(),
+            ..Default::default()
+        }
+        .validate(&catalog)
+        .is_err());
+        let selected = client
+            .selected(
+                Selection {
+                    minutes: "secondary".into(),
+                    cleanup: "primary".into(),
+                    translation: "deepseek".into(),
+                    transcription: "deepseek".into(),
+                    ..Default::default()
+                },
+                7,
+            )
+            .unwrap();
+        let context = woom_usage::Context {
+            resource_id: "meeting".into(),
+            purpose: "minutes".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            selected
+                .scoped(context.clone(), "minutes")
+                .complete("system", "user")
+                .await
+                .unwrap(),
+            "secondary-model"
+        );
+        assert_eq!(
+            selected
+                .scoped(context.clone(), "cleanup")
+                .complete("system", "user")
+                .await
+                .unwrap(),
+            "primary-model"
+        );
+        assert_eq!(
+            selected
+                .scoped(context, "translation")
+                .translate("text", "en")
+                .await
+                .unwrap(),
+            "deepseek-chat"
+        );
+        // Selecting transcription must not remove Qwen speech/text configuration.
+        assert_eq!(
+            client
+                .scoped(Default::default(), "minutes")
+                .complete("system", "user")
+                .await
+                .unwrap(),
+            "primary-model"
+        );
+        let page = selected.usage_page(0).await.unwrap();
+        assert_eq!(
+            page.records
+                .iter()
+                .filter(|r| r.context.purpose == "minutes:ai-v7")
+                .count(),
+            3
+        );
+        assert!(page
+            .records
+            .iter()
+            .any(|r| r.model == "secondary-model" && r.feature == "minutes"));
+        assert!(page
+            .records
+            .iter()
+            .any(|r| r.model == "deepseek-chat" && r.feature == "translation"));
+    }
+    let bad = reqwest::Client::new()
+        .post(format!("{}/v1/text/completions", gateway.url))
+        .bearer_auth(TOKEN)
+        .header(
+            crate::selection::SELECTION_HEADER,
+            r#"{"minutes":"unconfigured"}"#,
+        )
+        .json(&json!({"system":"s","user":"u"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn utterance_switch_preserves_old_session_and_disables_new_corrections() {
+    use tokio_tungstenite::tungstenite::Message as Frame;
+    let model = serve(Router::new().route("/", get(recognizer))).await;
+    let corrector = Corrector {
+        requests: Default::default(),
+        text: Some("corrected".into()),
+    };
+    let offline = serve(
+        Router::new()
+            .route("/transcribe", post(correction))
+            .with_state(corrector.clone()),
+    )
+    .await;
+    let gateway = serve(
+        router(
+            Engine::new(Config {
+                usage_database: Some(":memory:".into()),
+                caption_stt_fallback_ws_url: Some(model.url.replace("http:", "ws:")),
+                corrector_url: Some(offline.url.clone()),
+                local_asr_model: "paraformer-streaming".into(),
+                ..Default::default()
+            }),
+            TOKEN.into(),
+        )
+        .unwrap(),
+    )
+    .await;
+    let base = Client::new(Config::default(), Some(&gateway.url), Some(TOKEN));
+    let context = woom_usage::Context {
+        resource_id: "meeting".into(),
+        purpose: "realtime_asr".into(),
+        ..Default::default()
+    };
+    let old = base
+        .selected(
+            Selection {
+                realtime_asr: "local".into(),
+                correction: "local".into(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .scoped(context.clone(), "realtime_asr");
+    let new = base
+        .selected(
+            Selection {
+                realtime_asr: "local".into(),
+                correction: "off".into(),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap()
+        .scoped(context, "realtime_asr");
+    let proxy = serve(
+        Router::new()
+            .route(
+                "/{version}",
+                get(
+                    |axum::extract::Path(version): axum::extract::Path<u8>,
+                     State((old, new)): State<(Client, Client)>,
+                     ws: WebSocketUpgrade| async move {
+                        let client = if version == 1 { old } else { new };
+                        ws.on_upgrade(move |socket| async move { client.serve_asr(socket).await })
+                    },
+                ),
+            )
+            .with_state((old, new)),
+    )
+    .await;
+    let mut sockets = Vec::new();
+    for version in [1, 2] {
+        let (mut ws, _) = connect_async(format!("{}/{version}", proxy.url.replace("http:", "ws:")))
+            .await
+            .unwrap();
+        ws.send(Frame::Text(
+            json!({"type":"start","sampleRate":48000,"channels":1,"format":"ogg/opus"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let ready = ws.next().await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(ready.to_text().unwrap()).unwrap()["type"],
+            "ready"
+        );
+        ws.send(Frame::Binary(AUDIO.to_vec().into())).await.unwrap();
+        sockets.push(ws);
+    }
+    // Finish the new session first; the old session must retain its correction model.
+    for (index, mut ws) in sockets.into_iter().enumerate().rev() {
+        ws.send(Frame::Text(json!({"type":"stop"}).to_string().into()))
+            .await
+            .unwrap();
+        let mut revised = false;
+        while let Some(Ok(frame)) = ws.next().await {
+            let event: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            if event["type"] == "revised" {
+                revised = true;
+                assert_eq!(event["text"], "corrected");
+            }
+            if event["type"] == "final" {
+                assert_eq!(event["deferTranslation"], index == 0);
+            }
+            if event["type"] == "done" {
+                break;
+            }
+        }
+        assert_eq!(revised, index == 0);
+    }
+    assert_eq!(corrector.requests.lock().unwrap().len(), 1);
+    let page = base.usage_page(0).await.unwrap();
+    assert_eq!(page.records.len(), 3);
+    assert!(page.records.iter().all(|r| r.provider == "local"));
+    assert!(page
+        .records
+        .iter()
+        .any(|r| r.context.purpose == "realtime_asr:ai-v2" && r.model == "paraformer-streaming"));
+    assert!(page
+        .records
+        .iter()
+        .any(|r| r.context.purpose == "realtime_asr:ai-v1" && r.feature == "caption_correction"));
+}
+
+#[tokio::test]
+async fn explicit_text_model_does_not_silently_use_fallback() {
+    let provider = serve(
+        Router::new()
+            .route(
+                "/primary/chat/completions",
+                post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+            )
+            .route(
+                "/secondary/chat/completions",
+                post(|| async { Json(json!({"choices":[{"message":{"content":"fallback"}}]})) }),
+            ),
+    )
+    .await;
+    let client = Client::new(
+        Config {
+            minutes_url: Some(format!("{}/primary", provider.url)),
+            minutes_model: Some("primary".into()),
+            minutes_fallback_url: Some(format!("{}/secondary", provider.url)),
+            minutes_fallback_model: Some("secondary".into()),
+            minutes_fallback_api_key: Some("test-key".into()),
+            ..Default::default()
+        },
+        None,
+        None,
+    )
+    .scoped(Default::default(), "minutes");
+    assert_eq!(client.complete("s", "u").await.unwrap(), "fallback");
+    assert!(client
+        .selected(
+            Selection {
+                minutes: "primary".into(),
+                ..Default::default()
+            },
+            2
+        )
+        .unwrap()
+        .complete("s", "u")
+        .await
+        .is_err());
+    assert_eq!(
+        client
+            .selected(
+                Selection {
+                    minutes: "secondary".into(),
+                    ..Default::default()
+                },
+                2
+            )
+            .unwrap()
+            .complete("s", "u")
+            .await
+            .unwrap(),
+        "fallback"
+    );
+}
+
+#[tokio::test]
+async fn transcription_model_selection_skips_the_other_provider_over_remote_http() {
+    let provider = serve(Router::new()
+        .route("/chat/completions", post(|| async { Json(json!({"model":"qwen-asr","choices":[{"message":{"content":"qwen transcript"}}]})) }))
+        .route("/tools/asr", post(|| async { Json(json!({"text":"deepseek transcript"})) }))).await;
+    let gateway = serve(
+        router(
+            Engine::new(Config {
+                qwen_url: Some(provider.url.clone()),
+                qwen_api_key: Some("qwen-test-key".into()),
+                deepseek_url: Some(provider.url.clone()),
+                deepseek_api_key: Some("deepseek-test-key".into()),
+                ..Default::default()
+            }),
+            TOKEN.into(),
+        )
+        .unwrap(),
+    )
+    .await;
+    let client = Client::new(Config::default(), Some(&gateway.url), Some(TOKEN));
+    for (id, expected) in [
+        ("qwen", "qwen transcript"),
+        ("deepseek", "deepseek transcript"),
+    ] {
+        let selected = client
+            .selected(
+                Selection {
+                    transcription: id.into(),
+                    ..Default::default()
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(selected.transcribe(AUDIO).await.unwrap(), expected);
+    }
+}

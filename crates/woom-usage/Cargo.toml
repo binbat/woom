@@ -1,0 +1,13 @@
+[package]
+name = "woom-usage"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+live777-usage = { git = "https://github.com/binbat/live777", rev = "00bcb69ed3e2f174b96735a82ee12fffa4bb7620" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+tokio = { version = "1", features = ["rt"] }
+uuid = { version = "1", features = ["v4"] }

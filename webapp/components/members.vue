@@ -11,6 +11,7 @@ import {
 import { errorText, t } from '../lib/i18n'
 import { getStorageStream } from '../lib/storage'
 import { joinedMeetingNo, roomInfo, roomParticipants } from '../store/atoms'
+import MeetingAiSettings from './meeting-ai-settings.vue'
 import SvgAudio from './svg/audio.vue'
 import SvgClose from './svg/close.vue'
 import SvgVideo from './svg/video.vue'
@@ -31,6 +32,7 @@ const generatedKeywords = ref<string[]>([])
 const keywordSaving = ref(false)
 const keywordLoading = ref(true)
 const keywordSaved = ref(false)
+const meetingAiOpen = ref(false)
 onMounted(async () => {
   try {
     const detail = await getRoom(props.meetingId)
@@ -116,6 +118,21 @@ const onKick = async (userId: string) => {
       <button class="w-full px-3 py-1.5 rounded-lg bg-control text-sm text-foreground transition-colors hover:bg-control-hover" data-testid="mute-all" @click="onMuteAll">
         {{ t('mute_all') }}
       </button>
+    </div>
+    <div v-if="isOwner" class="border-b border-line px-3 py-2">
+      <button
+        class="flex w-full items-center justify-between rounded-lg bg-control px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-control-hover"
+        :aria-expanded="meetingAiOpen"
+        aria-controls="members-meeting-ai"
+        data-testid="members-meeting-ai-toggle"
+        @click="meetingAiOpen = !meetingAiOpen"
+      >
+        <span>{{ t('meeting_ai_settings') }}</span>
+        <svg class="size-4 text-muted transition-transform" :class="{ 'rotate-180': meetingAiOpen }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+      </button>
+      <div v-if="meetingAiOpen" id="members-meeting-ai" class="mt-3 rounded-xl border border-line bg-surface p-3" data-testid="members-meeting-ai">
+        <MeetingAiSettings />
+      </div>
     </div>
     <div v-if="isOwner" class="space-y-2 border-b border-line px-3 py-2">
       <label class="block text-xs text-muted" for="asr-keywords">{{ t('asr_keywords') }}</label>

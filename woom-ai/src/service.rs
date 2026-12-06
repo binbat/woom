@@ -1,6 +1,6 @@
 use crate::Engine;
 use axum::{
-    extract::{DefaultBodyLimit, Multipart, Request, State, WebSocketUpgrade},
+    extract::{DefaultBodyLimit, Multipart, Query, Request, State, WebSocketUpgrade},
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -41,6 +41,7 @@ pub fn router(engine: Engine, token: String) -> anyhow::Result<Router> {
     };
     let protected = Router::new()
         .route("/v1/asr", get(asr))
+        .route("/v1/usage", get(usage))
         .route("/v1/asr/keywords", post(set_keywords))
         .route("/v1/asr/keywords/prune", post(prune_keywords))
         .route("/v1/text/completions", post(complete))
@@ -78,8 +79,74 @@ async fn authenticate(
 }
 async fn capabilities(State(s): State<Service>) -> Json<serde_json::Value> {
     Json(
-        json!({"text":s.engine.cfg.text_enabled(),"transcription":s.engine.cfg.transcription_enabled(),"correction":s.engine.cfg.corrector_url.is_some()}),
+        json!({"text":s.engine.cfg.text_enabled(),"transcription":s.engine.cfg.transcription_enabled(),"correction":s.engine.cfg.corrector_url.is_some(),"models":s.engine.cfg.catalog()}),
     )
+}
+fn scoped(
+    engine: &Engine,
+    headers: &HeaderMap,
+    default_feature: &str,
+) -> Result<Engine, StatusCode> {
+    let context: woom_usage::Context = match headers.get(woom_usage::CONTEXT_HEADER) {
+        Some(h) => serde_json::from_str(h.to_str().map_err(|_| StatusCode::BAD_REQUEST)?)
+            .map_err(|_| StatusCode::BAD_REQUEST)?,
+        None => Default::default(),
+    };
+    context.validate().map_err(|_| StatusCode::BAD_REQUEST)?;
+    let feature = headers
+        .get("x-woom-ai-feature")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or(default_feature);
+    if ![
+        "text",
+        "minutes",
+        "cleanup",
+        "translation",
+        "keywords",
+        "transcription",
+        "caption_correction",
+        "realtime_asr",
+    ]
+    .contains(&feature)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let selection = match headers.get(crate::selection::SELECTION_HEADER) {
+        Some(value) => serde_json::from_str(value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?)
+            .map_err(|_| StatusCode::BAD_REQUEST)?,
+        None => crate::Selection::default(),
+    };
+    let version = match headers.get(crate::selection::VERSION_HEADER) {
+        Some(value) => value
+            .to_str()
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+            .parse()
+            .map_err(|_| StatusCode::BAD_REQUEST)?,
+        None => 0,
+    };
+    Ok(engine
+        .selected(selection, version)
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+        .scoped(context, feature))
+}
+#[derive(Default, Deserialize)]
+struct UsageQuery {
+    #[serde(default)]
+    cursor: u64,
+}
+async fn usage(State(s): State<Service>, Query(q): Query<UsageQuery>) -> Response {
+    match &s.engine.usage {
+        Some(m) => match m.journal.page(q.cursor, None, 256).await {
+            Ok(mut p) => {
+                if !m.healthy() {
+                    p.warnings.push("ai_usage_persistence_failed".into());
+                }
+                Json(p).into_response()
+            }
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 fn result(r: Result<String, String>) -> Response {
     match r {
@@ -87,17 +154,33 @@ fn result(r: Result<String, String>) -> Response {
         Err(message) => (StatusCode::BAD_GATEWAY, Json(json!({"error":message}))).into_response(),
     }
 }
-async fn complete(State(s): State<Service>, Json(r): Json<TextRequest>) -> Response {
+async fn complete(
+    State(s): State<Service>,
+    headers: HeaderMap,
+    Json(r): Json<TextRequest>,
+) -> Response {
+    let engine = match scoped(&s.engine, &headers, "text") {
+        Ok(e) => e,
+        Err(e) => return e.into_response(),
+    };
     if r.system.len() + r.user.len() > 1024 * 1024 {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    result(s.engine.complete(&r.system, &r.user).await)
+    result(engine.complete(&r.system, &r.user).await)
 }
-async fn translate(State(s): State<Service>, Json(r): Json<TranslationRequest>) -> Response {
+async fn translate(
+    State(s): State<Service>,
+    headers: HeaderMap,
+    Json(r): Json<TranslationRequest>,
+) -> Response {
+    let engine = match scoped(&s.engine, &headers, "translation") {
+        Ok(e) => e,
+        Err(e) => return e.into_response(),
+    };
     if r.text.len() > 65536 || r.language.is_empty() || r.language.len() > 64 {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    result(s.engine.translate(&r.text, &r.language).await)
+    result(engine.translate(&r.text, &r.language).await)
 }
 async fn audio(mut data: Multipart, max_seconds: u32) -> Result<(Vec<u8>, String), StatusCode> {
     let mut file = None;
@@ -128,26 +211,38 @@ async fn audio(mut data: Multipart, max_seconds: u32) -> Result<(Vec<u8>, String
     woom_audio::validate_ogg(&file, max_seconds).map_err(|_| StatusCode::BAD_REQUEST)?;
     Ok((file, context))
 }
-async fn correct(State(s): State<Service>, data: Multipart) -> Response {
+async fn correct(State(s): State<Service>, headers: HeaderMap, data: Multipart) -> Response {
+    let engine = match scoped(&s.engine, &headers, "caption_correction") {
+        Ok(e) => e,
+        Err(e) => return e.into_response(),
+    };
     match audio(data, 30).await {
-        Ok((audio, context)) => result(s.engine.correct(&audio, &context).await),
+        Ok((audio, context)) => result(engine.correct(&audio, &context).await),
         Err(e) => e.into_response(),
     }
 }
-async fn transcribe(State(s): State<Service>, data: Multipart) -> Response {
+async fn transcribe(State(s): State<Service>, headers: HeaderMap, data: Multipart) -> Response {
+    let engine = match scoped(&s.engine, &headers, "transcription") {
+        Ok(e) => e,
+        Err(e) => return e.into_response(),
+    };
     match audio(data, 120).await {
-        Ok((audio, context)) => result(s.engine.transcribe_with_context(&audio, &context).await),
+        Ok((audio, context)) => result(engine.transcribe_with_context(&audio, &context).await),
         Err(e) => e.into_response(),
     }
 }
-async fn asr(State(s): State<Service>, ws: WebSocketUpgrade) -> Response {
+async fn asr(State(s): State<Service>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    let engine = match scoped(&s.engine, &headers, "realtime_asr") {
+        Ok(e) => e,
+        Err(e) => return e.into_response(),
+    };
     let Ok(permit) = s.capacity.clone().try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     ws.max_message_size(4 * 1024 * 1024)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            crate::stream::serve_asr(socket, s.engine).await;
+            crate::stream::serve_asr(socket, engine).await;
         })
         .into_response()
 }

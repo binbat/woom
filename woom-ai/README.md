@@ -33,7 +33,7 @@ All `/v1/*` routes require the AI bearer token. `GET /health` is public.
 | `POST /v1/asr/keywords/prune` | JSON array of active meeting IDs; delete other registered tables |
 | `POST /v1/text/completions` | JSON `system`, `user` |
 | `POST /v1/translations` | JSON `text`, `language` |
-| `GET /v1/capabilities` | Configured text, transcription and correction capabilities |
+| `GET /v1/capabilities` | Configured capabilities and safe per-stage `models` catalog |
 
 HTTP generation endpoints return `{"text":"..."}`. Audio is limited to 8 MiB.
 The gateway protocol is WOOM's own API; provider adapters handle DashScope and
@@ -54,6 +54,50 @@ to disable, or `qwen` for hosted correction; `CAPTION_CORRECTOR_FALLBACK_URL`
 selects an optional second service. Correction runs only after finalization. Its total deadline is 8 seconds,
 including at most 1 second waiting for capacity and 3 seconds per provider
 attempt, leaving time for the fallback when the primary stalls.
+
+## Meeting model selection
+
+WOOM exposes the configured catalog at authenticated `GET /ai/models`
+(and `/api/admin/ai/models` for admins). The create-meeting options and in-call
+Settings → AI select live ASR, correction and translation. Only the active
+meeting owner can update them. Recording transcription, minutes and cleanup
+select their model from the meeting record before generation.
+
+The `models` catalog in `/v1/capabilities` contains IDs and display labels only,
+never endpoint URLs or credentials. IDs resolve to the operator's current
+configuration:
+
+| Stage | IDs |
+| --- | --- |
+| `realtimeAsr` | `qwen`, `local` |
+| `correction` | `off`, `qwen`, `local` |
+| `translation` | `qwen`, `deepseek` |
+| `transcription` | `qwen`, `deepseek` |
+| `minutes`, `cleanup` | `primary`, `secondary`, `ollama` |
+
+Only configured entries appear. Empty IDs preserve the server default and its
+fallbacks; explicit selections use only that configured model. To offer local
+correction while keeping it off by default, set `CAPTION_CORRECTOR_URL=off` and
+`CAPTION_CORRECTOR_FALLBACK_URL=http://127.0.0.1:6007`.
+Configuring an endpoint does not health-check its model; an unavailable explicit
+model fails the task (live correction keeps the original caption).
+
+The authenticated gateway accepts `x-woom-ai-selection` (a JSON object using
+the stage names above) and `x-woom-ai-config-version` (an unsigned integer)
+on HTTP, multipart and WS requests. It validates IDs again before opening any
+provider request. Bundled mode uses the same resolver. An ASR socket captures
+its selection at utterance start, including final correction; new sockets use
+the latest meeting selection. Existing jobs finish without restarting media.
+Translation captures the selected model when its task is dispatched; selecting
+a translation model does not enable anyone's auto-translation preference.
+
+WOOM persists each meeting's selection, version and change history and archives
+them in the meeting record. The owner's `PATCH /room/{id}/ai` takes
+`meetingNo`, `version` (the expected current version) and `ai`; stale versions
+return 409 and stale meeting IDs return 404. Changes publish a room snapshot.
+Post-meeting generation endpoints accept optional `?model=<catalog-id>`;
+supplying it regenerates that artifact, even when cached. Existing cached
+artifacts remain readable without the AI service.
 
 ## Native speech modes
 

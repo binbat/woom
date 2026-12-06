@@ -10,6 +10,7 @@ use axum::{
 pub struct StreamQuery {
     room_id: Option<String>,
     meeting_no: Option<String>,
+    user_id: Option<String>,
 }
 pub async fn stream_asr(
     State(state): State<AppState>,
@@ -20,18 +21,34 @@ pub async fn stream_asr(
     if let Some(response) = crate::api::caption_token_error(&state, &headers) {
         return response;
     }
+    let mut selection = woom_ai::Selection::default();
+    let mut version = 0;
     let hints = match query.room_id {
         Some(room) => match state.store.keyword_context(&room).await {
             Some((meeting, _)) if query.meeting_no.as_deref() == Some(&meeting.meeting_no) => {
+                selection = meeting.ai.for_feature("realtime_asr");
+                version = meeting.ai_version;
                 crate::asr_keywords::hints(&meeting)
             }
             _ => return axum::http::StatusCode::NOT_FOUND.into_response(),
         },
         None => woom_ai::SpeechHints::default(),
     };
+    let ai = match state.ai.selected(selection, version) {
+        Ok(ai) => ai,
+        Err(_) => return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let ai = ai.scoped(
+        crate::usage::context(
+            &hints.meeting_id,
+            query.user_id.as_deref().unwrap_or_default(),
+            "realtime_asr",
+        ),
+        "realtime_asr",
+    );
     upgrade
         .max_message_size(4 * 1024 * 1024)
-        .on_upgrade(move |socket| async move { state.ai.serve_asr_with_hints(socket, hints).await })
+        .on_upgrade(move |socket| async move { ai.serve_asr_with_hints(socket, hints).await })
         .into_response()
 }
 pub async fn translate(state: &AppState, text: &str, language: &str) -> Result<String, String> {

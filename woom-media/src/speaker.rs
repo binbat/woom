@@ -56,7 +56,7 @@ async fn run_inner(
     stt: Arc<dyn SttConnector>,
     cancel: CancellationToken,
 ) {
-    let Some(mut subscriber) = connect_whep_loop(&cfg, &key.user_id, &cancel).await else {
+    let Some(mut subscriber) = connect_whep_loop(&cfg, &key, &cancel).await else {
         return;
     };
     info!("caption pipeline started");
@@ -151,16 +151,23 @@ async fn poll_sleep(sleep_opt: &mut SleepOpt) {
 /// WHEP subscribe with exponential backoff until success or cancellation.
 async fn connect_whep_loop(
     cfg: &Config,
-    stream_id: &str,
+    key: &SpeakerKey,
     cancel: &CancellationToken,
 ) -> Option<WhepSubscriber> {
+    let stream_id = &key.user_id;
+    let context=serde_json::json!({"resourceId":key.meeting_no,"participantId":key.user_id,"purpose":"ai-audio","operationId":uuid::Uuid::new_v4().to_string()}).to_string();
     let mut backoff = Backoff::new(WHEP_CONNECT_INITIAL, WHEP_CONNECT_MAX);
     loop {
         if cancel.is_cancelled() {
             return None;
         }
-        match WhepSubscriber::connect(&cfg.live777_url, stream_id, cfg.live777_token.as_deref())
-            .await
+        match WhepSubscriber::connect(
+            &cfg.live777_url,
+            stream_id,
+            cfg.live777_token.as_deref(),
+            Some(&context),
+        )
+        .await
         {
             Ok(subscriber) => {
                 info!(stream_id, "WHEP subscribed");

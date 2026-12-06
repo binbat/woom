@@ -41,6 +41,7 @@ pub enum StoreError {
     NotParticipant,
     Forbidden,
     Invalid(&'static str),
+    Conflict(&'static str),
     InvalidData(String),
     RoomIdExhausted,
     Io(std::io::Error),
@@ -55,6 +56,7 @@ impl fmt::Display for StoreError {
             Self::NoMeeting => write!(f, "no ongoing meeting"),
             Self::NotParticipant => write!(f, "not an active participant"),
             Self::Forbidden => write!(f, "forbidden"),
+            Self::Conflict(message) => write!(f, "{message}"),
             Self::Invalid(message) => write!(f, "{message}"),
             Self::InvalidData(message) => write!(f, "invalid data file: {message}"),
             Self::RoomIdExhausted => write!(f, "could not allocate a unique room id"),
@@ -267,6 +269,12 @@ impl Inner {
             })
             .unwrap_or_default();
         Ok(Snapshot {
+            ai: state
+                .meeting
+                .as_ref()
+                .map(|m| m.ai.clone())
+                .unwrap_or_default(),
+            ai_version: state.meeting.as_ref().map_or(0, |m| m.ai_version),
             kind: "snapshot",
             revision,
             meeting_no: state
@@ -330,6 +338,9 @@ impl Inner {
             .cloned()
             .expect("meeting exists");
         let record = Record {
+            ai: meeting.ai.clone(),
+            ai_version: meeting.ai_version,
+            ai_history: meeting.ai_history.clone(),
             meeting_no: meeting.meeting_no.clone(),
             room_id: room_id.to_string(),
             started_at: meeting.started_at,
@@ -553,9 +564,19 @@ impl Store {
         Ok(command.value)
     }
 
+    #[cfg(test)]
     pub async fn create_room(&self, owner: &str) -> Result<Room, StoreError> {
+        self.create_room_with_ai(owner, Default::default()).await
+    }
+
+    pub async fn create_room_with_ai(
+        &self,
+        owner: &str,
+        ai: woom_ai::Selection,
+    ) -> Result<Room, StoreError> {
         for _ in 0..ROOM_ID_ATTEMPTS {
             let room = Room {
+                ai: ai.clone(),
                 room_id: helper::add_split_symbol(&helper::gen_number_secret(9)),
                 owner: owner.to_string(),
                 created_at: now_secs(),
@@ -677,6 +698,13 @@ impl Store {
                 None => {
                     let meeting_no = uuid::Uuid::new_v4().to_string();
                     let meeting = Meeting {
+                        ai: room.ai.clone(),
+                        ai_version: 1,
+                        ai_history: vec![crate::model::AiConfigRevision {
+                            version: 1,
+                            ai: room.ai.clone(),
+                            changed_at_ms: woom_usage::now_ms(),
+                        }],
                         meeting_no: meeting_no.clone(),
                         room_id: room_id.to_string(),
                         started_at: now,
@@ -1194,6 +1222,55 @@ impl Store {
                 .rev()
                 .collect(),
         ))
+    }
+
+    pub async fn set_ai(
+        &self,
+        room_id: &str,
+        user: &str,
+        meeting_no: &str,
+        expected_version: u64,
+        ai: woom_ai::Selection,
+    ) -> Result<Command<()>, StoreError> {
+        self.persistent_command(|inner| {
+            if !inner.active_in_room(room_id, user) {
+                return Err(StoreError::Forbidden);
+            }
+            let room = inner
+                .data
+                .rooms
+                .get_mut(room_id)
+                .ok_or(StoreError::NotFound)?;
+            if room.owner != user {
+                return Err(StoreError::Forbidden);
+            }
+            if inner.data.current.get(room_id).map(String::as_str) != Some(meeting_no) {
+                return Err(StoreError::NoMeeting);
+            }
+            let meeting = inner
+                .data
+                .meetings
+                .get_mut(meeting_no)
+                .ok_or(StoreError::NoMeeting)?;
+            if meeting.ai_version != expected_version {
+                return Err(StoreError::Conflict(
+                    "AI settings changed; reload and retry",
+                ));
+            }
+            if meeting.ai == ai {
+                return Ok(((), Change::None));
+            }
+            meeting.ai = ai.clone();
+            meeting.ai_version += 1;
+            meeting.ai_history.push(crate::model::AiConfigRevision {
+                version: meeting.ai_version,
+                ai: ai.clone(),
+                changed_at_ms: woom_usage::now_ms(),
+            });
+            room.ai = ai;
+            Ok(((), Change::Snapshot(room_id.into())))
+        })
+        .await
     }
 
     pub async fn set_asr_keywords(
@@ -1877,6 +1954,64 @@ mod tests {
 
     async fn room_with_owner(store: &Store) -> String {
         store.create_room("owner").await.unwrap().room_id
+    }
+
+    #[tokio::test]
+    async fn ai_settings_and_audit_survive_restart_and_archive() {
+        let directory = TestDir::new();
+        let path = directory.data_file();
+        let store = Store::open(&path).await.unwrap();
+        let room = store
+            .create_room_with_ai(
+                "owner",
+                woom_ai::Selection {
+                    correction: "off".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .join(&room.room_id, "owner", None, None)
+            .await
+            .unwrap();
+        let meeting = store
+            .room_state(&room.room_id)
+            .await
+            .unwrap()
+            .meeting
+            .unwrap();
+        store
+            .set_ai(
+                &room.room_id,
+                "owner",
+                &meeting.meeting_no,
+                1,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        drop(store);
+        let store = Store::open(&path).await.unwrap();
+        let current = store
+            .room_state(&room.room_id)
+            .await
+            .unwrap()
+            .meeting
+            .unwrap();
+        assert_eq!(current.ai_version, 2);
+        assert_eq!(current.ai_history.len(), 2);
+        assert_eq!(current.ai_history[0].ai.correction, "off");
+        store.end(&room.room_id, "owner").await.unwrap();
+        drop(store);
+        let store = Store::open(&path).await.unwrap();
+        let record = store
+            .record_by_meeting_no(&meeting.meeting_no)
+            .await
+            .unwrap();
+        assert_eq!(record.ai_version, 2);
+        assert_eq!(record.ai_history.len(), 2);
+        assert_eq!(record.ai, current.ai);
     }
 
     #[tokio::test]

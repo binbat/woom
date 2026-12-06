@@ -286,3 +286,12 @@ E2E_REUSE_SERVER=true npx playwright test
 ```
 
 The suite covers meeting and chat flows, authorization boundaries, media lifecycle, reconnect/recovery, video frame progress and PWA offline behavior.
+
+### Meeting usage and standard costs
+
+WOOM can report per-meeting media/TURN and AI function/model usage with
+traceable, versioned standard costs. Configure authenticated liveman metering
+and `WOOM_AI_RATES_FILE`; use `LIVEMAN_URL`/`LIVEMAN_TOKEN` for cluster control.
+Owners see usage in completed meeting history; administrators see it in record
+details. Missing prices or incomplete sources are explicit. This does not
+implement balances or deductions. See [the setup and accounting guide](docs/usage-costs.md).

@@ -1,0 +1,153 @@
+<script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { getMeetingUsage, type UsageReport } from '../lib/api'
+import { errorText, type MessageKey, t } from '../lib/i18n'
+
+const props = defineProps<{
+  roomId: string
+  meetingNo: string
+  admin?: boolean
+}>()
+const opened = ref(false)
+const report = ref<UsageReport | null>(null)
+const error = ref<unknown>('')
+let generation = 0
+let timer: ReturnType<typeof setTimeout> | undefined
+const featureKeys: Record<string, MessageKey> = {
+  media: 'usage_media',
+  cascade: 'usage_cascade',
+  turn: 'usage_turn',
+  realtime_asr: 'usage_asr',
+  caption_correction: 'usage_correction',
+  transcription: 'usage_transcription',
+  translation: 'usage_translation',
+  minutes: 'usage_minutes',
+  cleanup: 'usage_cleanup',
+  keywords: 'usage_keywords',
+}
+const featureName = (feature: string) =>
+  featureKeys[feature] ? t(featureKeys[feature]) : feature
+const amount = (value: string, currency: string) => {
+  const n = BigInt(value)
+  const fraction = (n % 1000000000n)
+    .toString()
+    .padStart(9, '0')
+    .replace(/0+$/, '')
+  return `${currency} ${n / 1000000000n}${fraction ? `.${fraction}` : ''}`
+}
+const unavailable = computed(
+  () =>
+    !report.value?.sources.media?.available ||
+    !report.value?.sources.ai?.available
+)
+const records = computed(
+  () =>
+    report.value?.records.filter(r => r.costStatus !== 'not_applicable') ?? []
+)
+const groups = computed(() => {
+  const values = new Map<
+    string,
+    {
+      feature: string
+      model: string
+      provider: string
+      costs: Record<string, string>
+    }
+  >()
+  for (const record of records.value) {
+    const key = `${record.feature}:${record.provider}:${record.model}`
+    const group = values.get(key) ?? {
+      feature: record.feature,
+      model: record.model,
+      provider: record.provider,
+      costs: {},
+    }
+    for (const line of record.costs)
+      group.costs[line.rate.currency] = String(
+        BigInt(group.costs[line.rate.currency] ?? '0') +
+          BigInt(line.amountNanos)
+      )
+    values.set(key, group)
+  }
+  return [...values.entries()]
+})
+const auditOpened = ref(false)
+async function load(version: number) {
+  try {
+    const value = await getMeetingUsage(
+      props.roomId,
+      props.meetingNo,
+      props.admin
+    )
+    if (version !== generation) return
+    report.value = value
+    error.value = ''
+  } catch (e) {
+    if (version !== generation) return
+    error.value = e
+  }
+  if (version === generation && opened.value)
+    timer = setTimeout(() => void load(version), 5000)
+}
+watch(
+  () => [opened.value, props.roomId, props.meetingNo, props.admin] as const,
+  () => {
+    generation++
+    clearTimeout(timer)
+    report.value = null
+    error.value = ''
+    if (opened.value) void load(generation)
+  }
+)
+onUnmounted(() => {
+  generation++
+  clearTimeout(timer)
+})
+</script>
+
+<template>
+  <details class="rounded-xl bg-control px-3 py-2 text-sm" data-testid="meeting-usage" @toggle="opened = ($event.target as HTMLDetailsElement).open">
+    <summary class="cursor-pointer font-medium text-foreground" data-testid="usage-toggle">{{ t('usage_title') }}</summary>
+    <p v-if="error" class="mt-2 text-danger" data-testid="usage-error">{{ errorText(error) }}</p>
+    <div v-if="report" class="mt-2 flex flex-col gap-2">
+      <p class="text-muted">{{ t('usage_cost_note') }}</p>
+      <p v-if="Object.keys(report.standardCostNanos).length" data-testid="usage-total">
+        <span v-for="(value, currency) in report.standardCostNanos" :key="currency" class="mr-3 font-medium">{{ amount(value, currency) }}</span>
+      </p>
+      <p v-else class="text-muted" data-testid="usage-unpriced">{{ t('usage_no_priced_data') }}</p>
+      <p v-if="unavailable || report.incompleteRecords || report.unpricedRecords" class="text-amber-600" data-testid="usage-incomplete">
+        {{ t('usage_partial', { unpriced: report.unpricedRecords, incomplete: report.incompleteRecords }) }}
+        <span v-if="unavailable">{{ t('usage_source_unavailable') }}</span>
+      </p>
+      <div v-for="[key, group] in groups" :key="key" class="flex flex-wrap justify-between gap-2 border-t border-line pt-2" data-testid="usage-feature">
+        <span>{{ featureName(group.feature) }} · {{ group.model || group.provider }}</span>
+        <span v-for="(value, currency) in group.costs" :key="currency">{{ amount(value, currency) }}</span>
+        <span v-if="!Object.keys(group.costs).length" class="text-muted">{{ t('usage_unpriced') }}</span>
+      </div>
+      <details data-testid="usage-audit" @toggle="auditOpened = ($event.target as HTMLDetailsElement).open">
+      <summary class="cursor-pointer text-muted" data-testid="usage-audit-toggle">{{ t('usage_audit') }}</summary>
+      <p v-if="records.length > 100" class="text-muted">{{ t('usage_audit_limit') }}</p>
+      <template v-if="auditOpened">
+      <details v-for="record in records.slice(0, 100)" :key="record.id" class="border-t border-line pt-2" data-testid="usage-record">
+        <summary class="cursor-pointer" data-testid="usage-record-toggle">
+          {{ featureName(record.feature) }} · {{ record.model || record.provider }}
+          <span v-for="(cost, index) in record.costs" :key="index" class="ml-2">{{ amount(cost.amountNanos, cost.rate.currency) }}</span>
+          <span v-if="!record.costs.length" class="ml-2 text-muted">{{ t('usage_unpriced') }}</span>
+        </summary>
+        <p v-if="record.context.participantId" class="mt-1 break-all text-xs text-muted">{{ t('usage_participant') }}: {{ record.context.participantId }}</p>
+        <p class="text-xs text-muted">{{ record.context.purpose }} · {{ record.status }} · {{ record.completeness }}</p>
+        <dl class="mt-1 grid grid-cols-2 gap-x-3 text-xs">
+          <template v-for="(quantity, metric) in record.measurements" :key="metric"><dt class="break-all text-muted">{{ metric }}</dt><dd>{{ quantity.toLocaleString() }}</dd></template>
+        </dl>
+        <p v-for="path in record.paths ?? []" :key="path.id" class="text-xs text-muted">
+          ICE {{ path.localType }} / {{ path.remoteType }} · {{ path.protocol }} · ↓ {{ path.egressBytes.toLocaleString() }} B · ↑ {{ path.ingressBytes.toLocaleString() }} B
+        </p>
+        <p v-for="(cost, index) in record.costs" :key="index" class="mt-1 break-all text-xs text-muted">
+          {{ cost.rate.id }}: {{ cost.quantity }} / {{ cost.rate.unitQuantity }} × {{ amount(String(cost.rate.unitCostNanos), cost.rate.currency) }}
+        </p>
+      </details>
+      </template>
+      </details>
+    </div>
+  </details>
+</template>

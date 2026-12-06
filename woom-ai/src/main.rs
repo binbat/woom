@@ -15,6 +15,9 @@ async fn main() -> Result<()> {
             if config.vocabulary_file.is_none() {
                 config.vocabulary_file = Some("./data/asr-vocabularies.json".into());
             }
+            if config.usage_database.is_none() {
+                config.usage_database = Some("./data/ai-usage.sqlite".into());
+            }
             let token = std::env::var("WOOM_AI_TOKEN").context("WOOM_AI_TOKEN is required")?;
             let app = woom_ai::router(woom_ai::Engine::new(config), token)?;
             let host = std::env::var("WOOM_AI_HOST").unwrap_or_else(|_| "127.0.0.1".into());

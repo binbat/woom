@@ -2,7 +2,7 @@
 // Fail fast with a clear message instead of obscure test failures.
 // Start it with: docker compose up -d
 
-const LIVE777_URL = 'http://localhost:7777'
+const LIVE777_URL = process.env.E2E_LIVE777_URL || 'http://localhost:7777'
 const WAIT_TIMEOUT = 30_000
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -36,6 +36,6 @@ export default async function globalSetup() {
   await waitFor(
     `Live777 (${LIVE777_URL})`,
     'Start it with: docker compose up -d',
-    () => checkHttp(LIVE777_URL)
+    () => checkHttp(new URL('/api/info', LIVE777_URL).href)
   )
 }

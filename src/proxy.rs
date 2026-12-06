@@ -49,7 +49,11 @@ fn stripped(name: &HeaderName, connection: &[HeaderName], request: bool) -> bool
             | header::PROXY_AUTHORIZATION
             | header::TE
             | header::TRAILER
-    ) || name.as_str().eq_ignore_ascii_case("keep-alive")
+    ) || (request
+        && name
+            .as_str()
+            .eq_ignore_ascii_case(woom_usage::CONTEXT_HEADER))
+        || name.as_str().eq_ignore_ascii_case("keep-alive")
         || name.as_str().eq_ignore_ascii_case("proxy-connection")
         || (request && name == header::AUTHORIZATION)
         || connection.contains(name)
@@ -314,6 +318,23 @@ pub async fn forward(
         if !stripped(name, &connection, true) {
             request = request.header(name, value);
         }
+    }
+    if is_initial {
+        let context = crate::usage::context(
+            &grant.meeting_no,
+            &user.0,
+            if crate::cable::events_room_id(&stream_id).is_some() {
+                "events"
+            } else if stream_id.ends_with("-screen") {
+                "screen"
+            } else {
+                "camera"
+            },
+        );
+        request = request.header(
+            woom_usage::CONTEXT_HEADER,
+            serde_json::to_string(&context).unwrap_or_default(),
+        );
     }
     if !state.cfg.live777_token.is_empty() {
         request = request.bearer_auth(&state.cfg.live777_token);

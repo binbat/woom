@@ -1,5 +1,9 @@
 import { computed, ref, shallowRef } from 'vue'
-import type { Participant, StreamState } from '../lib/api'
+import {
+  defaultAiSelection,
+  type Participant,
+  type StreamState,
+} from '../lib/api'
 
 interface UserStream {
   streamId: string
@@ -18,6 +22,8 @@ interface UserStatus {
   screen: boolean
 }
 
+const meetingAi = ref(defaultAiSelection())
+const meetingAiVersion = ref(0)
 const meetingId = ref('')
 const meetingJoined = ref(false)
 const joinedMeetingNo = ref('')
@@ -82,6 +88,8 @@ export {
   enabledPresentation,
   joinedMeetingNo,
   joinPassword,
+  meetingAi,
+  meetingAiVersion,
   meetingId,
   meetingJoined,
   presentationStream,

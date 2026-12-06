@@ -102,7 +102,11 @@ class Handler(BaseHTTPRequestHandler):
             if "original_build_prompt" in locals():
                 model._build_prompt = original_build_prompt
 
-        payload = json.dumps({"text": text}, ensure_ascii=False).encode("utf-8")
+        payload = json.dumps({
+            "text": text,
+            "model": os.environ.get("QWEN_MODEL_ID", os.path.basename(MODEL_PATH.rstrip("/"))),
+            "duration_ms": len(samples) * 1000 // 16000,
+        }, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))

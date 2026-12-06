@@ -1,3 +1,22 @@
+export interface AiSelection {
+  realtimeAsr: string
+  correction: string
+  translation: string
+  transcription: string
+  minutes: string
+  cleanup: string
+}
+export type AiStage = keyof AiSelection
+export type AiCatalog = Record<AiStage, { id: string; label: string }[]>
+export const defaultAiSelection = (): AiSelection => ({
+  realtimeAsr: '',
+  correction: '',
+  translation: '',
+  transcription: '',
+  minutes: '',
+  cleanup: '',
+})
+
 interface Room {
   roomId: string
   owner: string
@@ -9,6 +28,8 @@ interface Room {
 }
 
 interface Meeting {
+  ai: AiSelection
+  aiVersion: number
   meetingNo: string
   roomId: string
   startedAt: number
@@ -137,6 +158,8 @@ interface User {
 
 /** Snapshot pushed over SSE, same shape for the initial event and updates */
 interface RoomSnapshot {
+  ai?: AiSelection
+  aiVersion?: number
   type: 'snapshot'
   revision: number
   meetingNo: string | null
@@ -194,13 +217,36 @@ async function newUser(): Promise<User> {
   ).json()
 }
 
-async function newRoom(): Promise<Room> {
-  return (
-    await fetch('/room/', {
-      headers: authHeaders(),
-      method: 'POST',
-    })
-  ).json()
+async function newRoom(ai = defaultAiSelection()): Promise<Room> {
+  const res = await fetch('/room/', {
+    headers: authHeaders(),
+    method: 'POST',
+    body: JSON.stringify({ ai }),
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+  return res.json()
+}
+
+export async function getAiModels(admin = false): Promise<AiCatalog> {
+  const res = await fetch(admin ? '/api/admin/ai/models' : '/ai/models', {
+    headers: admin ? adminHeaders() : authHeaders(),
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+  return res.json()
+}
+
+export async function setMeetingAi(
+  id: string,
+  meetingNo: string,
+  version: number,
+  ai: AiSelection
+): Promise<void> {
+  const res = await fetch(`/room/${id}/ai`, {
+    headers: authHeaders(),
+    method: 'PATCH',
+    body: JSON.stringify({ meetingNo, version, ai }),
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
 }
 
 async function getRoom(id: string): Promise<RoomDetail> {
@@ -347,10 +393,11 @@ async function getRoomRecords(id: string): Promise<MeetingRecord[]> {
 async function createMinutes(
   id: string,
   meetingNo: string,
-  force = false
+  force = false,
+  model?: string
 ): Promise<{ minutes: string; cached: boolean }> {
   const res = await fetch(
-    `/room/${id}/records/${meetingNo}/minutes${force ? '?force=true' : ''}`,
+    `/room/${id}/records/${meetingNo}/minutes?${new URLSearchParams({ ...(force ? { force: 'true' } : {}), ...(model !== undefined ? { model } : {}) })}`,
     {
       headers: authHeaders(),
       method: 'POST',
@@ -363,10 +410,11 @@ async function createMinutes(
 async function createCleanup(
   id: string,
   meetingNo: string,
-  force = false
+  force = false,
+  model?: string
 ): Promise<{ polishedTranscript: string; cached: boolean }> {
   const res = await fetch(
-    `/room/${id}/records/${meetingNo}/cleanup${force ? '?force=true' : ''}`,
+    `/room/${id}/records/${meetingNo}/cleanup?${new URLSearchParams({ ...(force ? { force: 'true' } : {}), ...(model !== undefined ? { model } : {}) })}`,
     {
       headers: authHeaders(),
       method: 'POST',
@@ -379,14 +427,15 @@ async function createCleanup(
 async function startAudioTranscription(
   id: string,
   meetingNo: string,
-  force = false
+  force = false,
+  model?: string
 ): Promise<{
   status: MeetingRecord['audioTranscriptionStatus']
   audioTranscript?: string
   cached?: boolean
 }> {
   const res = await fetch(
-    `/room/${id}/records/${meetingNo}/transcription${force ? '?force=true' : ''}`,
+    `/room/${id}/records/${meetingNo}/transcription?${new URLSearchParams({ ...(force ? { force: 'true' } : {}), ...(model !== undefined ? { model } : {}) })}`,
     { headers: authHeaders(), method: 'POST' }
   )
   if (!res.ok) throw new ApiError(res.status, await res.text())
@@ -491,10 +540,11 @@ async function deleteAdminRecord(meetingNo: string): Promise<void> {
 
 async function createAdminMinutes(
   meetingNo: string,
-  force = false
+  force = false,
+  model?: string
 ): Promise<{ minutes: string; cached: boolean }> {
   const res = await fetch(
-    `/api/admin/records/${meetingNo}/minutes${force ? '?force=true' : ''}`,
+    `/api/admin/records/${meetingNo}/minutes?${new URLSearchParams({ ...(force ? { force: 'true' } : {}), ...(model !== undefined ? { model } : {}) })}`,
     {
       headers: adminHeaders(),
       method: 'POST',
@@ -506,10 +556,11 @@ async function createAdminMinutes(
 
 async function createAdminCleanup(
   meetingNo: string,
-  force = false
+  force = false,
+  model?: string
 ): Promise<{ polishedTranscript: string; cached: boolean }> {
   const res = await fetch(
-    `/api/admin/records/${meetingNo}/cleanup${force ? '?force=true' : ''}`,
+    `/api/admin/records/${meetingNo}/cleanup?${new URLSearchParams({ ...(force ? { force: 'true' } : {}), ...(model !== undefined ? { model } : {}) })}`,
     {
       headers: adminHeaders(),
       method: 'POST',
@@ -653,4 +704,63 @@ export {
   startRecording,
   stopRecording,
   token,
+}
+
+export interface UsageRecord {
+  id: string
+  context: {
+    resourceId: string
+    participantId: string
+    purpose: string
+    operationId: string
+  }
+  category: string
+  feature: string
+  provider: string
+  model: string
+  status: string
+  completeness: string
+  costStatus: string
+  accountingBoundary: string
+  paths?: {
+    id: string
+    localType: string
+    remoteType: string
+    protocol: string
+    ingressBytes: number
+    egressBytes: number
+  }[]
+  measurements: Record<string, number>
+  costs: {
+    rate: {
+      id: string
+      currency: string
+      metric: string
+      unitQuantity: number
+      unitCostNanos: number
+    }
+    quantity: number
+    amountNanos: string
+  }[]
+}
+export interface UsageReport {
+  records: UsageRecord[]
+  standardCostNanos: Record<string, string>
+  unpricedRecords: number
+  incompleteRecords: number
+  sources: Record<string, { available: boolean; checkedAtMs: number }>
+}
+export async function getMeetingUsage(
+  roomId: string,
+  meetingNo: string,
+  admin = false
+): Promise<UsageReport> {
+  const url = admin
+    ? `/api/admin/records/${encodeURIComponent(meetingNo)}/usage`
+    : `/room/${encodeURIComponent(roomId)}/usage?meetingNo=${encodeURIComponent(meetingNo)}`
+  const res = await fetch(url, {
+    headers: admin ? adminHeaders() : authHeaders(),
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+  return res.json()
 }
