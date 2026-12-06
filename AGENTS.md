@@ -137,6 +137,13 @@ WOOM is a self-hosted meeting service built on the
   scripts live here. Native services need neither Python nor FFmpeg. Local
   model ports are trusted-network interfaces; gateway routes require AI token.
   MINUTES overrides affect meeting text only, never speech or translation.
+  `Selection`/the safe configured model catalog support per-meeting live ASR,
+  correction and translation, plus per-task recording transcription/minutes/cleanup.
+  Owner updates require meetingNo and expected aiVersion; persisted aiHistory
+  archives with the record. New ASR sockets capture settings without restarting
+  media; running tasks finish using their captured config. Empty model IDs retain
+  defaults/fallbacks, explicit IDs use only that configured model. Gateway HTTP/WS
+  propagates selection/version headers and validates IDs against its own catalog.
   Translations publish as each language completes; per-language `translationTs`
   gives the selected language eight seconds of reading time on late delivery.
   Per-meeting DashScope hotword tables persist in WOOM_AI_VOCABULARY_FILE;

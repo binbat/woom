@@ -7,6 +7,7 @@ import {
   createAdminCleanup,
   createAdminMinutes,
   createAdminPlaybackTicket,
+  defaultAiSelection,
   deleteAdminRecord,
   deleteAdminRecording,
   getAdminRecord,
@@ -24,6 +25,7 @@ import {
 import AdminReplay from './admin-replay.vue'
 import MeetingUsage from './meeting-usage.vue'
 import DashPlayer from './player/dash-player.vue'
+import RecordAiOptions from './record-ai-options.vue'
 import Loading from './svg/loading.vue'
 
 const emit = defineEmits<(e: 'auth-expired') => void>()
@@ -44,6 +46,7 @@ const expanded = ref('')
 const detail = ref<MeetingRecord | null>(null)
 const detailLoading = ref(false)
 const detailError = ref<unknown>('')
+const recordModels = ref(defaultAiSelection())
 const tab = ref<Tab>('transcript')
 const confirmDelete = ref('')
 const deleting = ref(false)
@@ -92,6 +95,7 @@ const toggle = async (meetingNo: string) => {
   expanded.value = meetingNo
   detail.value = null
   detailError.value = ''
+  recordModels.value = defaultAiSelection()
   tab.value = 'transcript'
   confirmDelete.value = ''
   confirmDeleteRecording.value = ''
@@ -193,10 +197,18 @@ const generate = async (kind: 'minutes' | 'cleanup') => {
     kind === 'minutes' ? !!record.minutes : !!record.polishedTranscript
   try {
     if (kind === 'minutes') {
-      const res = await createAdminMinutes(record.meetingNo, force)
+      const res = await createAdminMinutes(
+        record.meetingNo,
+        force,
+        recordModels.value.minutes
+      )
       record.minutes = res.minutes
     } else {
-      const res = await createAdminCleanup(record.meetingNo, force)
+      const res = await createAdminCleanup(
+        record.meetingNo,
+        force,
+        recordModels.value.cleanup
+      )
       record.polishedTranscript = res.polishedTranscript
     }
     const summary = summaries.value.find(
@@ -357,6 +369,7 @@ onMounted(load)
             </div>
 
             <div v-else-if="tab === 'minutes'" class="flex flex-col gap-3" data-testid="admin-minutes">
+              <RecordAiOptions v-model="recordModels" admin />
               <div class="flex flex-wrap gap-2">
                 <button
                   class="btn-primary px-3 py-1.5 text-sm"

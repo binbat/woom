@@ -208,6 +208,7 @@ pub(crate) async fn serve_asr_with_hints(
     state: Engine,
     hints: Option<crate::SpeechHints>,
 ) {
+    let state = state.speech_selected();
     let mut client = Emitter::new(socket, state.clone());
     let Some(Ok(ClientFrame::Text(start))) = client.socket.recv().await else {
         return;
@@ -273,9 +274,13 @@ pub(crate) async fn serve_asr_with_hints(
         if let Some(a) = primary_attempt.take() {
             let _ = a.finish("failed").await;
         }
-        state
-            .begin_attempt("local", &state.cfg.local_asr_model)
-            .await
+        if state.cfg.caption_stt_fallback_ws_url.is_some() {
+            state
+                .begin_attempt("local", &state.cfg.local_asr_model)
+                .await
+        } else {
+            None
+        }
     };
     let mut provider_completed = false;
     let (mut provider, qwen_task_id, qwen_mode) = match qwen {

@@ -10,6 +10,7 @@ use super::*;
 use crate::model::Message;
 
 mod admin;
+mod ai_selection;
 mod cable;
 mod caption_audio;
 mod caption_translation;

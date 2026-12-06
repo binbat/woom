@@ -8,6 +8,8 @@ const CORRECTION_ATTEMPT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub struct Engine {
+    pub selection: crate::Selection,
+    pub config_version: u64,
     pub usage: Option<std::sync::Arc<woom_usage::Meter>>,
     pub usage_context: woom_usage::Context,
     pub usage_feature: String,
@@ -27,6 +29,8 @@ impl Engine {
             )
         });
         Self {
+            selection: Default::default(),
+            config_version: 0,
             usage,
             usage_context: Default::default(),
             usage_feature: "text".into(),
@@ -36,6 +40,18 @@ impl Engine {
             vocabulary_updates: Default::default(),
             correction_capacity: Arc::new(Semaphore::new(2)),
         }
+    }
+    pub fn selected(&self, selection: crate::Selection, version: u64) -> Result<Self, String> {
+        selection.validate(&self.cfg.catalog())?;
+        let mut engine = self.clone();
+        engine.selection = selection;
+        engine.config_version = version;
+        Ok(engine)
+    }
+    pub(crate) fn speech_selected(&self) -> Self {
+        let mut engine = self.clone();
+        engine.cfg.select_speech(&self.selection);
+        engine
     }
     pub fn scoped(&self, context: woom_usage::Context, feature: &str) -> Self {
         Self {
@@ -50,13 +66,12 @@ impl Engine {
         model: &str,
     ) -> Option<woom_usage::Attempt> {
         let meter = self.usage.as_ref()?;
+        let mut context = self.usage_context.clone();
+        if self.config_version > 0 {
+            context.purpose = format!("{}:ai-v{}", context.purpose, self.config_version);
+        }
         match meter
-            .begin(
-                self.usage_context.clone(),
-                &self.usage_feature,
-                provider,
-                model,
-            )
+            .begin(context, &self.usage_feature, provider, model)
             .await
         {
             Ok(a) => Some(a),
@@ -67,6 +82,16 @@ impl Engine {
         }
     }
     pub async fn complete(&self, system: &str, user: &str) -> Result<String, String> {
+        let mut engine = self.clone();
+        let id = match self.usage_feature.as_str() {
+            "minutes" => &self.selection.minutes,
+            "cleanup" => &self.selection.cleanup,
+            _ => "",
+        };
+        engine.cfg.select_text(id);
+        engine.complete_configured(system, user).await
+    }
+    async fn complete_configured(&self, system: &str, user: &str) -> Result<String, String> {
         if let (Some(url), Some(model)) = (&self.cfg.ollama_url, &self.cfg.ollama_model) {
             match self.ollama(url, model, system, user).await {
                 Ok(s) => return Ok(s),
@@ -181,12 +206,14 @@ impl Engine {
         cfg.minutes_fallback_url = cfg.deepseek_url.clone();
         cfg.minutes_fallback_api_key = cfg.deepseek_api_key.clone();
         cfg.minutes_fallback_model = Some("deepseek-chat".into());
-        Engine { cfg, usage_feature:"translation".into(), ..self.clone() }.complete(&format!("Translate this meeting caption into {language}. Preserve names and meaning. Return only the translation."),text).await
+        cfg.select_text(&self.selection.translation);
+        Engine { cfg, usage_feature:"translation".into(), ..self.clone() }.complete_configured(&format!("Translate this meeting caption into {language}. Preserve names and meaning. Return only the translation."),text).await
     }
     pub async fn correct(&self, ogg: &[u8], context: &str) -> Result<String, String> {
         tokio::time::timeout(
             CORRECTION_TIMEOUT,
             self.scoped(self.usage_context.clone(), "caption_correction")
+                .speech_selected()
                 .correct_bounded(ogg, context),
         )
         .await
@@ -370,7 +397,11 @@ async fn transcribe_audio_chunk(
     woom_audio::validate_ogg(ogg, 120).map_err(|error| error.to_string())?;
     let mut primary_error = None;
     if let (Some(url), Some(model)) = (
-        state.cfg.qwen_url.as_deref(),
+        state
+            .cfg
+            .qwen_url
+            .as_deref()
+            .filter(|_| state.selection.transcription != "deepseek"),
         Some(state.cfg.asr_model.as_str()),
     ) {
         match call_qwen_asr(state, url, model, ogg, context).await {
@@ -380,7 +411,11 @@ async fn transcribe_audio_chunk(
     }
     if let (Some(url), Some(key)) = (
         state.cfg.deepseek_url.as_deref(),
-        state.cfg.deepseek_api_key.as_deref(),
+        state
+            .cfg
+            .deepseek_api_key
+            .as_deref()
+            .filter(|_| state.selection.transcription != "qwen"),
     ) {
         tracing::warn!("primary post-meeting ASR failed; trying DeepSeek fallback");
         return call_deepseek_asr(state, url, key, ogg).await;

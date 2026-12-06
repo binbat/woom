@@ -66,7 +66,10 @@ pub(crate) fn spawn(state: AppState) {
     });
 }
 async fn refresh(state: &AppState, meeting: &Meeting, transcript: &str, changed: bool) {
-    let ai = state.ai.scoped(
+    let Ok(ai) = state.ai.selected(Default::default(), meeting.ai_version) else {
+        return;
+    };
+    let ai = ai.scoped(
         crate::usage::context(&meeting.meeting_no, "", "keywords"),
         "keywords",
     );
@@ -106,6 +109,9 @@ mod tests {
         );
         assert!(parse_keywords("bad JSON", "").is_empty());
         let meeting = Meeting {
+            ai: Default::default(),
+            ai_version: 0,
+            ai_history: Vec::new(),
             meeting_no: "one".into(),
             room_id: "room".into(),
             started_at: 0,

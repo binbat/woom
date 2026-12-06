@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { newRoom, newUser, setApiToken } from '../lib/api'
-import { t } from '../lib/i18n'
+import {
+  type AiCatalog,
+  defaultAiSelection,
+  getAiModels,
+  newRoom,
+  newUser,
+  setApiToken,
+} from '../lib/api'
+import { errorText, t } from '../lib/i18n'
 import {
   delStorage,
   getStorage,
@@ -10,6 +17,7 @@ import {
   setStorageStream,
 } from '../lib/storage'
 import { adminMode, meetingId } from '../store/atoms'
+import AiModels from './ai-models.vue'
 import Records from './records.vue'
 import Settings from './settings.vue'
 import SvgSetting from './svg/setting.vue'
@@ -19,8 +27,30 @@ const tmpId = ref<string>('')
 // the bare welcome page, not even for an id typed into the input
 const pathId = ref<string>('')
 const isSetting = ref(false)
+const showAi = ref(false)
+const ai = ref(defaultAiSelection())
+const catalog = ref<AiCatalog>()
+const createError = ref<unknown>('')
+const creating = ref(false)
+const toggleAi = async () => {
+  showAi.value = !showAi.value
+  if (!showAi.value || catalog.value) return
+  try {
+    await getLoginStatus()
+    catalog.value = await getAiModels()
+  } catch (e) {
+    createError.value = e
+  }
+}
 
-const getLoginStatus = async () => {
+let loginTask: Promise<void> | undefined
+const getLoginStatus = () => {
+  loginTask ??= login().finally(() => {
+    loginTask = undefined
+  })
+  return loginTask
+}
+const login = async () => {
   const user = getStorage()
   if (!user.token || !user.stream) {
     const res = await newUser()
@@ -40,9 +70,17 @@ const enterMeeting = (id: string) => {
 }
 
 const newMeeting = async () => {
-  await getLoginStatus()
-  const id = (await newRoom()).roomId
-  enterMeeting(id)
+  creating.value = true
+  createError.value = ''
+  try {
+    await getLoginStatus()
+    const id = (await newRoom(ai.value)).roomId
+    enterMeeting(id)
+  } catch (e) {
+    createError.value = e
+  } finally {
+    creating.value = false
+  }
 }
 
 const joinMeeting = async () => {
@@ -64,7 +102,7 @@ onMounted(() => {
 <template>
   <div class="panel w-full max-w-2xl p-6 sm:p-8 flex flex-col gap-5">
     <div class="flex flex-wrap items-stretch justify-center gap-3">
-      <button class="btn-primary" data-testid="new-meeting" :disabled="!!tmpId" @click="newMeeting()">{{ t('new_meeting') }}</button>
+      <button class="btn-primary" data-testid="new-meeting" :disabled="!!tmpId || creating" @click="newMeeting()">{{ t('new_meeting') }}</button>
       <input
         v-model="tmpId"
         class="input-control flex-1 min-w-40 text-center text-xl font-mono tracking-widest"
@@ -75,6 +113,12 @@ onMounted(() => {
       <button class="btn-primary" data-testid="join-meeting" :disabled="!tmpId" @click="joinMeeting()">{{ t('join') }}</button>
       <button class="icon-btn" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true"><SvgSetting /></button>
     </div>
+    <button v-if="!tmpId" class="text-sm text-muted underline underline-offset-2 self-start" data-testid="create-ai-toggle" @click="toggleAi">{{ t('ai_create_options') }}</button>
+    <div v-if="showAi && !tmpId" class="rounded-xl border border-line p-4" data-testid="create-ai-options">
+      <AiModels v-if="catalog" v-model="ai" :catalog="catalog" :stages="['realtimeAsr', 'correction', 'translation']" prefix="create-ai" />
+      <p class="mt-3 text-xs text-muted">{{ t('ai_translation_help') }}</p>
+    </div>
+    <p v-if="createError" class="text-sm text-danger" data-testid="create-meeting-error">{{ errorText(createError) }}</p>
     <p class="text-center text-sm text-muted">
       {{ t('reset_help') }}
       <a class="ml-1 text-danger underline underline-offset-2 cursor-pointer" @click="delStorage">{{ t('reset') }}</a>

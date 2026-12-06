@@ -79,7 +79,7 @@ async fn authenticate(
 }
 async fn capabilities(State(s): State<Service>) -> Json<serde_json::Value> {
     Json(
-        json!({"text":s.engine.cfg.text_enabled(),"transcription":s.engine.cfg.transcription_enabled(),"correction":s.engine.cfg.corrector_url.is_some()}),
+        json!({"text":s.engine.cfg.text_enabled(),"transcription":s.engine.cfg.transcription_enabled(),"correction":s.engine.cfg.corrector_url.is_some(),"models":s.engine.cfg.catalog()}),
     )
 }
 fn scoped(
@@ -111,7 +111,23 @@ fn scoped(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    Ok(engine.scoped(context, feature))
+    let selection = match headers.get(crate::selection::SELECTION_HEADER) {
+        Some(value) => serde_json::from_str(value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?)
+            .map_err(|_| StatusCode::BAD_REQUEST)?,
+        None => crate::Selection::default(),
+    };
+    let version = match headers.get(crate::selection::VERSION_HEADER) {
+        Some(value) => value
+            .to_str()
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+            .parse()
+            .map_err(|_| StatusCode::BAD_REQUEST)?,
+        None => 0,
+    };
+    Ok(engine
+        .selected(selection, version)
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+        .scoped(context, feature))
 }
 #[derive(Default, Deserialize)]
 struct UsageQuery {

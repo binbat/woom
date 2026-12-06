@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
+  type AiSelection,
   ApiError,
   createCleanup,
   createMinutes,
@@ -22,6 +23,7 @@ import {
 import { getStorage } from '../lib/storage'
 import MeetingUsage from './meeting-usage.vue'
 import DashPlayer from './player/dash-player.vue'
+import RecordAiOptions from './record-ai-options.vue'
 import Loading from './svg/loading.vue'
 
 const RECENT_LIMIT = 5
@@ -35,6 +37,7 @@ interface ArtifactState {
   error: unknown
 }
 
+const recordModels = ref<Record<string, AiSelection>>({})
 const records = ref<MeetingRecord[]>([])
 const showAll = ref(false)
 const expanded = ref<Record<string, boolean>>({})
@@ -75,10 +78,20 @@ const generate = async (kind: 'minutes' | 'cleanup', record: MeetingRecord) => {
     kind === 'minutes' ? !!record.minutes : !!record.polishedTranscript
   try {
     if (kind === 'minutes') {
-      const res = await createMinutes(props.roomId, record.meetingNo, force)
+      const res = await createMinutes(
+        props.roomId,
+        record.meetingNo,
+        force,
+        recordModels.value[record.meetingNo]?.[kind]
+      )
       record.minutes = res.minutes
     } else {
-      const res = await createCleanup(props.roomId, record.meetingNo, force)
+      const res = await createCleanup(
+        props.roomId,
+        record.meetingNo,
+        force,
+        recordModels.value[record.meetingNo]?.[kind]
+      )
       record.polishedTranscript = res.polishedTranscript
     }
   } catch (e) {
@@ -123,7 +136,8 @@ const transcribeAudio = async (record: MeetingRecord) => {
     const result = await startAudioTranscription(
       props.roomId,
       record.meetingNo,
-      !!record.audioTranscript
+      !!record.audioTranscript,
+      recordModels.value[record.meetingNo]?.transcription
     )
     record.audioTranscriptionStatus = result.status
     record.audioTranscriptionError = ''
@@ -267,6 +281,7 @@ onUnmounted(() => {
             <DashPlayer v-if="playbackSrc" :key="playbackKey" :src="playbackSrc" />
           </div>
 
+          <RecordAiOptions v-model="recordModels[record.meetingNo]" :transcription="!!record.recordings.length" />
           <div class="flex flex-wrap gap-2">
             <button
               v-if="record.recordings.length"

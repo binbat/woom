@@ -21,16 +21,24 @@ pub async fn stream_asr(
     if let Some(response) = crate::api::caption_token_error(&state, &headers) {
         return response;
     }
+    let mut selection = woom_ai::Selection::default();
+    let mut version = 0;
     let hints = match query.room_id {
         Some(room) => match state.store.keyword_context(&room).await {
             Some((meeting, _)) if query.meeting_no.as_deref() == Some(&meeting.meeting_no) => {
+                selection = meeting.ai.for_feature("realtime_asr");
+                version = meeting.ai_version;
                 crate::asr_keywords::hints(&meeting)
             }
             _ => return axum::http::StatusCode::NOT_FOUND.into_response(),
         },
         None => woom_ai::SpeechHints::default(),
     };
-    let ai = state.ai.scoped(
+    let ai = match state.ai.selected(selection, version) {
+        Ok(ai) => ai,
+        Err(_) => return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let ai = ai.scoped(
         crate::usage::context(
             &hints.meeting_id,
             query.user_id.as_deref().unwrap_or_default(),

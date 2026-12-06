@@ -231,5 +231,22 @@
   "usage_cleanup": "Transcript cleanup",
   "usage_keywords": "Keyword extraction",
   "usage_audit": "Usage and price details",
-  "usage_audit_limit": "Showing the first 100 records. The totals include all records; full details are available through the API."
+  "usage_audit_limit": "Showing the first 100 records. The totals include all records; full details are available through the API.",
+  "ai": "AI",
+  "ai_create_options": "AI model options",
+  "ai_record_options": "Models for the next generation",
+  "ai_realtime_asr": "Live captions",
+  "ai_correction": "Caption correction",
+  "ai_translation": "Caption translation",
+  "ai_transcription": "Recording transcription",
+  "ai_minutes": "Meeting minutes",
+  "ai_cleanup": "Transcript cleanup",
+  "ai_default": "Server default (with fallback)",
+  "ai_off": "Off",
+  "ai_unavailable": "Model unavailable",
+  "ai_owner_only": "Only the meeting owner can change these models.",
+  "ai_switch_help": "Changes apply to the next utterance or new task. Tasks already running will finish with their original model.",
+  "ai_translation_help": "Choosing a translation model does not enable translation. It starts when a participant turns on auto-translate.",
+  "ai_saved": "AI settings saved.",
+  "save": "Save"
 }

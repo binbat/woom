@@ -57,6 +57,11 @@ Interrupted calls survive restart as incomplete records.
 Features: `realtime_asr`, `caption_correction`, `transcription`, `translation`,
 `minutes`, `cleanup`, `keywords`. Correction attempts retain the utterance
 operation ID; translations identify their target language in the purpose.
+Meeting-configured tasks append `:ai-v<N>` to `context.purpose`; the matching
+selection/version/change time is persisted in the meeting record's `aiHistory`.
+Each task freezes that version at dispatch, and `model` still identifies the
+actual provider response model. A post-meeting explicit model override retains
+the meeting config version and records the actual chosen model on its attempts.
 Existing language sharing and deferred translation after correction remain in
 place. Cached text avoids a provider call; forced regeneration records a new
 attempt. Empty successful ASR still records usage. Every fallback attempt is
