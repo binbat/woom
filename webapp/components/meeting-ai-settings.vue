@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   type AiCatalog,
+  type AiSelection,
   defaultAiSelection,
   getAiModels,
   getRoom,
@@ -27,6 +28,14 @@ const error = ref<unknown>('')
 const saved = ref(false)
 const owner = computed(() => roomInfo.value.owner === getStorage().stream)
 const dirty = computed(() => JSON.stringify(draft.value) !== baseline.value)
+// meetingAi/meetingAiVersion are maintained by the room snapshot stream
+// (layout.vue); this panel only reads them. The authoritative refresh path
+// is GET /room so the panel also works while the event stream is reconnecting.
+const apply = (ai: AiSelection, aiVersion: number) => {
+  baseline.value = JSON.stringify(ai)
+  draft.value = { ...ai }
+  version.value = aiVersion
+}
 const load = async () => {
   error.value = ''
   busy.value = true
@@ -37,23 +46,21 @@ const load = async () => {
     ])
     catalog.value = models
     if (room.meeting?.meetingNo !== joinedMeetingNo.value) return
-    meetingAi.value = room.meeting.ai
-    meetingAiVersion.value = room.meeting.aiVersion
-    baseline.value = JSON.stringify(room.meeting.ai)
-    draft.value = { ...room.meeting.ai }
-    version.value = room.meeting.aiVersion
+    apply(room.meeting.ai, room.meeting.aiVersion)
   } catch (e) {
     error.value = e
   } finally {
     busy.value = false
   }
 }
+// live updates from the event stream replace the editor only while the
+// owner has no pending edits; a dirty draft keeps its version so a stale
+// save fails with a conflict instead of silently overwriting
 watch(meetingAiVersion, () => {
-  if (!dirty.value) {
-    baseline.value = JSON.stringify(meetingAi.value)
-    draft.value = { ...meetingAi.value }
-    version.value = meetingAiVersion.value
-  }
+  if (!dirty.value) apply(meetingAi.value, meetingAiVersion.value)
+})
+watch(dirty, value => {
+  if (value) saved.value = false
 })
 const save = async () => {
   busy.value = true

@@ -390,21 +390,41 @@ async function getRoomRecords(id: string): Promise<MeetingRecord[]> {
   return res.json()
 }
 
+/**
+ * Shared POST for the cached record-artifact endpoints. An empty model means
+ * "server default": it is omitted so a cached artifact remains eligible —
+ * only an explicit configured model forces regeneration.
+ */
+async function postArtifact<T>(
+  path: string,
+  headers: HeadersInit,
+  force: boolean,
+  model?: string
+): Promise<T> {
+  const params = new URLSearchParams()
+  if (force) params.set('force', 'true')
+  if (model) params.set('model', model)
+  const query = params.toString()
+  const res = await fetch(query ? `${path}?${query}` : path, {
+    headers,
+    method: 'POST',
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+  return res.json()
+}
+
 async function createMinutes(
   id: string,
   meetingNo: string,
   force = false,
   model?: string
 ): Promise<{ minutes: string; cached: boolean }> {
-  const res = await fetch(
-    `/room/${id}/records/${meetingNo}/minutes?${new URLSearchParams({ ...(force ? { force: 'true' } : {}), ...(model !== undefined ? { model } : {}) })}`,
-    {
-      headers: authHeaders(),
-      method: 'POST',
-    }
+  return postArtifact(
+    `/room/${id}/records/${meetingNo}/minutes`,
+    authHeaders(),
+    force,
+    model
   )
-  if (!res.ok) throw new ApiError(res.status, await res.text())
-  return res.json()
 }
 
 async function createCleanup(
@@ -413,15 +433,12 @@ async function createCleanup(
   force = false,
   model?: string
 ): Promise<{ polishedTranscript: string; cached: boolean }> {
-  const res = await fetch(
-    `/room/${id}/records/${meetingNo}/cleanup?${new URLSearchParams({ ...(force ? { force: 'true' } : {}), ...(model !== undefined ? { model } : {}) })}`,
-    {
-      headers: authHeaders(),
-      method: 'POST',
-    }
+  return postArtifact(
+    `/room/${id}/records/${meetingNo}/cleanup`,
+    authHeaders(),
+    force,
+    model
   )
-  if (!res.ok) throw new ApiError(res.status, await res.text())
-  return res.json()
 }
 
 async function startAudioTranscription(
@@ -434,12 +451,12 @@ async function startAudioTranscription(
   audioTranscript?: string
   cached?: boolean
 }> {
-  const res = await fetch(
-    `/room/${id}/records/${meetingNo}/transcription?${new URLSearchParams({ ...(force ? { force: 'true' } : {}), ...(model !== undefined ? { model } : {}) })}`,
-    { headers: authHeaders(), method: 'POST' }
+  return postArtifact(
+    `/room/${id}/records/${meetingNo}/transcription`,
+    authHeaders(),
+    force,
+    model
   )
-  if (!res.ok) throw new ApiError(res.status, await res.text())
-  return res.json()
 }
 
 async function sendMessage(id: string, content: string): Promise<Message> {
@@ -543,15 +560,12 @@ async function createAdminMinutes(
   force = false,
   model?: string
 ): Promise<{ minutes: string; cached: boolean }> {
-  const res = await fetch(
-    `/api/admin/records/${meetingNo}/minutes?${new URLSearchParams({ ...(force ? { force: 'true' } : {}), ...(model !== undefined ? { model } : {}) })}`,
-    {
-      headers: adminHeaders(),
-      method: 'POST',
-    }
+  return postArtifact(
+    `/api/admin/records/${meetingNo}/minutes`,
+    adminHeaders(),
+    force,
+    model
   )
-  if (!res.ok) throw new ApiError(res.status, await res.text())
-  return res.json()
 }
 
 async function createAdminCleanup(
@@ -559,15 +573,12 @@ async function createAdminCleanup(
   force = false,
   model?: string
 ): Promise<{ polishedTranscript: string; cached: boolean }> {
-  const res = await fetch(
-    `/api/admin/records/${meetingNo}/cleanup?${new URLSearchParams({ ...(force ? { force: 'true' } : {}), ...(model !== undefined ? { model } : {}) })}`,
-    {
-      headers: adminHeaders(),
-      method: 'POST',
-    }
+  return postArtifact(
+    `/api/admin/records/${meetingNo}/cleanup`,
+    adminHeaders(),
+    force,
+    model
   )
-  if (!res.ok) throw new ApiError(res.status, await res.text())
-  return res.json()
 }
 
 // ---------- recording & playback ----------

@@ -40,6 +40,21 @@ const unavailable = computed(
     !report.value?.sources.media?.available ||
     !report.value?.sources.ai?.available
 )
+// zero unpriced/incomplete records is not a warning: only actual gaps and
+// unavailable sources produce a message
+const incompleteText = computed(() => {
+  if (!report.value) return ''
+  const parts = []
+  if (report.value.unpricedRecords || report.value.incompleteRecords)
+    parts.push(
+      t('usage_partial', {
+        unpriced: report.value.unpricedRecords,
+        incomplete: report.value.incompleteRecords,
+      })
+    )
+  if (unavailable.value) parts.push(t('usage_source_unavailable'))
+  return parts.join(' ')
+})
 const records = computed(
   () =>
     report.value?.records.filter(r => r.costStatus !== 'not_applicable') ?? []
@@ -115,10 +130,7 @@ onUnmounted(() => {
         <span v-for="(value, currency) in report.standardCostNanos" :key="currency" class="mr-3 font-medium">{{ amount(value, currency) }}</span>
       </p>
       <p v-else class="text-muted" data-testid="usage-unpriced">{{ t('usage_no_priced_data') }}</p>
-      <p v-if="unavailable || report.incompleteRecords || report.unpricedRecords" class="text-amber-600" data-testid="usage-incomplete">
-        {{ t('usage_partial', { unpriced: report.unpricedRecords, incomplete: report.incompleteRecords }) }}
-        <span v-if="unavailable">{{ t('usage_source_unavailable') }}</span>
-      </p>
+      <p v-if="incompleteText" class="text-amber-600" data-testid="usage-incomplete">{{ incompleteText }}</p>
       <div v-for="[key, group] in groups" :key="key" class="flex flex-wrap justify-between gap-2 border-t border-line pt-2" data-testid="usage-feature">
         <span>{{ featureName(group.feature) }} · {{ group.model || group.provider }}</span>
         <span v-for="(value, currency) in group.costs" :key="currency">{{ amount(value, currency) }}</span>

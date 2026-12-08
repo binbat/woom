@@ -24,6 +24,7 @@ import { getStorage } from '../lib/storage'
 import MeetingUsage from './meeting-usage.vue'
 import DashPlayer from './player/dash-player.vue'
 import RecordAiOptions from './record-ai-options.vue'
+import SvgChevron from './svg/chevron.vue'
 import Loading from './svg/loading.vue'
 
 const RECENT_LIMIT = 5
@@ -245,7 +246,7 @@ onUnmounted(() => {
             data-testid="record-expand"
             @click="toggleExpand(record.meetingNo)"
           >
-            <svg class="h-4 w-4 transition-transform" :class="{ 'rotate-180': expanded[record.meetingNo] }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+            <SvgChevron class="h-4 w-4 transition-transform" :class="{ 'rotate-180': expanded[record.meetingNo] }" />
           </button>
         </div>
 

@@ -20,6 +20,7 @@ import { adminMode, meetingId } from '../store/atoms'
 import AiModels from './ai-models.vue'
 import Records from './records.vue'
 import Settings from './settings.vue'
+import SvgChevron from './svg/chevron.vue'
 import SvgSetting from './svg/setting.vue'
 
 const tmpId = ref<string>('')
@@ -116,7 +117,7 @@ onMounted(() => {
           @click="toggleAi"
         >
           <span class="text-xs font-semibold tracking-wide">AI</span>
-          <svg class="size-3.5 transition-transform" :class="{ 'rotate-180': showAi }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          <SvgChevron class="size-3.5 transition-transform" :class="{ 'rotate-180': showAi }" />
         </button>
       </div>
       <input

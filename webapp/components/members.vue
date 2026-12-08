@@ -13,6 +13,7 @@ import { getStorageStream } from '../lib/storage'
 import { joinedMeetingNo, roomInfo, roomParticipants } from '../store/atoms'
 import MeetingAiSettings from './meeting-ai-settings.vue'
 import SvgAudio from './svg/audio.vue'
+import SvgChevron from './svg/chevron.vue'
 import SvgClose from './svg/close.vue'
 import SvgVideo from './svg/video.vue'
 
@@ -128,7 +129,7 @@ const onKick = async (userId: string) => {
         @click="meetingAiOpen = !meetingAiOpen"
       >
         <span>{{ t('meeting_ai_settings') }}</span>
-        <svg class="size-4 text-muted transition-transform" :class="{ 'rotate-180': meetingAiOpen }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        <SvgChevron class="size-4 text-muted transition-transform" :class="{ 'rotate-180': meetingAiOpen }" />
       </button>
       <div v-if="meetingAiOpen" id="members-meeting-ai" class="mt-3 rounded-xl border border-line bg-surface p-3" data-testid="members-meeting-ai">
         <MeetingAiSettings />
