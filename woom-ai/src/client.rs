@@ -77,11 +77,15 @@ impl Client {
             }
             other => other.clone(),
         };
+        // Fields are spelled out: `..self.clone()` would clone the backend (and
+        // with it the whole Engine config) a second time on every call.
         Ok(Self {
             backend,
             selection,
             config_version: version,
-            ..self.clone()
+            usage_context: self.usage_context.clone(),
+            usage_feature: self.usage_feature.clone(),
+            http: self.http.clone(),
         })
     }
     pub fn scoped(&self, context: woom_usage::Context, feature: &str) -> Self {
@@ -91,10 +95,31 @@ impl Client {
         };
         Self {
             backend,
+            selection: self.selection.clone(),
+            config_version: self.config_version,
             usage_context: context,
             usage_feature: feature.into(),
-            ..self.clone()
+            http: self.http.clone(),
         }
+    }
+    /// Correlation headers for every gateway call: the service rejects unknown
+    /// selections and attributes the attempt to this meeting/model version.
+    fn context_headers(&self) -> [(&'static str, String); 4] {
+        [
+            (
+                woom_usage::CONTEXT_HEADER,
+                serde_json::to_string(&self.usage_context).unwrap_or_default(),
+            ),
+            ("x-woom-ai-feature", self.usage_feature.clone()),
+            (
+                crate::selection::SELECTION_HEADER,
+                serde_json::to_string(&self.selection).unwrap_or_default(),
+            ),
+            (
+                crate::selection::VERSION_HEADER,
+                self.config_version.to_string(),
+            ),
+        ]
     }
     pub async fn usage_page(&self, cursor: u64) -> Result<woom_usage::Page, String> {
         match &self.backend {
@@ -110,45 +135,49 @@ impl Client {
                     }
                     Ok(page)
                 }
-                None => Err("AI usage disabled".into()),
+                None => Err("disabled".into()),
             },
-            Backend::Remote { url, token } => self
-                .http
-                .get(format!("{url}/v1/usage"))
-                .bearer_auth(token)
-                .query(&[("cursor", cursor)])
-                .send()
-                .await
-                .map_err(|_| "AI usage unavailable")?
-                .error_for_status()
-                .map_err(|_| "AI usage unavailable")?
-                .json()
-                .await
-                .map_err(|_| "invalid AI usage response".into()),
+            Backend::Remote { url, token } => {
+                let response = self
+                    .http
+                    .get(format!("{url}/v1/usage"))
+                    .bearer_auth(token)
+                    .query(&[("cursor", cursor)])
+                    .timeout(Duration::from_secs(10))
+                    .send()
+                    .await
+                    .map_err(|_| "AI usage unavailable")?;
+                // "Not configured" and "wrong token" must stay distinguishable
+                // so neither reads as an outage.
+                match response.status() {
+                    reqwest::StatusCode::NOT_FOUND => return Err("disabled".into()),
+                    reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+                        return Err("unauthorized".into())
+                    }
+                    _ => {}
+                }
+                response
+                    .error_for_status()
+                    .map_err(|_| "AI usage unavailable")?
+                    .json()
+                    .await
+                    .map_err(|_| "invalid AI usage response".into())
+            }
         }
     }
     async fn json(&self, path: &str, body: &impl serde::Serialize) -> Result<String, String> {
         let Backend::Remote { url, token } = &self.backend else {
             unreachable!()
         };
-        let response = self
+        let mut request = self
             .http
             .post(format!("{url}{path}"))
             .bearer_auth(token)
-            .header(
-                woom_usage::CONTEXT_HEADER,
-                serde_json::to_string(&self.usage_context).unwrap_or_default(),
-            )
-            .header("x-woom-ai-feature", &self.usage_feature)
-            .header(
-                crate::selection::SELECTION_HEADER,
-                serde_json::to_string(&self.selection).unwrap_or_default(),
-            )
-            .header(
-                crate::selection::VERSION_HEADER,
-                self.config_version.to_string(),
-            )
-            .timeout(Duration::from_secs(185))
+            .timeout(Duration::from_secs(185));
+        for (name, value) in self.context_headers() {
+            request = request.header(name, value);
+        }
+        let response = request
             .json(body)
             .send()
             .await
@@ -211,28 +240,19 @@ impl Client {
                     .map_err(|_| "invalid audio format")?,
             )
             .text("context", context.to_string());
-        let response = self
+        let mut request = self
             .http
             .post(format!("{url}{path}"))
             .bearer_auth(token)
-            .header(
-                woom_usage::CONTEXT_HEADER,
-                serde_json::to_string(&self.usage_context).unwrap_or_default(),
-            )
-            .header("x-woom-ai-feature", &self.usage_feature)
-            .header(
-                crate::selection::SELECTION_HEADER,
-                serde_json::to_string(&self.selection).unwrap_or_default(),
-            )
-            .header(
-                crate::selection::VERSION_HEADER,
-                self.config_version.to_string(),
-            )
             .timeout(if path.ends_with("/corrections") {
                 Duration::from_secs(10)
             } else {
                 Duration::from_secs(245)
-            })
+            });
+        for (name, value) in self.context_headers() {
+            request = request.header(name, value);
+        }
+        let response = request
             .multipart(form)
             .send()
             .await
@@ -299,29 +319,14 @@ impl Client {
             return;
         };
         request.headers_mut().insert("authorization", header);
-        if let Ok(value) = serde_json::to_string(&self.usage_context)
-            .unwrap_or_default()
-            .parse()
-        {
-            request
-                .headers_mut()
-                .insert(woom_usage::CONTEXT_HEADER, value);
-        }
-        if let Ok(value) = self.usage_feature.parse() {
-            request.headers_mut().insert("x-woom-ai-feature", value);
-        }
-        if let Ok(value) = serde_json::to_string(&self.selection)
-            .unwrap_or_default()
-            .parse()
-        {
-            request
-                .headers_mut()
-                .insert(crate::selection::SELECTION_HEADER, value);
-        }
-        if let Ok(value) = self.config_version.to_string().parse() {
-            request
-                .headers_mut()
-                .insert(crate::selection::VERSION_HEADER, value);
+        for (name, value) in self.context_headers() {
+            let (Ok(name), Ok(value)) = (
+                name.parse::<tokio_tungstenite::tungstenite::http::HeaderName>(),
+                value.parse::<tokio_tungstenite::tungstenite::http::HeaderValue>(),
+            ) else {
+                continue;
+            };
+            request.headers_mut().insert(name, value);
         }
         let connection =
             tokio::time::timeout(Duration::from_secs(15), connect_async(request)).await;

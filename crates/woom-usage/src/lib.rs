@@ -1,5 +1,5 @@
 //! Meeting resource attribution and auditable standard costs. No charging.
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 pub use live777_usage::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,6 +10,30 @@ use std::{
     },
 };
 
+/// Normalize correlation metadata into the journal's accepted alphabet
+/// (`[A-Za-z0-9-_.:]`, at most 128 bytes) instead of discarding a paid attempt
+/// because a caller passed an unsupported character.
+pub fn sanitize(context: &mut Context) {
+    for field in [
+        &mut context.resource_id,
+        &mut context.participant_id,
+        &mut context.purpose,
+        &mut context.operation_id,
+    ] {
+        *field = field
+            .chars()
+            .take(128)
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+    }
+}
+
 #[derive(Clone)]
 pub struct Meter {
     pub journal: Journal,
@@ -19,9 +43,15 @@ pub struct Meter {
 }
 impl Meter {
     pub fn open(path: &str, rates_file: Option<&str>) -> Result<Self> {
+        let journal =
+            Journal::open(path).with_context(|| format!("opening usage journal {path}"))?;
+        let rates = load_rates(rates_file).with_context(|| match rates_file {
+            Some(file) => format!("loading usage rates from WOOM_AI_RATES_FILE={file}"),
+            None => "loading usage rates".to_string(),
+        })?;
         let meter = Self {
-            journal: Journal::open(path)?,
-            rates: Arc::new(load_rates(rates_file)?),
+            journal,
+            rates: Arc::new(rates),
             boot_id: uuid::Uuid::new_v4().to_string(),
             healthy: Arc::new(AtomicBool::new(true)),
         };
@@ -74,6 +104,7 @@ impl Meter {
         if context.operation_id.is_empty() {
             context.operation_id = uuid::Uuid::new_v4().to_string();
         }
+        sanitize(&mut context);
         context.validate()?;
         let mut record = Record {
             id: format!("ai:{}", uuid::Uuid::new_v4()),
@@ -231,7 +262,7 @@ impl Drop for Attempt {
     }
 }
 fn tracing_fallback() {
-    eprintln!("usage persistence failed; latest attempt remains incomplete");
+    tracing::error!("usage persistence failed; latest attempt remains incomplete");
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -307,5 +338,66 @@ mod tests {
             tokio::task::yield_now().await;
         }
         panic!("cancelled attempt was not retained");
+    }
+    #[test]
+    fn correlation_metadata_is_normalized_instead_of_dropped() {
+        let mut context = Context {
+            resource_id: "meeting/../etc".into(),
+            participant_id: "speaker 1".into(),
+            purpose: "translation:zh-CN".into(),
+            operation_id: "op-1".into(),
+        };
+        sanitize(&mut context);
+        assert!(context.validate().is_ok());
+        assert_eq!(context.resource_id, "meeting_.._etc");
+        assert_eq!(context.participant_id, "speaker_1");
+        assert_eq!(context.purpose, "translation:zh-CN");
+
+        let mut long = Context {
+            resource_id: "a".repeat(200),
+            ..Default::default()
+        };
+        sanitize(&mut long);
+        assert_eq!(long.resource_id.len(), 128);
+        assert!(long.validate().is_ok());
+    }
+    #[tokio::test]
+    async fn recovery_keeps_another_boots_attempt_auditable() {
+        let journal = Journal::open(":memory:").unwrap();
+        let id = "ai:recover".to_string();
+        journal
+            .import(
+                vec![Record {
+                    id: id.clone(),
+                    revision: 1,
+                    boot_id: "another-boot".into(),
+                    context: Context {
+                        resource_id: "meeting".into(),
+                        ..Default::default()
+                    },
+                    category: "ai".into(),
+                    feature: "minutes".into(),
+                    provider: "qwen".into(),
+                    model: "m".into(),
+                    status: "active".into(),
+                    completeness: "pending".into(),
+                    ..Default::default()
+                }],
+                None,
+            )
+            .await
+            .unwrap();
+        let meter = Meter {
+            journal: journal.clone(),
+            rates: Arc::new(Vec::new()),
+            boot_id: "this-boot".into(),
+            healthy: Arc::new(AtomicBool::new(true)),
+        };
+        meter.recover().await.unwrap();
+        let record = journal.get(&id).await.unwrap().unwrap();
+        assert_eq!(record.status, "interrupted");
+        assert_eq!(record.completeness, "incomplete");
+        assert_eq!(record.revision, 2);
+        assert!(record.ended_at_ms.is_some());
     }
 }

@@ -24,8 +24,15 @@ impl Engine {
         let vocabularies = crate::keywords::load(cfg.vocabulary_file.as_deref());
         let usage = cfg.usage_database.as_deref().map(|path| {
             std::sync::Arc::new(
-                woom_usage::Meter::open(path, cfg.usage_rates_file.as_deref())
-                    .expect("invalid AI usage configuration"),
+                woom_usage::Meter::open(path, cfg.usage_rates_file.as_deref()).unwrap_or_else(
+                    |error| {
+                        panic!(
+                            "invalid usage configuration (WOOM_AI_USAGE_DATABASE={path}, \
+                             WOOM_AI_RATES_FILE={:?}): {error:#}",
+                            cfg.usage_rates_file
+                        )
+                    },
+                ),
             )
         });
         Self {
@@ -75,8 +82,8 @@ impl Engine {
             .await
         {
             Ok(a) => Some(a),
-            Err(_) => {
-                tracing::error!("AI usage persistence unavailable; meeting processing continues");
+            Err(error) => {
+                tracing::error!(%error, feature = %self.usage_feature, "AI usage attempt was not recorded; processing continues");
                 None
             }
         }

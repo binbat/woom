@@ -88,7 +88,7 @@ pub struct SherpaCorrection(pub OfflineRecognizer);
 
 impl CorrectionModel for SherpaCorrection {
     fn name(&self) -> String {
-        "paraformer-zh".into()
+        std::env::var("LOCAL_CORRECTION_MODEL").unwrap_or_else(|_| "paraformer-zh".into())
     }
     fn transcribe(&self, samples: &[f32]) -> Result<String> {
         let stream = self.0.create_stream();

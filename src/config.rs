@@ -187,16 +187,18 @@ impl Config {
         {
             ai.vocabulary_file = Some(data_file.with_extension("asr-vocabularies.json"));
         }
-        let usage_database = lookup("WOOM_USAGE_DATABASE").unwrap_or_else(|| {
-            if data_file == std::path::Path::new(":memory:") {
-                ":memory:".into()
-            } else {
-                data_file
-                    .with_extension("usage.sqlite")
-                    .display()
-                    .to_string()
-            }
-        });
+        let usage_database = lookup("WOOM_USAGE_DATABASE")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| {
+                if data_file == std::path::Path::new(":memory:") {
+                    ":memory:".into()
+                } else {
+                    data_file
+                        .with_extension("usage.sqlite")
+                        .display()
+                        .to_string()
+                }
+            });
         if ai_url.is_none() && ai.usage_database.is_none() {
             ai.usage_database = Some(usage_database.clone());
         }

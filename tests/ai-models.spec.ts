@@ -24,7 +24,10 @@ test('meeting creation and owner settings persist AI choices; guests are read-on
   if (!room) throw new Error('Room id missing')
   await joinRoom(page, 'AI owner')
   await openSettings(page)
-  await expect(page.getByTestId('settings-tab-ai')).toHaveCount(0)
+  // Meeting AI choices are shared meeting configuration, never personal
+  // preferences: they must not appear in the settings dialog.
+  await expect(page.getByTestId('meeting-ai-settings')).toHaveCount(0)
+  await expect(page.getByTestId('meeting-ai-correction')).toHaveCount(0)
   await expect(page.getByTestId('caption-language-select')).toBeVisible()
   await page.getByTestId('settings-close').click()
   await page.getByTestId('members-toggle').click()
@@ -49,7 +52,7 @@ test('meeting creation and owner settings persist AI choices; guests are read-on
     await joinMeetingFromWelcome(guest, room)
     await joinRoom(guest, 'AI guest')
     await openSettings(guest)
-    await expect(guest.getByTestId('settings-tab-ai')).toHaveCount(0)
+    await expect(guest.getByTestId('meeting-ai-settings')).toHaveCount(0)
     await expect(guest.getByTestId('caption-language-select')).toBeVisible()
     await guest.getByTestId('settings-close').click()
     await guest.getByTestId('members-toggle').click()
@@ -93,7 +96,7 @@ test('meeting records send the chosen generation model', async ({ page }) => {
   await page.getByTestId('record-ai-toggle').click()
   await page.getByTestId('record-ai-minutes').selectOption('primary')
   await page.route(`**/room/${room}/records/*/minutes?*`, route => {
-    expect(new URL(route.request().url()).searchParams.get('model')).toBe(
+    expect(new URL(route.request().url()).searchParams.get('modelId')).toBe(
       'primary'
     )
     return route.fulfill({

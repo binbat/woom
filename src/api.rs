@@ -81,8 +81,12 @@ impl AppState {
             cfg.ai_url.as_deref(),
             cfg.ai_token.as_deref(),
         );
-        let usage =
-            woom_usage::Journal::open(&cfg.usage_database).expect("could not open usage database");
+        let usage = woom_usage::Journal::open(&cfg.usage_database).unwrap_or_else(|error| {
+            panic!(
+                "could not open usage database {} (set WOOM_USAGE_DATABASE to a writable path): {error:#}",
+                cfg.usage_database
+            )
+        });
         Self {
             usage,
             ai,
@@ -869,18 +873,21 @@ fn minutes_config(state: &AppState) -> Option<()> {
 }
 
 /// Resolve a task model after the caller has authorized the archived record.
+/// `model_id` is a catalog slot id (`primary`, `secondary`, `ollama`, `qwen`,
+/// `deepseek`, `off`, …), never a free-form model name, so the meeting owner
+/// can only choose among models the operator configured.
 async fn record_ai(
     state: &AppState,
     record: &Record,
     stage: &str,
-    model: Option<&str>,
+    model_id: Option<&str>,
 ) -> Result<woom_ai::Client, Box<Response>> {
     let mut ai = record.ai.for_feature(stage);
-    if let Some(model) = model {
+    if let Some(id) = model_id {
         match stage {
-            "minutes" => ai.minutes = model.into(),
-            "cleanup" => ai.cleanup = model.into(),
-            "transcription" => ai.transcription = model.into(),
+            "minutes" => ai.minutes = id.into(),
+            "cleanup" => ai.cleanup = id.into(),
+            "transcription" => ai.transcription = id.into(),
             _ => {}
         }
     }
@@ -906,7 +913,7 @@ async fn generate_artifact(
     force: bool,
     kind: ArtifactKind,
     size: usize,
-    model: Option<&str>,
+    model_id: Option<&str>,
 ) -> Response {
     let Some(()) = minutes_config(state) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -920,20 +927,20 @@ async fn generate_artifact(
         return error(StatusCode::BAD_REQUEST, "no transcript");
     }
     let cached = kind.cached_of(record);
-    if model.is_none() && !force && !cached.is_empty() {
+    // A cached artifact stays eligible unless the caller forces regeneration or
+    // names a specific model. An explicit `modelId` is a regeneration request:
+    // it replaces the stored artifact with output from the chosen model.
+    if model_id.is_none() && !force && !cached.is_empty() {
         return Json(json!({ kind.response_key(): cached, "cached": true })).into_response();
     }
-    let selected = match record_ai(state, record, feature, model).await {
+    let selected = match record_ai(state, record, feature, model_id).await {
         Ok(ai) => ai,
         Err(e) => return *e,
     };
     let mut attributed = state.clone();
     attributed.ai = selected.scoped(
-        crate::usage::context(&record.meeting_no, "", kind.response_key()),
-        match kind {
-            ArtifactKind::Minutes => "minutes",
-            ArtifactKind::Cleanup => "cleanup",
-        },
+        crate::usage::context(&record.meeting_no, "", feature),
+        feature,
     );
     let state = &attributed;
     let generated = match kind {
@@ -977,9 +984,10 @@ async fn generate_artifact(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ArtifactQuery {
     force: Option<bool>,
-    model: Option<String>,
+    model_id: Option<String>,
 }
 
 async fn meeting_minutes(
@@ -1005,7 +1013,7 @@ async fn meeting_minutes(
         query.force.unwrap_or(false),
         ArtifactKind::Minutes,
         MINUTES_TRANSCRIPT_LIMIT,
-        query.model.as_deref(),
+        query.model_id.as_deref(),
     )
     .await
 }
@@ -1033,15 +1041,16 @@ async fn cleanup_transcript(
         query.force.unwrap_or(false),
         ArtifactKind::Cleanup,
         CLEANUP_CHUNK_LIMIT,
-        query.model.as_deref(),
+        query.model_id.as_deref(),
     )
     .await
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct TranscriptionQuery {
     force: Option<bool>,
-    model: Option<String>,
+    model_id: Option<String>,
 }
 
 async fn start_audio_transcription(
@@ -1064,7 +1073,7 @@ async fn start_audio_transcription(
     if record.recordings.is_empty() {
         return error(StatusCode::BAD_REQUEST, "no recordings");
     }
-    if query.model.is_none()
+    if query.model_id.is_none()
         && !query.force.unwrap_or(false)
         && record.audio_transcription_status == "completed"
     {
@@ -1075,10 +1084,11 @@ async fn start_audio_transcription(
         }))
         .into_response();
     }
-    let selected = match record_ai(&state, &record, "transcription", query.model.as_deref()).await {
-        Ok(ai) => ai,
-        Err(e) => return *e,
-    };
+    let selected =
+        match record_ai(&state, &record, "transcription", query.model_id.as_deref()).await {
+            Ok(ai) => ai,
+            Err(e) => return *e,
+        };
     let task_key = format!("{}:{}", room_id, meeting_no);
     let mut tasks = state.transcription_tasks.lock().await;
     if tasks.contains(&task_key) {
@@ -1645,9 +1655,8 @@ fn spawn_live_translations(
         let context = crate::usage::context(&meeting_no, &user_id, "translation");
         let mut jobs = tokio::task::JoinSet::new();
         for language in languages.into_iter().take(8) {
-            let state = state.clone();
+            let mut state = state.clone();
             let text = expected_text.clone();
-            let mut state = state;
             let mut context = context.clone();
             context.purpose = format!("translation:{language}");
             state.ai = ai.scoped(context, "translation");
@@ -1849,7 +1858,7 @@ async fn admin_generate_artifact(
     force: bool,
     kind: ArtifactKind,
     size: usize,
-    model: Option<&str>,
+    model_id: Option<&str>,
 ) -> Response {
     if minutes_config(state).is_none() {
         return StatusCode::NOT_FOUND.into_response();
@@ -1858,7 +1867,7 @@ async fn admin_generate_artifact(
         Ok(record) => record,
         Err(error) => return store_error(error),
     };
-    generate_artifact(state, &record, force, kind, size, model).await
+    generate_artifact(state, &record, force, kind, size, model_id).await
 }
 
 async fn admin_meeting_minutes(
@@ -1872,7 +1881,7 @@ async fn admin_meeting_minutes(
         query.force.unwrap_or(false),
         ArtifactKind::Minutes,
         MINUTES_TRANSCRIPT_LIMIT,
-        query.model.as_deref(),
+        query.model_id.as_deref(),
     )
     .await
 }
@@ -1888,7 +1897,7 @@ async fn admin_cleanup_transcript(
         query.force.unwrap_or(false),
         ArtifactKind::Cleanup,
         CLEANUP_CHUNK_LIMIT,
-        query.model.as_deref(),
+        query.model_id.as_deref(),
     )
     .await
 }

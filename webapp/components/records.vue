@@ -41,7 +41,7 @@ interface ArtifactState {
 const recordModels = ref<Record<string, AiSelection>>({})
 const records = ref<MeetingRecord[]>([])
 const showAll = ref(false)
-const expanded = ref<Record<string, boolean>>({})
+const expanded = ref('')
 const minutesStates = ref<Record<string, ArtifactState>>({})
 const cleanupStates = ref<Record<string, ArtifactState>>({})
 const transcriptionErrors = ref<Record<string, unknown>>({})
@@ -62,8 +62,10 @@ const minutesState = (meetingNo: string): ArtifactState =>
 const cleanupState = (meetingNo: string): ArtifactState =>
   cleanupStates.value[meetingNo] ?? emptyArtifact()
 
+// One record at a time, like the admin record list: keeps the per-record AI
+// and usage panels ambiguous-free (their test ids and state are per meeting).
 const toggleExpand = (meetingNo: string) => {
-  expanded.value[meetingNo] = !expanded.value[meetingNo]
+  expanded.value = expanded.value === meetingNo ? '' : meetingNo
 }
 
 const generate = async (kind: 'minutes' | 'cleanup', record: MeetingRecord) => {
@@ -241,16 +243,16 @@ onUnmounted(() => {
           </div>
           <button
             class="icon-btn w-9 h-9 shrink-0"
-            :aria-expanded="!!expanded[record.meetingNo]"
+            :aria-expanded="expanded === record.meetingNo"
             :aria-label="t('toggle_transcript')"
             data-testid="record-expand"
             @click="toggleExpand(record.meetingNo)"
           >
-            <SvgChevron class="h-4 w-4 transition-transform" :class="{ 'rotate-180': expanded[record.meetingNo] }" />
+            <SvgChevron class="h-4 w-4 transition-transform" :class="{ 'rotate-180': expanded === record.meetingNo }" />
           </button>
         </div>
 
-        <div v-if="expanded[record.meetingNo]" class="mt-3 flex flex-col gap-3 border-t border-line pt-3">
+        <div v-if="expanded === record.meetingNo" class="mt-3 flex flex-col gap-3 border-t border-line pt-3">
           <MeetingUsage :room-id="roomId" :meeting-no="record.meetingNo" />
           <div class="rounded-xl bg-surface px-3 py-2 text-sm flex flex-col gap-1" data-testid="record-transcript">
             <template v-if="record.captions.length">

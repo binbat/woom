@@ -391,19 +391,19 @@ async function getRoomRecords(id: string): Promise<MeetingRecord[]> {
 }
 
 /**
- * Shared POST for the cached record-artifact endpoints. An empty model means
+ * Shared POST for the cached record-artifact endpoints. An empty modelId means
  * "server default": it is omitted so a cached artifact remains eligible —
- * only an explicit configured model forces regeneration.
+ * only an explicit configured model id forces regeneration.
  */
 async function postArtifact<T>(
   path: string,
   headers: HeadersInit,
   force: boolean,
-  model?: string
+  modelId?: string
 ): Promise<T> {
   const params = new URLSearchParams()
   if (force) params.set('force', 'true')
-  if (model) params.set('model', model)
+  if (modelId) params.set('modelId', modelId)
   const query = params.toString()
   const res = await fetch(query ? `${path}?${query}` : path, {
     headers,
@@ -759,7 +759,11 @@ export interface UsageReport {
   standardCostNanos: Record<string, string>
   unpricedRecords: number
   incompleteRecords: number
-  sources: Record<string, { available: boolean; checkedAtMs: number }>
+  /** `reason` is absent only when the last collection succeeded. */
+  sources: Record<
+    string,
+    { available: boolean; checkedAtMs: number; reason?: string }
+  >
 }
 export async function getMeetingUsage(
   roomId: string,

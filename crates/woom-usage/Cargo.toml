@@ -5,9 +5,13 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
+# Pinned to the same live777 commit as LIVE777_REF in
+# .github/workflows/test.yml and the live777/liveman build context in
+# compose.yml: bump all three together.
 live777-usage = { git = "https://github.com/binbat/live777", rev = "00bcb69ed3e2f174b96735a82ee12fffa4bb7620" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 tokio = { version = "1", features = ["rt"] }
+tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }

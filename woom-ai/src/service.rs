@@ -87,11 +87,12 @@ fn scoped(
     headers: &HeaderMap,
     default_feature: &str,
 ) -> Result<Engine, StatusCode> {
-    let context: woom_usage::Context = match headers.get(woom_usage::CONTEXT_HEADER) {
+    let mut context: woom_usage::Context = match headers.get(woom_usage::CONTEXT_HEADER) {
         Some(h) => serde_json::from_str(h.to_str().map_err(|_| StatusCode::BAD_REQUEST)?)
             .map_err(|_| StatusCode::BAD_REQUEST)?,
         None => Default::default(),
     };
+    woom_usage::sanitize(&mut context);
     context.validate().map_err(|_| StatusCode::BAD_REQUEST)?;
     let feature = headers
         .get("x-woom-ai-feature")

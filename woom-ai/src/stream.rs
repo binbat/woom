@@ -10,6 +10,11 @@ use tokio_tungstenite::{
 };
 use woom_audio::{OpusHead, SAMPLE_RATE};
 
+/// Minimum interval between journals writes for a live ASR session. Usage is
+/// kept in memory per event; the durable checkpoint is throttled so caption
+/// forwarding never waits on SQLite once per sentence.
+const USAGE_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
 struct Emitter {
     socket: WebSocket,
     engine: Engine,
@@ -370,6 +375,7 @@ pub(crate) async fn serve_asr_with_hints(
         return;
     }
     let mut current_text = String::new();
+    let mut usage_flush = tokio::time::Instant::now();
     loop {
         tokio::select! {
             incoming = client.socket.recv() => {
@@ -406,7 +412,7 @@ pub(crate) async fn serve_asr_with_hints(
                                         if client.send(ClientFrame::Text(frame.to_string().into())).await.is_err() { break; }
                                         continue;
                                     }
-                                    capture_usage(&mut attempt,&event,qwen_task_id.as_deref()).await;
+                                    capture_usage(&mut attempt,&event,qwen_task_id.as_deref(),&mut usage_flush).await;
                                     let name = event["header"]["event"].as_str().unwrap_or_default();
                                     if name=="task-finished" {provider_completed=true;}
                                     if name == "task-finished" || name == "task-failed" { break; }
@@ -440,7 +446,7 @@ pub(crate) async fn serve_asr_with_hints(
                 match response {
                     Some(Ok(ProviderFrame::Text(text))) if qwen_mode => {
                         let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
-                        capture_usage(&mut attempt,&event,qwen_task_id.as_deref()).await;
+                        capture_usage(&mut attempt,&event,qwen_task_id.as_deref(),&mut usage_flush).await;
                         if event["header"]["event"]=="task-finished" {provider_completed=true;}
                         let name = event["header"]["event"].as_str().unwrap_or_default();
                         if name == "task-failed" { break; }
@@ -576,12 +582,21 @@ async fn capture_usage(
     attempt: &mut Option<woom_usage::Attempt>,
     event: &Value,
     task: Option<&str>,
+    flush: &mut tokio::time::Instant,
 ) {
-    if let Some(a) = attempt {
-        if event["payload"]["usage"].is_object() {
-            a.response(&json!({"usage":event["payload"]["usage"]}), task);
-            let _ = a.checkpoint().await;
-        }
+    let Some(a) = attempt else {
+        return;
+    };
+    if !event["payload"]["usage"].is_object() {
+        return;
+    }
+    // The in-memory attempt always learns the latest usage; only the journal
+    // write is throttled so caption forwarding does not wait on SQLite for
+    // every sentence. `finish` persists the final state regardless.
+    a.response(&json!({"usage":event["payload"]["usage"]}), task);
+    if flush.elapsed() >= USAGE_CHECKPOINT_INTERVAL {
+        let _ = a.checkpoint().await;
+        *flush = tokio::time::Instant::now();
     }
 }
 

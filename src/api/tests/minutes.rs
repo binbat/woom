@@ -105,6 +105,7 @@ async fn spawn_app_with_providers(
             caption_stt_fallback_ws_url: None,
             caption_correction_model: "qwen3-asr-flash".to_string(),
             corrector_url: None,
+            usage_database: Some(":memory:".into()),
             ..woom_ai::Config::default()
         },
         ai_url: None,
@@ -858,7 +859,7 @@ async fn minutes_use_independent_ai_service_without_provider_keys_in_woom() {
 async fn record_model_override_routes_to_configured_provider_and_replaces_cache() {
     let (primary, primary_requests) = spawn_minutes_upstream(StatusCode::OK).await;
     let (secondary, secondary_requests) = spawn_minutes_upstream(StatusCode::OK).await;
-    let (server, _) = spawn_app_with_providers(
+    let (server, state) = spawn_app_with_providers(
         Some(&format!("{}/v1", primary.origin)),
         Some(&format!("{}/v1", secondary.origin)),
     )
@@ -869,12 +870,12 @@ async fn record_model_override_routes_to_configured_provider_and_replaces_cache(
         "{}/room/{}/records/{}/minutes",
         server.origin, record.room_id, record.meeting_no
     );
-    let invalid = bearer(http.post(format!("{url}?model=arbitrary")), &record.owner)
+    let invalid = bearer(http.post(format!("{url}?modelId=arbitrary")), &record.owner)
         .send()
         .await
         .unwrap();
     assert_eq!(invalid.status(), ReqwestStatus::BAD_REQUEST);
-    let first = bearer(http.post(format!("{url}?model=secondary")), &record.owner)
+    let first = bearer(http.post(format!("{url}?modelId=secondary")), &record.owner)
         .send()
         .await
         .unwrap();
@@ -892,7 +893,7 @@ async fn record_model_override_routes_to_configured_provider_and_replaces_cache(
         .await
         .unwrap();
     assert_eq!(cached["cached"], true);
-    let changed = bearer(http.post(format!("{url}?model=primary")), &record.owner)
+    let changed = bearer(http.post(format!("{url}?modelId=primary")), &record.owner)
         .send()
         .await
         .unwrap()
@@ -905,4 +906,35 @@ async fn record_model_override_routes_to_configured_provider_and_replaces_cache(
         TEST_MINUTES_MODEL
     );
     assert_eq!(secondary_requests.requests.lock().unwrap().len(), 1);
+    let cleanup = bearer(
+        http.post(format!(
+            "{}/room/{}/records/{}/cleanup",
+            server.origin, record.room_id, record.meeting_no
+        )),
+        &record.owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(cleanup.status(), ReqwestStatus::OK);
+    // The AI gateway journal, not the WOOM summary database: the summary is
+    // filled by the collector loop, which this test does not run.
+    let usage = state.ai.usage_page(0).await.unwrap();
+    let purposes = usage
+        .records
+        .iter()
+        .map(|record| record.context.purpose.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        purposes
+            .iter()
+            .any(|purpose| purpose.starts_with("cleanup")),
+        "cleanup attempts are attributed as cleanup: {purposes:?}"
+    );
+    assert!(
+        purposes
+            .iter()
+            .all(|purpose| !purpose.starts_with("polishedTranscript")),
+        "usage purpose must be the feature, never the response key: {purposes:?}"
+    );
 }

@@ -62,6 +62,10 @@ selection/version/change time is persisted in the meeting record's `aiHistory`.
 Each task freezes that version at dispatch, and `model` still identifies the
 actual provider response model. A post-meeting explicit model override retains
 the meeting config version and records the actual chosen model on its attempts.
+The artifact endpoints take an optional `modelId`: a catalog slot id such as
+`primary`, `secondary` or `ollama`, never a free-form model name. Naming one
+regenerates and replaces the stored artifact, so omitting it keeps the cached
+result unless `force=true`.
 Existing language sharing and deferred translation after correction remain in
 place. Cached text avoids a provider call; forced regeneration records a new
 attempt. Empty successful ASR still records usage. Every fallback attempt is
@@ -123,10 +127,12 @@ wins over requested identity. Model/feature may be empty to match all; more
 specific selectors override the same metric. Each record freezes its applicable
 rate version. Use provider-native billable measurements and disjoint token
 categories: price total input OR its cached/uncached/audio/text breakdown, not
-both. Currency amounts use integer billionths and u128 arithmetic; totals are
-reported separately per currency. Explicit zero rates mean zero standard cost;
-missing prices do not. Monthly free tiers, discounts, minimum charges, rounding
-and taxes may make the eventual provider invoice different from standard cost.
+both. Currency amounts use integer billionths and u128 arithmetic; every record
+rounds its own cost up to the next billionth, so a total can exceed one
+rounded-up calculation by at most one unit per record. Totals are reported
+separately per currency. Explicit zero rates mean zero standard cost; missing
+prices do not. Monthly free tiers, discounts, minimum charges and taxes may
+still make the provider invoice differ from standard cost.
 
 ## Queries and display
 
