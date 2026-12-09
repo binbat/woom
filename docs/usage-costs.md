@@ -9,7 +9,7 @@ continue if collection or model-accounting persistence fails.
 ## Media infrastructure
 
 Use Live777/liveman with the usage API introduced in
-https://github.com/binbat/live777/pull/538 (the repository pins that commit).
+https://github.com/binbat/live777/pull/539 and the journal fixes in https://github.com/binbat/live777/pull/540. Compose and CI pin the #538 merge commit (which includes #540); the `live777-usage` helper crate remains pinned to an older compatible revision because WOOM still uses its standard-cost `Rate`/`Journal` API.
 Configure each node's `[usage]` database and stable node ID, then liveman's
 usage database and network cost rates. Configure its Coturn/Cloudflare provider
 adapter there; WOOM needs no TURN provider keys or provider-specific queries.
@@ -29,12 +29,19 @@ operator credential. Enable authenticated upstream usage explicitly.
 `EVENTS_CABLE` currently requires a direct single-node connection; keep it off
 when using liveman. This feature does not add cross-node cable routing.
 
-WOOM replaces browser-supplied usage headers with server-derived meeting,
-participant and purpose metadata. woom-media separately attributes its internal
-WHEP audio pulls as `ai-audio`, not a participant's viewing traffic. Resource
-IDs use `meetingNo`, never the reusable room ID. Participant WHEP usage belongs
-to the viewer; the record also retains its subscribed stream ID. Infrastructure
-cascade records without meeting metadata remain unallocated at liveman.
+WOOM persists a server-authorized mapping from each Live777 session ID to its
+meeting number, participant and purpose when the WHIP/WHEP response registers
+the session. Media usage sync joins records by session ID before import, so the
+owner view can aggregate media and AI resource measurements by participant.
+Browser-supplied attribution is never trusted. woom-media separately attributes
+its internal WHEP audio pulls as `ai-audio`, not a participant's viewing traffic.
+Resource IDs use `meetingNo`, never the reusable room ID. Participant WHEP usage
+belongs to the viewer; the record also retains its subscribed stream ID.
+Infrastructure cascade records without meeting metadata remain unallocated at
+liveman. Legacy records from before the mapping existed and sessions lost before
+correlation remain explicitly unattributed. WOOM does not yet request scoped
+TURN credentials from liveman, so #538's per-meeting TURN attribution is not
+active in the browser media path yet.
 
 The collector polls every five seconds into a separate SQLite journal, retaining
 source identities and committing cursor advances atomically with measurements.
@@ -146,8 +153,10 @@ increasing when authorized post-meeting transcription/minutes run. Ending or
 reusing a room does not move historical usage to another meeting.
 
 The meeting owner sees usage in archived meeting records. The in-call interface
-has no cost entry. Admin record details expose the same report. Function/model totals are grouped; expanding
-shows up to 100 audit records, while the API returns the complete meeting view.
+has no cost entry. Admin record details expose the same report. Function/model
+totals are grouped; participant rows aggregate recorded measurements and
+standard costs by meeting member. Expanding shows up to 100 audit records,
+while the API returns the complete meeting view.
 The page labels standard costs, missing prices and incomplete sources, and never
 shows an unknown total as a confirmed zero. It does not turn the computed cost
 into a balance deduction or stop a meeting.

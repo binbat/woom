@@ -224,6 +224,7 @@
   "usage_source_stale": "Usage collection has not run recently.",
   "usage_unpriced": "Unpriced",
   "usage_participant": "Participant",
+  "usage_unattributed": "Unattributed",
   "usage_media": "Media transfer",
   "usage_cascade": "Inter-node transfer",
   "usage_turn": "TURN relay",

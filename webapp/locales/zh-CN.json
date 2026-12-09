@@ -224,6 +224,7 @@
   "usage_source_stale": "用量采集已停止更新。",
   "usage_unpriced": "未定价",
   "usage_participant": "参与者",
+  "usage_unattributed": "未归属",
   "usage_media": "媒体传输",
   "usage_cascade": "节点间传输",
   "usage_turn": "TURN 中继",

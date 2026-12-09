@@ -105,6 +105,37 @@ const groups = computed(() => {
   }
   return [...values.entries()]
 })
+const participantGroups = computed(() => {
+  const values = new Map<
+    string,
+    {
+      participantId: string
+      measurements: Record<string, bigint>
+      costs: Record<string, bigint>
+    }
+  >()
+  for (const record of records.value) {
+    const participantId = record.context.participantId || ''
+    const group = values.get(participantId) ?? {
+      participantId,
+      measurements: {},
+      costs: {},
+    }
+    for (const [metric, quantity] of Object.entries(record.measurements)) {
+      group.measurements[metric] =
+        (group.measurements[metric] ?? 0n) + BigInt(quantity)
+    }
+    for (const cost of record.costs) {
+      const currency = cost.rate.currency
+      group.costs[currency] =
+        (group.costs[currency] ?? 0n) + BigInt(cost.amountNanos)
+    }
+    values.set(participantId, group)
+  }
+  return [...values.values()].sort((a, b) =>
+    a.participantId.localeCompare(b.participantId)
+  )
+})
 const auditOpened = ref(false)
 // Post-meeting tasks keep adding cost for a while, then a meeting's totals stop
 // moving: poll fast at first and back off instead of polling every 5s forever.
@@ -176,6 +207,18 @@ onUnmounted(() => {
         <span v-for="(value, currency) in group.costs" :key="currency">{{ amount(value, currency) }}</span>
         <span v-if="!Object.keys(group.costs).length" class="text-muted">{{ t('usage_unpriced') }}</span>
       </div>
+      <details v-if="participantGroups.length" class="border-t border-line pt-2" data-testid="usage-participants">
+        <summary class="cursor-pointer font-medium">{{ t('usage_participant') }}</summary>
+        <div v-for="group in participantGroups" :key="group.participantId" class="border-t border-line py-2" data-testid="usage-participant-row">
+          <p class="break-all text-xs text-muted">{{ group.participantId || t('usage_unattributed') }}</p>
+          <p v-for="(quantity, metric) in group.measurements" :key="metric" class="text-xs">
+            {{ metric }} · {{ quantity.toLocaleString() }}
+          </p>
+          <p v-for="(cost, currency) in group.costs" :key="currency" class="text-xs font-medium">
+            {{ amount(cost.toString(), currency) }}
+          </p>
+        </div>
+      </details>
       <details data-testid="usage-audit" @toggle="auditOpened = ($event.target as HTMLDetailsElement).open">
       <summary class="cursor-pointer text-muted" data-testid="usage-audit-toggle">{{ t('usage_audit') }}</summary>
       <p v-if="records.length > 100" class="text-muted">{{ t('usage_audit_limit') }}</p>

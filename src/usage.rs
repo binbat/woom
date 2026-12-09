@@ -7,7 +7,7 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 use woom_usage::{Context, Journal, Page, Summary};
 
 /// Correlation metadata is normalized inside `Meter::begin` so a stray
@@ -19,6 +19,73 @@ pub fn context(meeting: &str, participant: &str, purpose: &str) -> Context {
         purpose: purpose.into(),
         operation_id: uuid::Uuid::new_v4().to_string(),
     }
+}
+/// Persist server-authorized session attribution before the meeting can end.
+/// Live777 exposes session IDs in its usage feed but deliberately does not
+/// accept application-supplied attribution metadata.
+pub(crate) async fn remember_media_session(
+    journal: &Journal,
+    path: &str,
+    meeting: &str,
+    participant: &str,
+    purpose: &str,
+) -> Result<(), String> {
+    let session_id = media_session_id(path).ok_or("invalid Live777 session path")?;
+    let mut attribution = context(meeting, participant, purpose);
+    attribution.operation_id = format!("live777:{session_id}");
+    woom_usage::sanitize(&mut attribution);
+    attribution.validate().map_err(|error| error.to_string())?;
+    journal
+        .set_state(
+            &format!("media-session:{session_id}"),
+            &serde_json::to_string(&attribution).map_err(|error| error.to_string())?,
+        )
+        .await
+        .map_err(|error| error.to_string())
+}
+fn media_session_id(path: &str) -> Option<&str> {
+    let path = path.split('?').next()?;
+    let id = path.strip_prefix("/session/")?;
+    (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+async fn attribute_media_records(
+    journal: &Journal,
+    records: &mut [woom_usage::Record],
+) -> Result<Vec<(String, String)>, String> {
+    let mappings = journal
+        .states("media-session:")
+        .await
+        .map_err(|error| error.to_string())?;
+    let mappings: HashMap<_, _> = mappings
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let id = key.strip_prefix("media-session:")?;
+            if value.is_empty() {
+                return None;
+            }
+            serde_json::from_str::<Context>(&value)
+                .ok()
+                .map(|context| (id.to_string(), context))
+        })
+        .collect();
+    let mut completed = Vec::new();
+    for record in records.iter_mut().filter(|r| r.category == "media") {
+        let Some(context) = mappings.get(&record.session_id) else {
+            continue;
+        };
+        if record.context.resource_id.is_empty() {
+            record.context = context.clone();
+        }
+        if record.status != "active" {
+            // Clear participant metadata after the final cumulative sample is
+            // committed. The empty marker prevents a replay from reviving it.
+            completed.push((
+                format!("media-session:{}", record.session_id),
+                String::new(),
+            ));
+        }
+    }
+    Ok(completed)
 }
 pub fn spawn(s: AppState) {
     tokio::spawn(async move {
@@ -84,13 +151,17 @@ where
             identity = page.journal_id.clone();
         }
         warnings |= !page.warnings.is_empty();
-        db.import_with_state(
-            page.records,
-            None,
-            vec![(key.clone(), format!("{}:{}", identity, page.cursor))],
-        )
-        .await
-        .map_err(|_| SourceReason::Failed)?;
+        let mut state = vec![(key.clone(), format!("{}:{}", identity, page.cursor))];
+        if source == "media" {
+            state.extend(
+                attribute_media_records(db, &mut page.records)
+                    .await
+                    .map_err(|_| SourceReason::Failed)?,
+            );
+        }
+        db.import_with_state(page.records, None, state)
+            .await
+            .map_err(|_| SourceReason::Failed)?;
         cursor = page.cursor;
         if !page.has_more {
             break;
@@ -275,6 +346,57 @@ mod tests {
             warnings: warnings.iter().map(|warning| warning.to_string()).collect(),
             ..Default::default()
         }
+    }
+    #[test]
+    fn media_session_id_extracts_only_session_resource_paths() {
+        assert_eq!(media_session_id("/session/abc123"), Some("abc123"));
+        assert_eq!(media_session_id("/session/abc123?token=x"), Some("abc123"));
+        assert_eq!(media_session_id("/whip/abc123"), None);
+        assert_eq!(media_session_id("/session/"), None);
+        assert_eq!(media_session_id("/session/a/b"), None);
+    }
+    #[tokio::test]
+    async fn media_usage_is_attributed_from_server_session_mapping() {
+        let journal = Journal::open(":memory:").unwrap();
+        remember_media_session(
+            &journal,
+            "/session/session-1",
+            "meeting-1",
+            "user-1",
+            "camera",
+        )
+        .await
+        .unwrap();
+        let mut records = vec![woom_usage::Record {
+            id: "node:boot:session-1".into(),
+            revision: 1,
+            session_id: "session-1".into(),
+            category: "media".into(),
+            status: "active".into(),
+            ..Default::default()
+        }];
+        let state = attribute_media_records(&journal, &mut records)
+            .await
+            .unwrap();
+        assert_eq!(records[0].context.resource_id, "meeting-1");
+        assert_eq!(records[0].context.participant_id, "user-1");
+        assert_eq!(records[0].context.purpose, "camera");
+        assert!(state.is_empty());
+
+        records[0].status = "closed".into();
+        let state = attribute_media_records(&journal, &mut records)
+            .await
+            .unwrap();
+        assert_eq!(state, [("media-session:session-1".into(), String::new())]);
+        journal
+            .import_with_state(records, None, state)
+            .await
+            .unwrap();
+        let mappings = journal.states("media-session:").await.unwrap();
+        assert_eq!(
+            mappings,
+            [("media-session:session-1".into(), String::new())]
+        );
     }
     #[tokio::test]
     async fn import_advances_the_cursor_and_restarts_when_the_journal_changes() {

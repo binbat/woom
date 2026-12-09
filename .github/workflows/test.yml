@@ -12,7 +12,7 @@ permissions:
 
 env:
   # Pinned live777 main commit after v0.10.2. Keep compose.yml in sync.
-  LIVE777_REF: 00bcb69ed3e2f174b96735a82ee12fffa4bb7620
+  LIVE777_REF: 47470e1cf79c1c9fbf3f8448a5296ae5000d797e
 
 jobs:
   rust:

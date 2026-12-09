@@ -7,7 +7,7 @@ services:
     # The image builds from source on first `up` (slow); rebuild with
     # `docker compose build live777`.
     build:
-      context: https://github.com/binbat/live777.git#00bcb69ed3e2f174b96735a82ee12fffa4bb7620
+      context: https://github.com/binbat/live777.git#47470e1cf79c1c9fbf3f8448a5296ae5000d797e
       dockerfile: docker/Dockerfile.liveion
     image: liveion:local
     container_name: live777

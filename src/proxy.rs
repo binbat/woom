@@ -319,23 +319,6 @@ pub async fn forward(
             request = request.header(name, value);
         }
     }
-    if is_initial {
-        let context = crate::usage::context(
-            &grant.meeting_no,
-            &user.0,
-            if crate::cable::events_room_id(&stream_id).is_some() {
-                "events"
-            } else if stream_id.ends_with("-screen") {
-                "screen"
-            } else {
-                "camera"
-            },
-        );
-        request = request.header(
-            woom_usage::CONTEXT_HEADER,
-            serde_json::to_string(&context).unwrap_or_default(),
-        );
-    }
     if !state.cfg.live777_token.is_empty() {
         request = request.bearer_auth(&state.cfg.live777_token);
     }
@@ -408,6 +391,27 @@ pub async fn forward(
             if let Some((path, session)) = session_mapping {
                 match register_media_session(&state, path, session.clone()).await {
                     Ok(replaced) => {
+                        let purpose = if crate::cable::events_room_id(&session.stream_id).is_some()
+                        {
+                            "events"
+                        } else if session.stream_id.ends_with("-screen") {
+                            "screen"
+                        } else {
+                            "camera"
+                        };
+                        if let Err(error) = crate::usage::remember_media_session(
+                            &state.usage,
+                            &session.resource,
+                            &session.meeting_no,
+                            &session.user_id,
+                            purpose,
+                        )
+                        .await
+                        {
+                            tracing::error!(
+                                "could not persist Live777 media session attribution: {error}"
+                            );
+                        }
                         revoke_media_sessions(&state, replaced).await;
                         // A publisher joining a meeting that is being recorded
                         // gets its stream recorded too.

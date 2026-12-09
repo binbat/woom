@@ -532,7 +532,7 @@ async fn media_sessions_preserve_location_and_enforce_binding_and_membership() {
         .route("/whep/{uuid}", any(session_upstream))
         .route("/session/{*rest}", any(session_upstream));
     let upstream = serve(upstream_router).await;
-    let (server, _state) = spawn_app(&upstream.origin).await;
+    let (server, state) = spawn_app(&upstream.origin).await;
     let client = reqwest::Client::new();
     let owner = new_user(&client, &server).await;
     let guest = new_user(&client, &server).await;
@@ -557,6 +557,26 @@ async fn media_sessions_preserve_location_and_enforce_binding_and_membership() {
         "/session/whip-session?resource=whip"
     );
     initial.json::<Value>().await.unwrap();
+    let attribution = state
+        .usage
+        .states("media-session:whip-session")
+        .await
+        .unwrap();
+    assert_eq!(attribution.len(), 1);
+    let attribution: woom_usage::Context = serde_json::from_str(&attribution[0].1).unwrap();
+    assert_eq!(
+        attribution.resource_id,
+        state
+            .store
+            .room_state(&room_id)
+            .await
+            .unwrap()
+            .meeting
+            .unwrap()
+            .meeting_no
+    );
+    assert_eq!(attribution.participant_id, owner.stream_id);
+    assert_eq!(attribution.purpose, "camera");
 
     for user in [&guest, &outsider] {
         let rejected = bearer(
