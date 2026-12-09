@@ -45,8 +45,21 @@ pub(crate) async fn remember_media_session(
 }
 fn media_session_id(path: &str) -> Option<&str> {
     let path = path.split('?').next()?;
-    let id = path.strip_prefix("/session/")?;
-    (!id.is_empty() && !id.contains('/')).then_some(id)
+    let resource = path.strip_prefix("/session/")?;
+    let mut parts = resource.split('/');
+    let first = parts.next()?;
+    let second = parts.next();
+    if let Some(id) = second {
+        // Live777 returns `/session/{stream}/{session}`. Deeper paths are
+        // session subresources and must not be attributed as another session.
+        if id.is_empty() || parts.next().is_some() {
+            return None;
+        }
+        Some(id)
+    } else {
+        // Keep compatibility with nodes that return `/session/{id}`.
+        (!first.is_empty()).then_some(first)
+    }
 }
 async fn attribute_media_records(
     journal: &Journal,
@@ -351,9 +364,13 @@ mod tests {
     fn media_session_id_extracts_only_session_resource_paths() {
         assert_eq!(media_session_id("/session/abc123"), Some("abc123"));
         assert_eq!(media_session_id("/session/abc123?token=x"), Some("abc123"));
+        assert_eq!(
+            media_session_id("/session/camera/abc123?resource=whip"),
+            Some("abc123")
+        );
         assert_eq!(media_session_id("/whip/abc123"), None);
         assert_eq!(media_session_id("/session/"), None);
-        assert_eq!(media_session_id("/session/a/b"), None);
+        assert_eq!(media_session_id("/session/camera/session-1/layer"), None);
     }
     #[tokio::test]
     async fn media_usage_is_attributed_from_server_session_mapping() {

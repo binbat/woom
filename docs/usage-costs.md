@@ -1,10 +1,10 @@
-# Meeting usage and standard cost reporting
+# Meeting resource usage reporting
 
-This feature answers how much each meeting/function/model consumed and the
-standard cost of that usage. It does not implement balances, charging, credit
-multipliers, purchased/gift credit, resource account permissions, invoice/free
-allowance allocation, fixed machine rental or currency conversion. Meetings
-continue if collection or model-accounting persistence fails.
+The meeting and admin views report consumed workload units by function, model,
+and participant: speech audio duration in seconds, text usage in tokens, and
+media transfer in bytes. They do not calculate or display prices. Collection
+failures and incomplete records remain explicit. Meetings continue if usage
+persistence fails.
 
 ## Media infrastructure
 
@@ -84,7 +84,9 @@ Captured measurements include:
 * `input.audio.tokens`, `input.text.tokens`, `output.reasoning.tokens` when
   reported. These are subsets, not values to add to their parent totals.
 * `audio.input.ms` from Fun-ASR usage duration, Qwen reported seconds,
-  DeepSeek `duration_ms`, or successful native inference audio duration.
+  DeepSeek `duration_ms`, Paraformer and Zipformer processed duration, or
+  successful native inference audio duration. The meeting view converts this
+  common millisecond counter to seconds, so these speech models are comparable.
 * `audio.submitted.ms` from the validated Opus packet timeline, separately
   from vendor billing duration. It includes submitted silence/preroll/overlap.
 
@@ -93,8 +95,8 @@ not stored in accounting records. Only the accounting usage object and request
 identity are retained. Missing provider usage after timeout remains unknown.
 Local services report model identity; compatible third-party adapters without
 identity can be labeled using `LOCAL_ASR_MODEL`/`LOCAL_CORRECTION_MODEL`.
-Local costs use explicitly configured per-audio-unit rates, not guessed CPU/GPU
-rental allocation.
+Local model usage is reported in processed audio units; CPU/GPU rental is not
+estimated.
 
 ## Storage and configuration
 
@@ -153,9 +155,9 @@ increasing when authorized post-meeting transcription/minutes run. Ending or
 reusing a room does not move historical usage to another meeting.
 
 The meeting owner sees usage in archived meeting records. The in-call interface
-has no cost entry. Admin record details expose the same report. Function/model
-totals are grouped; participant rows aggregate recorded measurements and
-standard costs by meeting member. Expanding shows up to 100 audit records,
+has no usage panel. Admin record details expose the same report. Function/model
+totals are grouped; participant rows aggregate recorded measurements by meeting
+member. Expanding shows up to 100 audit records,
 while the API returns the complete meeting view.
 The page labels standard costs, missing prices and incomplete sources, and never
 shows an unknown total as a confirmed zero. It does not turn the computed cost

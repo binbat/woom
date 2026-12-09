@@ -27,13 +27,33 @@ const featureKeys: Record<string, MessageKey> = {
 }
 const featureName = (feature: string) =>
   featureKeys[feature] ? t(featureKeys[feature]) : feature
-const amount = (value: string, currency: string) => {
-  const n = BigInt(value)
-  const fraction = (n % 1000000000n)
-    .toString()
-    .padStart(9, '0')
-    .replace(/0+$/, '')
-  return `${currency} ${n / 1000000000n}${fraction ? `.${fraction}` : ''}`
+const metricLabel = (metric: string) => {
+  if (metric === 'audio.input.ms') return t('usage_audio_processed')
+  if (metric === 'audio.submitted.ms') return t('usage_audio_submitted')
+  if (metric === 'input.tokens') return t('usage_input_tokens')
+  if (metric === 'input.cached.tokens') return t('usage_cached_tokens')
+  if (metric === 'input.uncached.tokens') return t('usage_uncached_tokens')
+  if (metric === 'input.audio.tokens') return t('usage_input_audio_tokens')
+  if (metric === 'input.text.tokens') return t('usage_input_text_tokens')
+  if (metric === 'output.tokens') return t('usage_output_tokens')
+  if (metric === 'output.reasoning.tokens') return t('usage_reasoning_tokens')
+  return metric
+}
+const metricValue = (metric: string, value: bigint) => {
+  if (metric.endsWith('.ms')) {
+    const seconds = Number(value) / 1000
+    return `${seconds.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${t('usage_seconds_unit')}`
+  }
+  if (metric.endsWith('.tokens')) {
+    return `${value.toLocaleString()} ${t('usage_tokens_unit')}`
+  }
+  if (metric.endsWith('.bytes') || metric.endsWith('_bytes')) {
+    return `${value.toLocaleString()} B`
+  }
+  if (metric.endsWith('.packets')) {
+    return `${value.toLocaleString()} ${t('usage_packets_unit')}`
+  }
+  return value.toLocaleString()
 }
 const sourceKeys: Record<string, MessageKey> = {
   disabled: 'usage_source_disabled',
@@ -59,25 +79,18 @@ const sourceIssues = computed(() => {
   }
   return [...messages]
 })
-// zero unpriced/incomplete records is not a warning: only actual gaps and
-// unavailable sources produce a message
 const incompleteText = computed(() => {
   if (!report.value) return ''
   const parts = []
-  if (report.value.unpricedRecords || report.value.incompleteRecords)
-    parts.push(
-      t('usage_partial', {
-        unpriced: report.value.unpricedRecords,
-        incomplete: report.value.incompleteRecords,
-      })
-    )
+  const incompleteRecords = records.value.filter(
+    record => record.completeness !== 'complete'
+  ).length
+  if (incompleteRecords)
+    parts.push(t('usage_incomplete_records', { count: incompleteRecords }))
   parts.push(...sourceIssues.value)
   return parts.join(' ')
 })
-const records = computed(
-  () =>
-    report.value?.records.filter(r => r.costStatus !== 'not_applicable') ?? []
-)
+const records = computed(() => report.value?.records ?? [])
 const groups = computed(() => {
   const values = new Map<
     string,
@@ -85,7 +98,7 @@ const groups = computed(() => {
       feature: string
       model: string
       provider: string
-      costs: Record<string, string>
+      metrics: Record<string, bigint>
     }
   >()
   for (const record of records.value) {
@@ -94,13 +107,10 @@ const groups = computed(() => {
       feature: record.feature,
       model: record.model,
       provider: record.provider,
-      costs: {},
+      metrics: {},
     }
-    for (const line of record.costs)
-      group.costs[line.rate.currency] = String(
-        BigInt(group.costs[line.rate.currency] ?? '0') +
-          BigInt(line.amountNanos)
-      )
+    for (const [metric, quantity] of Object.entries(record.measurements))
+      group.metrics[metric] = (group.metrics[metric] ?? 0n) + BigInt(quantity)
     values.set(key, group)
   }
   return [...values.entries()]
@@ -111,7 +121,6 @@ const participantGroups = computed(() => {
     {
       participantId: string
       measurements: Record<string, bigint>
-      costs: Record<string, bigint>
     }
   >()
   for (const record of records.value) {
@@ -119,16 +128,10 @@ const participantGroups = computed(() => {
     const group = values.get(participantId) ?? {
       participantId,
       measurements: {},
-      costs: {},
     }
     for (const [metric, quantity] of Object.entries(record.measurements)) {
       group.measurements[metric] =
         (group.measurements[metric] ?? 0n) + BigInt(quantity)
-    }
-    for (const cost of record.costs) {
-      const currency = cost.rate.currency
-      group.costs[currency] =
-        (group.costs[currency] ?? 0n) + BigInt(cost.amountNanos)
     }
     values.set(participantId, group)
   }
@@ -194,28 +197,23 @@ onUnmounted(() => {
     <p v-if="error" class="mt-2 text-danger" data-testid="usage-error">{{ errorText(error) }}</p>
     <div v-if="report" class="mt-2 flex flex-col gap-2">
       <div class="flex items-start justify-between gap-3">
-        <p class="text-muted">{{ t('usage_cost_note') }}</p>
+        <p class="text-muted">{{ t('usage_units_note') }}</p>
         <button class="shrink-0 text-xs text-muted underline underline-offset-2" data-testid="usage-refresh" @click="refresh">{{ t('refresh') }}</button>
       </div>
-      <p v-if="Object.keys(report.standardCostNanos).length" data-testid="usage-total">
-        <span v-for="(value, currency) in report.standardCostNanos" :key="currency" class="mr-3 font-medium">{{ amount(value, currency) }}</span>
-      </p>
-      <p v-else class="text-muted" data-testid="usage-unpriced">{{ t('usage_no_priced_data') }}</p>
       <p v-if="incompleteText" class="text-amber-600" data-testid="usage-incomplete">{{ incompleteText }}</p>
+      <p v-if="!groups.length" class="text-muted" data-testid="usage-empty">{{ t('usage_empty') }}</p>
       <div v-for="[key, group] in groups" :key="key" class="flex flex-wrap justify-between gap-2 border-t border-line pt-2" data-testid="usage-feature">
         <span>{{ featureName(group.feature) }} · {{ group.model || group.provider }}</span>
-        <span v-for="(value, currency) in group.costs" :key="currency">{{ amount(value, currency) }}</span>
-        <span v-if="!Object.keys(group.costs).length" class="text-muted">{{ t('usage_unpriced') }}</span>
+        <span v-for="(quantity, metric) in group.metrics" :key="metric" class="text-xs text-muted">
+          {{ metricLabel(metric) }} · {{ metricValue(metric, quantity) }}
+        </span>
       </div>
       <details v-if="participantGroups.length" class="border-t border-line pt-2" data-testid="usage-participants">
         <summary class="cursor-pointer font-medium">{{ t('usage_participant') }}</summary>
         <div v-for="group in participantGroups" :key="group.participantId" class="border-t border-line py-2" data-testid="usage-participant-row">
           <p class="break-all text-xs text-muted">{{ group.participantId || t('usage_unattributed') }}</p>
           <p v-for="(quantity, metric) in group.measurements" :key="metric" class="text-xs">
-            {{ metric }} · {{ quantity.toLocaleString() }}
-          </p>
-          <p v-for="(cost, currency) in group.costs" :key="currency" class="text-xs font-medium">
-            {{ amount(cost.toString(), currency) }}
+            {{ metricLabel(metric) }} · {{ metricValue(metric, quantity) }}
           </p>
         </div>
       </details>
@@ -226,19 +224,17 @@ onUnmounted(() => {
       <details v-for="record in records.slice(0, 100)" :key="record.id" class="border-t border-line pt-2" data-testid="usage-record">
         <summary class="cursor-pointer" data-testid="usage-record-toggle">
           {{ featureName(record.feature) }} · {{ record.model || record.provider }}
-          <span v-for="(cost, index) in record.costs" :key="index" class="ml-2">{{ amount(cost.amountNanos, cost.rate.currency) }}</span>
-          <span v-if="!record.costs.length" class="ml-2 text-muted">{{ t('usage_unpriced') }}</span>
+          <span v-for="(quantity, metric) in record.measurements" :key="metric" class="ml-2 text-xs text-muted">
+            {{ metricLabel(metric) }}: {{ metricValue(metric, BigInt(quantity)) }}
+          </span>
         </summary>
         <p v-if="record.context.participantId" class="mt-1 break-all text-xs text-muted">{{ t('usage_participant') }}: {{ record.context.participantId }}</p>
         <p class="text-xs text-muted">{{ record.context.purpose }} · {{ record.status }} · {{ record.completeness }}</p>
         <dl class="mt-1 grid grid-cols-2 gap-x-3 text-xs">
-          <template v-for="(quantity, metric) in record.measurements" :key="metric"><dt class="break-all text-muted">{{ metric }}</dt><dd>{{ quantity.toLocaleString() }}</dd></template>
+          <template v-for="(quantity, metric) in record.measurements" :key="metric"><dt class="break-all text-muted">{{ metricLabel(metric) }}</dt><dd>{{ metricValue(metric, BigInt(quantity)) }}</dd></template>
         </dl>
         <p v-for="path in record.paths ?? []" :key="path.id" class="text-xs text-muted">
           ICE {{ path.localType }} / {{ path.remoteType }} · {{ path.protocol }} · ↓ {{ path.egressBytes.toLocaleString() }} B · ↑ {{ path.ingressBytes.toLocaleString() }} B
-        </p>
-        <p v-for="(cost, index) in record.costs" :key="index" class="mt-1 break-all text-xs text-muted">
-          {{ cost.rate.id }}: {{ cost.quantity }} / {{ cost.rate.unitQuantity }} × {{ amount(String(cost.rate.unitCostNanos), cost.rate.currency) }}
         </p>
       </details>
       </template>
