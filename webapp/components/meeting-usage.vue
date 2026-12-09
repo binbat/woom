@@ -198,7 +198,7 @@ onUnmounted(() => {
     <div v-if="report" class="mt-2 flex flex-col gap-2">
       <div class="flex items-start justify-between gap-3">
         <p class="text-muted">{{ t('usage_units_note') }}</p>
-        <button class="shrink-0 text-xs text-muted underline underline-offset-2" data-testid="usage-refresh" @click="refresh">{{ t('refresh') }}</button>
+        <button class="icon-btn h-8 w-auto shrink-0 px-2.5 text-xs" data-testid="usage-refresh" @click="refresh">{{ t('refresh') }}</button>
       </div>
       <p v-if="incompleteText" class="text-amber-600" data-testid="usage-incomplete">{{ incompleteText }}</p>
       <p v-if="!groups.length" class="text-muted" data-testid="usage-empty">{{ t('usage_empty') }}</p>
