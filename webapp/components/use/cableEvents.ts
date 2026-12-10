@@ -22,6 +22,7 @@
 import { WHEPClient } from 'whip-whep/whep'
 import { type RoomEvent, token } from '../../lib/api'
 import { log } from '../../lib/log'
+import { hasWebRtc } from '../../lib/util'
 
 const RECONNECT_BASE_MS = 500
 const RECONNECT_MAX_MS = 10_000
@@ -106,7 +107,7 @@ export default function connectCableEvents(
     window.clearTimeout(retry)
     retry = undefined
     if (previous) await cleanupSession(previous)
-    if (closed || !isCurrent()) return
+    if (closed || !isCurrent() || !hasWebRtc()) return
 
     const pc = new RTCPeerConnection()
     // m=application must be in the WHEP offer: create the channel first

@@ -11,7 +11,7 @@ const props = defineProps<{
   streamId: string
   connStatus: string
   userStatus: UserStatus
-  restart: () => Promise<void>
+  restart?: () => Promise<void>
 }>()
 
 const open = ref(false)
@@ -171,7 +171,7 @@ onUnmounted(() => {
             </details>
           </div>
 
-          <footer class="shrink-0 border-t border-line p-4">
+          <footer v-if="restart" class="shrink-0 border-t border-line p-4">
             <button
               type="button"
               class="w-full rounded-lg bg-control px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-control-hover"

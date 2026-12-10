@@ -13,6 +13,10 @@ function delSplitSymbol(str: string, symbol = '-'): string {
   return str.replaceAll(symbol, '')
 }
 
+function hasWebRtc(): boolean {
+  return typeof RTCPeerConnection === 'function'
+}
+
 const isFullscreenSupported =
   typeof document.exitFullscreen === 'function' &&
   typeof document.body.requestFullscreen === 'function'
@@ -30,6 +34,7 @@ const isScreenShareSupported = !isMobile
 export {
   addSplitSymbol,
   delSplitSymbol,
+  hasWebRtc,
   isFullscreenSupported,
   isMobile,
   isPictureInPictureSupported,

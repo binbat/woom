@@ -3,6 +3,7 @@ import { WHEPClient } from 'whip-whep/whep'
 import { type Stream, StreamState, token } from '../../lib/api'
 import { log } from '../../lib/log'
 import { type RtpSample, sampleRtp } from '../../lib/rtp'
+import { hasWebRtc } from '../../lib/util'
 import { Context, type Data, event } from './whxp'
 
 interface WHEPData extends Data {
@@ -239,6 +240,10 @@ export class WHEPContext extends Context {
   }
 
   start(force = false): Promise<void> {
+    if (!hasWebRtc()) {
+      this.setFailedState()
+      return Promise.resolve()
+    }
     if (!force && this.wantsRunning && (this.session || this.startOperation)) {
       return this.startOperation?.promise || Promise.resolve()
     }

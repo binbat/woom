@@ -16,6 +16,7 @@ import {
   setStorageMeeting,
   setStorageStream,
 } from '../lib/storage'
+import { hasWebRtc } from '../lib/util'
 import { adminMode, meetingId } from '../store/atoms'
 import AiModels from './ai-models.vue'
 import Records from './records.vue'
@@ -23,6 +24,7 @@ import Settings from './settings.vue'
 import SvgChevron from './svg/chevron.vue'
 import SvgSetting from './svg/setting.vue'
 
+const webrtcAvailable = hasWebRtc()
 const tmpId = ref<string>('')
 // room id from the URL path only: the records section must never appear on
 // the bare welcome page, not even for an id typed into the input
@@ -102,9 +104,10 @@ onMounted(() => {
 
 <template>
   <div class="panel w-full max-w-2xl p-6 sm:p-8 flex flex-col gap-5">
+    <p v-if="!webrtcAvailable" role="alert" class="text-center text-sm text-danger" data-testid="unsupported-browser">{{ t('unsupported_browser') }}</p>
     <div class="flex flex-wrap items-stretch justify-center gap-3">
       <div class="inline-flex shrink-0 rounded-xl" :class="{ 'shadow-lg shadow-indigo-950/40': !tmpId }">
-        <button class="btn-primary shadow-none" :class="{ 'rounded-r-none': !tmpId }" data-testid="new-meeting" :disabled="!!tmpId || creating" @click="newMeeting()">{{ t('new_meeting') }}</button>
+        <button class="btn-primary shadow-none" :class="{ 'rounded-r-none': !tmpId }" data-testid="new-meeting" :disabled="!webrtcAvailable || !!tmpId || creating" @click="newMeeting()">{{ t('new_meeting') }}</button>
         <button
           v-if="!tmpId"
           class="inline-flex items-center justify-center gap-1 rounded-r-xl border-l border-indigo-400/40 bg-indigo-600 px-3 text-white transition-colors hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-300 disabled:pointer-events-none disabled:bg-slate-600"
@@ -112,7 +115,7 @@ onMounted(() => {
           :title="t('ai_create_options')"
           :aria-expanded="showAi"
           aria-controls="create-ai-options"
-          :disabled="creating"
+          :disabled="!webrtcAvailable || creating"
           data-testid="create-ai-toggle"
           @click="toggleAi"
         >
@@ -127,7 +130,7 @@ onMounted(() => {
         data-testid="meeting-id-input"
         maxlength="11"
       />
-      <button class="btn-primary" data-testid="join-meeting" :disabled="!tmpId" @click="joinMeeting()">{{ t('join') }}</button>
+      <button class="btn-primary" data-testid="join-meeting" :disabled="!webrtcAvailable || !tmpId" @click="joinMeeting()">{{ t('join') }}</button>
       <button class="icon-btn" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true"><SvgSetting /></button>
     </div>
     <div v-if="showAi && !tmpId" id="create-ai-options" class="rounded-xl border border-line bg-control p-4 sm:p-5" data-testid="create-ai-options">

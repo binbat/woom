@@ -153,7 +153,11 @@ const updateDeviceList = async () => {
         /* permission can be granted later from the device controls */
       }
     }
-    if (whip.value.currentDeviceVideo === deviceNone.deviceId && videos[0]) {
+    if (
+      !whip.value.videoUnavailable &&
+      whip.value.currentDeviceVideo === deviceNone.deviceId &&
+      videos[0]
+    ) {
       try {
         await whip.value.setCurrentDeviceVideo(videos[0].deviceId)
       } catch {
@@ -267,15 +271,17 @@ const toggleEnableScreen = async () => {
 
 const canShareScreen = computed(
   () =>
-    whip.value.userStatus.screen ||
-    (isScreenShareSupported &&
-      (!roomInfo.value.presenter ||
-        roomInfo.value.presenter === props.streamId))
+    !whip.value.videoUnavailable &&
+    (whip.value.userStatus.screen ||
+      (isScreenShareSupported &&
+        (!roomInfo.value.presenter ||
+          roomInfo.value.presenter === props.streamId)))
 )
 
 const showCameraSwitch = computed(
   () =>
     isMobile &&
+    !whip.value.videoUnavailable &&
     whip.value.currentDeviceVideo !== deviceNone.deviceId &&
     !whip.value.userStatus.screen
 )
@@ -403,7 +409,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     </div>
 
     <div class="control-group max-md:border-0 max-md:bg-transparent max-md:p-0">
-      <button class="icon-btn" :aria-label="t('toggle_camera')" data-testid="toggle-video" :data-active="whip.userStatus.video ? 'true' : 'false'" :disabled="loadingVideo" @click="onToggleVideo">
+      <button class="icon-btn" :aria-label="t('toggle_camera')" data-testid="toggle-video" :data-active="whip.userStatus.video ? 'true' : 'false'" :disabled="loadingVideo || whip.videoUnavailable" @click="onToggleVideo">
         <Loading v-if="loadingVideo" />
         <SvgVideo v-else />
       </button>
@@ -416,7 +422,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="whip.currentDeviceVideo"
           data-testid="video-select"
-          :disabled="loadingVideo"
+          :disabled="loadingVideo || whip.videoUnavailable"
           @change="onChangedDeviceVideo(selectValue($event))"
         >
           <option v-for="device in deviceVideo" :key="device.deviceId" :value="device.deviceId">{{ device.deviceId === 'none' ? t('none') : device.deviceId === 'screen' ? t('screen') : device.label }}</option>
