@@ -1,7 +1,8 @@
 import { expect, type Page, test } from '@playwright/test'
 import type { WHEPContext } from '../../webapp/components/use/whep'
+import { expectVideoPlaying } from '../helper'
 
-type Mode = 'playing' | 'muted' | 'rejected' | 'failed'
+type Mode = 'playing' | 'muted' | 'no-media' | 'rejected' | 'failed'
 
 declare global {
   interface Window {
@@ -9,10 +10,15 @@ declare global {
       context: WHEPContext
       clients: RTCPeerConnection[]
       servers: RTCPeerConnection[]
+      media: MediaStream
       requests: number[]
       logs: { event: string; data?: Record<string, unknown> }[]
       nativeStats: () => Promise<RTCStatsReport>
       mode: Mode
+      playback: {
+        rebindingAttempts: number
+        video?: HTMLVideoElement
+      }
     }
   }
 }
@@ -45,9 +51,11 @@ async function setup(page: Page, mode: Mode) {
       context,
       clients,
       servers,
+      media,
       mode,
       requests: [],
       logs: [],
+      playback: { rebindingAttempts: 0 },
       nativeStats: () =>
         NativePeer.prototype.getStats.call(clients[clients.length - 1]),
     }
@@ -83,7 +91,10 @@ async function setup(page: Page, mode: Mode) {
           transceiver.direction = 'inactive'
         } else {
           transceiver.direction = 'sendonly'
-          if (kind !== 'video' || window.rtc.mode === 'playing') {
+          if (
+            window.rtc.mode !== 'no-media' &&
+            (kind === 'audio' || window.rtc.mode === 'playing')
+          ) {
             await transceiver.sender.replaceTrack(
               media.getTracks().find(track => track.kind === kind) ?? null
             )
@@ -119,22 +130,105 @@ async function setup(page: Page, mode: Mode) {
     .toBe(mode === 'failed' ? 'failed' : 'connected')
 }
 
-async function audioPackets(page: Page) {
-  return page.evaluate(async () => {
+async function rtpPackets(page: Page, kind: 'audio' | 'video') {
+  return page.evaluate(async kind => {
     let packets = 0
     const stats = await window.rtc.nativeStats()
     stats.forEach(stat => {
-      if (stat.type === 'inbound-rtp' && stat.kind === 'audio')
+      if (stat.type === 'inbound-rtp' && stat.kind === kind)
         packets += stat.packetsReceived
     })
     return packets
-  })
+  }, kind)
 }
 
 async function tickWithAudio(page: Page) {
-  const before = await audioPackets(page)
-  await expect.poll(() => audioPackets(page)).toBeGreaterThan(before)
+  const before = await rtpPackets(page, 'audio')
+  await expect.poll(() => rtpPackets(page, 'audio')).toBeGreaterThan(before)
   await page.evaluate(() => window.rtc.context.run())
+}
+
+async function attachPlaybackElement(page: Page) {
+  await page.evaluate(() => {
+    const { context, playback } = window.rtc
+    const video = document.createElement('video')
+    video.autoplay = true
+    video.muted = true
+    video.playsInline = true
+    video.dataset.testid = 'screen-playback'
+    video.srcObject = new MediaStream(context.stream.getVideoTracks())
+    const source = Object.getOwnPropertyDescriptor(
+      HTMLMediaElement.prototype,
+      'srcObject'
+    )
+    Object.defineProperty(video, 'srcObject', {
+      get: () => source?.get?.call(video),
+      set: (value: MediaProvider | null) => {
+        if (value === null) playback.rebindingAttempts++
+        source?.set?.call(video, value)
+      },
+    })
+    document.body.append(video)
+    playback.video = video
+    context.setPlaybackElement(video)
+  })
+  await expectVideoPlaying(page.getByTestId('screen-playback'))
+}
+
+async function freezePlayback(
+  page: Page,
+  receiveCompleteFrames: boolean,
+  persistAcrossReconnect = false
+) {
+  await page.evaluate(
+    async ({ receiveCompleteFrames, persistAcrossReconnect }) => {
+      const { clients, context, nativeStats, playback } = window.rtc
+      const video = playback.video
+      if (!video) throw new Error('Playback element is missing')
+      context.setRemoteStatus({ ...context.remoteStatus, screen: true })
+      Object.defineProperty(video, 'currentTime', {
+        configurable: true,
+        value: video.currentTime,
+      })
+      const quality = video.getVideoPlaybackQuality()
+      Object.defineProperty(video, 'getVideoPlaybackQuality', {
+        configurable: true,
+        value: () => quality,
+      })
+      const frozen = await nativeStats()
+      const client = persistAcrossReconnect
+        ? (Object.getPrototypeOf(clients[0]) as RTCPeerConnection)
+        : clients[0]
+      client.getStats = async () => {
+        const stats = await nativeStats()
+        const samples = new Map()
+        stats.forEach((stat, id) => {
+          const baseline = frozen.get(id)
+          samples.set(
+            id,
+            stat.type === 'inbound-rtp' && stat.kind === 'video'
+              ? {
+                  ...stat,
+                  framesDecoded: baseline?.framesDecoded ?? 0,
+                  framesReceived: receiveCompleteFrames
+                    ? stat.framesReceived
+                    : baseline?.framesReceived,
+                }
+              : stat
+          )
+        })
+        return samples as RTCStatsReport
+      }
+    },
+    { receiveCompleteFrames, persistAcrossReconnect }
+  )
+}
+
+async function runPlaybackChecks(page: Page, start: number, ticks: number) {
+  for (let tick = 1; tick <= ticks; tick++) {
+    await page.clock.setFixedTime(start + tick * 5_000)
+    await tickWithAudio(page)
+  }
 }
 
 test('publisher prefers H264 and retains supported codecs in its actual SDP offer', async ({
@@ -179,14 +273,14 @@ for (const mode of ['muted', 'rejected'] as const) {
     const audioTrack = await page.evaluate(
       () => window.rtc.context.stream.getAudioTracks()[0].id
     )
-    await tickWithAudio(page)
-    await tickWithAudio(page)
+    const start = Date.now()
+    await runPlaybackChecks(page, start, 3)
     expect(
       await page.evaluate(() => window.rtc.context.export().playbackIssue)
     ).toBe('video')
     // Repeated checks used to replace the complete WHEP connection every
     // other tick. Verify native RTP still arrives and the audio track survives.
-    for (let i = 0; i < 8; i++) await tickWithAudio(page)
+    await runPlaybackChecks(page, start + 15_000, 8)
     expect(await page.evaluate(() => window.rtc.requests.length)).toBe(1)
     expect(
       await page.evaluate(() => ({
@@ -210,9 +304,7 @@ for (const unavailable of ['empty', 'failed'] as const) {
         return new Map() as RTCStatsReport
       }
     }, unavailable)
-    for (let i = 0; i < 5; i++) {
-      await page.evaluate(() => window.rtc.context.run())
-    }
+    await runPlaybackChecks(page, Date.now(), 5)
     expect(await page.evaluate(() => window.rtc.requests.length)).toBe(1)
     expect(
       await page.evaluate(() => window.rtc.context.export().playbackIssue)
@@ -260,8 +352,8 @@ test('a decoder stall is detected even when the video track is unmuted', async (
       return frozen as RTCStatsReport
     }
   })
-  await tickWithAudio(page)
-  await tickWithAudio(page)
+  const start = Date.now()
+  await runPlaybackChecks(page, start, 3)
   expect(
     await page.evaluate(() => window.rtc.context.export().playbackIssue)
   ).toBe('video')
@@ -293,6 +385,157 @@ test('a decoder stall is detected even when the video track is unmuted', async (
     ])
   )
   expect(JSON.stringify(logs)).not.toMatch(/a=ice-|a=candidate|v=0|Bearer /)
+})
+
+test('a static screen with incoming RTP keeps the current subscription', async ({
+  page,
+}) => {
+  await setup(page, 'playing')
+  await attachPlaybackElement(page)
+  await freezePlayback(page, false)
+  const packets = await rtpPackets(page, 'video')
+  await tickWithAudio(page)
+  await runPlaybackChecks(page, Date.now(), 9)
+  expect(await rtpPackets(page, 'video')).toBeGreaterThan(packets)
+  expect(
+    await page.evaluate(() => ({
+      issue: window.rtc.context.export().playbackIssue,
+      rebinds: window.rtc.playback.rebindingAttempts,
+      requests: window.rtc.requests.length,
+    }))
+  ).toEqual({ issue: undefined, rebinds: 0, requests: 1 })
+})
+
+test('a frozen screen rebinds video while the same audio connection keeps playing', async ({
+  page,
+}) => {
+  await setup(page, 'playing')
+  await attachPlaybackElement(page)
+  await freezePlayback(page, true)
+  const originalAudio = await page.evaluate(
+    () => window.rtc.context.stream.getAudioTracks()[0].id
+  )
+  await tickWithAudio(page)
+  const start = Date.now()
+  await runPlaybackChecks(page, start, 3)
+  const stalled = await page.evaluate(() => ({
+    issue: window.rtc.context.export().playbackIssue,
+    rebinds: window.rtc.playback.rebindingAttempts,
+    requests: window.rtc.requests.length,
+  }))
+  expect(stalled.issue).toBe('video')
+  expect(stalled.rebinds).toBeGreaterThan(0)
+  expect(stalled.requests).toBe(1)
+
+  // The delayed keyframe restores decoder progress before the video element
+  // moves again. Keep the warning visible until the viewer can see playback.
+  await page.evaluate(() => {
+    window.rtc.clients[0].getStats = window.rtc.nativeStats
+  })
+  await runPlaybackChecks(page, start + 15_000, 1)
+  expect(
+    await page.evaluate(() => window.rtc.context.export().playbackIssue)
+  ).toBe('video')
+
+  await page.evaluate(() => {
+    const { video } = window.rtc.playback
+    if (!video) throw new Error('Playback element is missing')
+    Reflect.deleteProperty(video, 'currentTime')
+    Reflect.deleteProperty(video, 'getVideoPlaybackQuality')
+  })
+  await expectVideoPlaying(page.getByTestId('screen-playback'))
+  await runPlaybackChecks(page, start + 20_000, 1)
+  expect(
+    await page.evaluate(() => ({
+      issue: window.rtc.context.export().playbackIssue,
+      audio: window.rtc.context.stream.getAudioTracks()[0].id,
+      audioState: window.rtc.context.stream.getAudioTracks()[0].readyState,
+      connection: window.rtc.clients[0].connectionState,
+      requests: window.rtc.requests.length,
+    }))
+  ).toEqual({
+    issue: undefined,
+    audio: originalAudio,
+    audioState: 'live',
+    connection: 'connected',
+    requests: 1,
+  })
+})
+
+test('recovering a paused video restores advancing playback without replacing audio', async ({
+  page,
+}) => {
+  await setup(page, 'playing')
+  await attachPlaybackElement(page)
+  const audio = await page.evaluate(() => {
+    const { context, playback } = window.rtc
+    playback.video?.pause()
+    return context.stream.getAudioTracks()[0].id
+  })
+  const start = Date.now()
+  await runPlaybackChecks(page, start, 3)
+  await expectVideoPlaying(page.getByTestId('screen-playback'))
+  await runPlaybackChecks(page, start + 15_000, 2)
+  expect(
+    await page.evaluate(() => ({
+      issue: window.rtc.context.export().playbackIssue,
+      rebinds: window.rtc.playback.rebindingAttempts,
+      audio: window.rtc.context.stream.getAudioTracks()[0].id,
+      requests: window.rtc.requests.length,
+    }))
+  ).toEqual({ issue: undefined, rebinds: 1, audio, requests: 1 })
+})
+
+test('a persistent screen stall triggers only one full reconnect with healthy audio', async ({
+  page,
+}) => {
+  await setup(page, 'playing')
+  await attachPlaybackElement(page)
+  await freezePlayback(page, true, true)
+  const start = Date.now()
+  await runPlaybackChecks(page, start, 5)
+  expect(await page.evaluate(() => window.rtc.requests.length)).toBe(1)
+
+  for (let offset = 30_000; offset <= 45_000; offset += 5_000) {
+    if ((await page.evaluate(() => window.rtc.requests.length)) === 2) break
+    await runPlaybackChecks(page, start + offset - 5_000, 1)
+    await page.evaluate(() => window.rtc.context.start())
+  }
+  await expect
+    .poll(() => page.evaluate(() => window.rtc.requests.length))
+    .toBe(2)
+  await expect
+    .poll(() => page.evaluate(() => window.rtc.context.userStatus.state))
+    .toBe('connected')
+  await runPlaybackChecks(page, start + 45_000, 12)
+  expect(await page.evaluate(() => window.rtc.requests.length)).toBe(2)
+  expect(
+    await page.evaluate(() => window.rtc.context.export().playbackIssue)
+  ).toBe('video')
+})
+
+test('a hidden screen does not report a playback stall or reconnect', async ({
+  page,
+}) => {
+  await setup(page, 'playing')
+  await attachPlaybackElement(page)
+  await freezePlayback(page, true)
+  await page.evaluate(() => {
+    const { context, playback } = window.rtc
+    playback.video?.remove()
+    context.setPlaybackElement(null)
+  })
+  await runPlaybackChecks(page, Date.now(), 9)
+  const state = await page.evaluate(() => {
+    window.dispatchEvent(new Event('beforeunload'))
+    const { context, logs, requests } = window.rtc
+    return {
+      issue: context.export().playbackIssue,
+      requests: requests.length,
+      stall: logs.find(entry => entry.event === 'whep_video_unavailable'),
+    }
+  })
+  expect(state).toEqual({ issue: undefined, requests: 1, stall: undefined })
 })
 
 test('permanent signaling failures back off, stop, and allow manual retry', async ({
@@ -364,17 +607,11 @@ test('stopping during a pending stats sample cannot restart or update the client
 test('connected sessions with no decodable media share a bounded retry budget', async ({
   page,
 }) => {
-  await setup(page, 'playing')
-  await page.evaluate(() => {
-    RTCPeerConnection.prototype.getStats = async () =>
-      new Map([
-        ['audio', { type: 'inbound-rtp', kind: 'audio', packetsReceived: 0 }],
-        ['video', { type: 'inbound-rtp', kind: 'video', framesDecoded: 0 }],
-      ]) as unknown as RTCStatsReport
-  })
+  await setup(page, 'no-media')
   const epoch = Date.now()
   for (const offset of [
-    0, 5_000, 6_000, 10_000, 15_000, 16_000, 35_000, 36_000, 75_000, 3_600_000,
+    0, 5_000, 10_000, 15_000, 20_000, 25_000, 30_000, 35_000, 40_000, 45_000,
+    50_000, 60_000, 3_600_000,
   ]) {
     await page.clock.setFixedTime(epoch + offset)
     await page.evaluate(async () => {
@@ -392,8 +629,22 @@ test('connected sessions with no decodable media share a bounded retry budget', 
 
   // Merely reaching "connected" must not replenish retries. Sustained real
   // media progress does, so a later, unrelated transport failure can recover.
-  await page.evaluate(() => {
-    delete (RTCPeerConnection.prototype as Partial<RTCPeerConnection>).getStats
+  await page.evaluate(async () => {
+    const { media, servers } = window.rtc
+    window.rtc.mode = 'playing'
+    await Promise.all(
+      servers
+        .at(-1)
+        ?.getTransceivers()
+        .map(transceiver =>
+          transceiver.sender.replaceTrack(
+            media
+              .getTracks()
+              .find(track => track.kind === transceiver.receiver.track.kind) ??
+              null
+          )
+        ) ?? []
+    )
   })
   await page.clock.setFixedTime(epoch + 3_601_000)
   await tickWithAudio(page)
@@ -421,7 +672,7 @@ test('the video warning offers a working manual reconnect', async ({
     mountPlayer()
   }, `/@fs${process.cwd()}/tests/webrtc/fixture.ts`)
   await expect(page.getByTestId('remote-playback-issue')).toBeVisible({
-    timeout: 20_000,
+    timeout: 25_000,
   })
   expect(await page.evaluate(() => window.rtc.requests.length)).toBe(2)
   await page.evaluate(() => {
@@ -433,6 +684,5 @@ test('the video warning offers a working manual reconnect', async ({
     .poll(() => page.evaluate(() => window.rtc.requests.length))
     .toBe(3)
   // Decode real frames after reconnect; presence alone cannot prove recovery.
-  const { expectVideoPlaying } = await import('../helper')
   await expectVideoPlaying(page.getByTestId('video-remote'))
 })

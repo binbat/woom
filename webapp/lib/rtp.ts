@@ -8,6 +8,8 @@ export interface RtpSample {
   packets: number
   bytes: number
   frames?: number
+  framesReceived?: number
+  keyFramesDecoded?: number
 }
 
 export async function sampleRtp(pc: RTCPeerConnection): Promise<RtpSample[]> {
@@ -25,6 +27,8 @@ export async function sampleRtp(pc: RTCPeerConnection): Promise<RtpSample[]> {
       packets: (inbound ? stat.packetsReceived : stat.packetsSent) ?? 0,
       bytes: (inbound ? stat.bytesReceived : stat.bytesSent) ?? 0,
       frames: inbound ? stat.framesDecoded : stat.framesEncoded,
+      framesReceived: inbound ? stat.framesReceived : undefined,
+      keyFramesDecoded: inbound ? stat.keyFramesDecoded : undefined,
     })
   })
   return samples

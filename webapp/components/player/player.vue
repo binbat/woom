@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  onUnmounted,
+  ref,
+  watch,
+} from 'vue'
 import { t } from '../../lib/i18n'
 import {
   isFullscreenSupported,
@@ -26,6 +33,9 @@ const props = defineProps<{
   name?: string
   showAvatarName?: boolean
   disabledTip?: string
+}>()
+const emit = defineEmits<{
+  playbackElement: [element: HTMLVideoElement | undefined]
 }>()
 
 const refVideo = ref<HTMLVideoElement>()
@@ -173,6 +183,7 @@ const applyStream = () => {
 onMounted(() => {
   setupAudio()
   applyStream()
+  emit('playbackElement', refVideo.value)
 })
 watch(
   [
@@ -186,6 +197,7 @@ watch(
   setupAudio
 )
 watch(videoTrack, applyStream)
+onBeforeUnmount(() => emit('playbackElement', undefined))
 onUnmounted(() => {
   teardownAudio()
   if (refVideo.value) refVideo.value.srcObject = null
