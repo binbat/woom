@@ -1,4 +1,10 @@
-import { devices, expect, type Page, test } from '@playwright/test'
+import {
+  devices,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from '@playwright/test'
 import {
   createMeeting,
   expectVideoPlaying,
@@ -712,6 +718,96 @@ test.describe('device and media lifecycle', () => {
     await page.getByTestId('screen-resolution').selectOption('1080')
     await expect(toggle).toHaveAttribute('data-active', 'true')
     await expect(toggle).toBeEnabled()
+  })
+
+  test('camera playback returns on both sides after repeated screen shares', async ({
+    browser,
+  }) => {
+    const aliceContext = await browser.newContext()
+    const bobContext = await browser.newContext()
+    const alice = await aliceContext.newPage()
+    const bob = await bobContext.newPage()
+    const aspectRatio = (video: Locator) =>
+      video.evaluate((el: HTMLVideoElement) => el.videoWidth / el.videoHeight)
+    const expectSourcePlaying = async (video: Locator, ratio: number) => {
+      await expect.poll(() => aspectRatio(video)).toBeCloseTo(ratio, 1)
+      await expectVideoPlaying(video)
+    }
+
+    try {
+      // Give the screen and camera distinct shapes so lingering frames from
+      // the previous source cannot satisfy a playback assertion.
+      await alice.addInitScript(() => {
+        navigator.mediaDevices.getDisplayMedia = async () => {
+          const canvas = document.createElement('canvas')
+          canvas.width = 640
+          canvas.height = 360
+          const context = canvas.getContext('2d')
+          if (!context) throw new Error('Missing canvas context')
+          const stream = canvas.captureStream(20)
+          const [track] = stream.getVideoTracks()
+          let position = 0
+          const interval = setInterval(() => {
+            if (track.readyState === 'ended') {
+              clearInterval(interval)
+              return
+            }
+            context.clearRect(0, 0, canvas.width, canvas.height)
+            context.fillRect(position, 0, 80, canvas.height)
+            position = (position + 8) % canvas.width
+          }, 50)
+          return stream
+        }
+      })
+      const roomId = await createMeeting(alice)
+      await joinRoom(alice, 'Alice')
+      await joinMeetingFromWelcome(bob, roomId)
+      await joinRoom(bob, 'Bob')
+
+      const aliceCamera = alice
+        .getByTestId('video-grid')
+        .getByTestId('video-self')
+      const bobCamera = bob
+        .getByTestId('video-grid')
+        .getByTestId('video-remote')
+      await Promise.all([
+        expectVideoPlaying(aliceCamera),
+        expectVideoPlaying(bobCamera),
+      ])
+      const cameraRatio = await aspectRatio(aliceCamera)
+      const screenRatio = 16 / 9
+      expect(cameraRatio).not.toBeCloseTo(screenRatio, 1)
+
+      const toggle = alice.getByTestId('toggle-screen')
+      const alicePresentation = alice.getByTestId('presentation-player')
+      const bobPresentation = bob.getByTestId('presentation-player')
+      for (let share = 0; share < 2; share++) {
+        await toggle.click()
+        await Promise.all([
+          expectSourcePlaying(
+            alicePresentation.getByTestId('video-remote'),
+            screenRatio
+          ),
+          expectSourcePlaying(
+            bobPresentation.getByTestId('video-remote'),
+            screenRatio
+          ),
+        ])
+
+        await toggle.click()
+        await Promise.all([
+          expect(alicePresentation).toHaveCount(0),
+          expect(bobPresentation).toHaveCount(0),
+        ])
+        await Promise.all([
+          expectSourcePlaying(aliceCamera, cameraRatio),
+          expectSourcePlaying(bobCamera, cameraRatio),
+        ])
+      }
+    } finally {
+      await aliceContext.close()
+      await bobContext.close()
+    }
   })
 
   // https://github.com/binbat/woom/issues/47

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, watch } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { Stream, StreamState } from '../../lib/api'
 import { t } from '../../lib/i18n'
 import { registerPresentation, unregisterPresentation } from '../../store/atoms'
@@ -17,6 +17,7 @@ const props = defineProps<{
   width: string
   videoEnabled: boolean
   videoOverridden: boolean
+  mainPlaybackElement?: HTMLVideoElement
 }>()
 const emit = defineEmits<{
   toggleVideo: []
@@ -25,6 +26,34 @@ const emit = defineEmits<{
 }>()
 
 const whep = useWhepClient(props.streamId)
+const tilePlaybackElement = shallowRef<HTMLVideoElement>()
+const tileVideoVisible = computed(
+  () =>
+    props.videoEnabled &&
+    props.userStatus.video &&
+    (!props.userStatus.screen || props.showScreen)
+)
+const playbackElement = computed(
+  () =>
+    props.mainPlaybackElement ??
+    (tileVideoVisible.value ? tilePlaybackElement.value : undefined)
+)
+// The Player root positions its overlays. Only video issues follow the video;
+// audio and connection issues stay next to the tile that plays the audio.
+const issueTarget = computed(() =>
+  whep.value.playbackIssue === 'video'
+    ? props.mainPlaybackElement?.parentElement
+    : undefined
+)
+
+watch(
+  playbackElement,
+  element => whep.value.setPlaybackElement(element ?? null),
+  {
+    immediate: true,
+    flush: 'post',
+  }
+)
 
 watch(
   () => whep.value.stream,
@@ -62,6 +91,7 @@ watch(
 // unsubscribe when the tile leaves the visible set: without this the
 // module-level WHEPContext would keep receiving media forever
 onUnmounted(() => {
+  whep.value.setPlaybackElement(undefined)
   whep.value.stop()
   unregisterPresentation(props.streamId)
 })
@@ -93,23 +123,25 @@ watch(
 
 <template>
   <div class="relative flex flex-col" data-testid="video-tile" :data-stream-id="streamId">
-    <Player :stream="whep.stream" :muted="false" :width="width" :audio="userStatus.audio" :video="videoEnabled && userStatus.video && (!userStatus.screen || showScreen)" :self="false" :name="userStatus.name" :show-avatar-name="videoEnabled" :disabled-tip="!videoEnabled && userStatus.video ? t('audio_only') : undefined" />
+    <Player :stream="whep.stream" :muted="false" :width="width" :audio="userStatus.audio" :video="tileVideoVisible" :self="false" :name="userStatus.name" :show-avatar-name="videoEnabled" :disabled-tip="!videoEnabled && userStatus.video ? t('audio_only') : undefined" @playback-element="tilePlaybackElement = $event" />
     <Pin :pinned="pinned" :name="userStatus.name" @toggle="emit('togglePin')" />
     <Detail :stream-id="streamId" :conn-status="whep.connStatus" :user-status="userStatus" :restart="whep.restart" />
-    <div
-      v-if="whep.playbackIssue"
-      role="status"
-      class="absolute inset-x-2 top-12 z-10 rounded-lg bg-black/80 p-2 text-center text-xs text-white"
-      data-testid="remote-playback-issue"
-    >
-      <p>{{ t(whep.playbackIssue === 'video' ? 'remote_video_unavailable' : 'recovery_exhausted') }}</p>
-      <button
-        type="button"
-        class="mt-1 rounded px-2 py-1 underline hover:bg-white/15"
-        data-testid="remote-playback-reconnect"
-        @click="whep.restart"
-      >{{ t('reconnect') }}</button>
-    </div>
+    <Teleport :to="issueTarget" :disabled="!issueTarget">
+      <div
+        v-if="whep.playbackIssue === 'recovery' || (whep.playbackIssue === 'video' && (issueTarget || tileVideoVisible))"
+        role="status"
+        class="absolute inset-x-2 top-12 z-10 rounded-lg bg-black/80 p-2 text-center text-xs text-white"
+        data-testid="remote-playback-issue"
+      >
+        <p>{{ t(whep.playbackIssue === 'video' ? 'remote_video_unavailable' : 'recovery_exhausted') }}</p>
+        <button
+          type="button"
+          class="mt-1 rounded px-2 py-1 underline hover:bg-white/15"
+          data-testid="remote-playback-reconnect"
+          @click="whep.restart"
+        >{{ t('reconnect') }}</button>
+      </div>
+    </Teleport>
     <button
       v-if="userStatus.video && !userStatus.screen && (!videoEnabled || videoOverridden)"
       type="button"

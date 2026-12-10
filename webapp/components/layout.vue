@@ -134,6 +134,7 @@ const focusedStatus = computed(() =>
 const focusedStream = computed(
   () => tileStreams.value[focusedStreamId.value] ?? emptyStream
 )
+const mainPlaybackElement = shallowRef<HTMLVideoElement>()
 const visibleRemoteIds = computed(() => {
   const ids = orderedRemoteIds.value.slice(0, MAX_VISIBLE_TILES - 1)
   const focused = focusedStreamId.value
@@ -249,6 +250,16 @@ const isRemoteVideoEnabled = (id: string) => {
     orderedRemoteIds.value.slice(0, MAX_DEFAULT_VIDEO_TILES - 1).includes(id)
   )
 }
+const focusedVideoEnabled = computed(
+  () =>
+    !!focusedStatus.value?.video &&
+    (focusedStreamId.value === localStreamId ||
+      isRemoteVideoEnabled(focusedStreamId.value))
+)
+const mainPlaybackStreamId = computed(() => {
+  if (showPresentation.value) return presentationStream.value.streamId
+  return focusedVideoEnabled.value ? focusedStreamId.value : ''
+})
 const isRemoteVideoOverridden = (id: string) =>
   videoOverrides.value[id] !== undefined
 const toggleRemoteVideo = (id: string) => {
@@ -656,6 +667,7 @@ onUnmounted(() => {
               width="100%"
               :self="false"
               class="h-auto lg:h-full max-w-full"
+              @playback-element="mainPlaybackElement = $event"
             />
             <Player
               v-else
@@ -664,11 +676,12 @@ onUnmounted(() => {
               :stream="focusedStream"
               :muted="true"
               :audio="focusedStatus?.audio"
-              :video="!!focusedStatus?.video && (focusedStreamId === localStreamId || isRemoteVideoEnabled(focusedStreamId))"
+              :video="focusedVideoEnabled"
               :name="focusedStatus?.name"
               :self="focusedStreamId === localStreamId"
               width="100%"
               class="h-auto lg:h-full max-w-full"
+              @playback-element="mainPlaybackElement = $event"
             />
           </div>
 
@@ -679,7 +692,7 @@ onUnmounted(() => {
             ? 'flex lg:flex-col flex-row gap-3 shrink-0 overflow-auto lg:w-40'
             : 'flex-1 min-h-0 w-full self-center flex flex-wrap items-center justify-center content-center-safe gap-4 overflow-y-auto'" :style="{ maxWidth: showMain ? undefined : galleryLayout.maxWidth }" data-testid="video-grid">
             <WhipPlayer class="shrink-0" :style="{ width: tileWidth }" :stream-id="localStreamId" width="100%" :pinned="pinnedStreamId === localStreamId" :show-screen="!showPresentation" @toggle-pin="togglePin(localStreamId)" @stream-change="setTileStream(localStreamId, $event)" />
-            <WhepPlayer v-for="i in visibleRemoteIds" :key="i" class="shrink-0" :style="{ width: tileWidth }" :stream-id="i" :user-status="remoteUserStatus[i]" width="100%" :video-enabled="isRemoteVideoEnabled(i)" :video-overridden="isRemoteVideoOverridden(i) || focusedStreamId === i" @toggle-video="toggleRemoteVideo(i)" :pinned="pinnedStreamId === i" :show-screen="!showPresentation" @toggle-pin="togglePin(i)" @stream-change="setTileStream(i, $event)" />
+            <WhepPlayer v-for="i in visibleRemoteIds" :key="i" class="shrink-0" :style="{ width: tileWidth }" :stream-id="i" :user-status="remoteUserStatus[i]" width="100%" :video-enabled="isRemoteVideoEnabled(i)" :video-overridden="isRemoteVideoOverridden(i) || focusedStreamId === i" :main-playback-element="mainPlaybackStreamId === i ? mainPlaybackElement : undefined" @toggle-video="toggleRemoteVideo(i)" :pinned="pinnedStreamId === i" :show-screen="!showPresentation" @toggle-pin="togglePin(i)" @stream-change="setTileStream(i, $event)" />
 
             <div v-if="hiddenRemoteIds.length" class="aspect-ratio-[4/3] shrink-0 flex flex-col justify-center items-center rounded-2xl bg-control ring-1 ring-line" :style="{ width: tileWidth }" :title="hiddenRemoteIds.map(i => remoteUserStatus[i].name).join(', ')" data-testid="overflow-tile">
               <p class="text-3xl font-bold text-foreground">+{{ hiddenRemoteIds.length }}</p>
