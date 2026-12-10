@@ -35,9 +35,9 @@ export function log(level: Level, event: string, msg?: string, data?: unknown) {
   if (level === 'error') flush()
 }
 
-function flush() {
-  if (!queue.length || flushing) return
-  flushing = true
+function flush(force = false) {
+  if (!queue.length || (flushing && !force)) return
+  if (!force) flushing = true
   const logs = queue
   queue = []
   fetch('/log', {
@@ -60,13 +60,16 @@ function flush() {
       /* never log the logger's own failure (loop risk) */
     })
     .finally(() => {
-      flushing = false
+      if (!force) {
+        flushing = false
+        if (queue.length) flush()
+      }
     })
 }
 
 const FLUSH_INTERVAL = 5000
 setInterval(flush, FLUSH_INTERVAL)
-window.addEventListener('beforeunload', flush)
+window.addEventListener('beforeunload', () => flush(true))
 
 window.addEventListener('error', e => {
   log('error', 'window_error', e.message, {

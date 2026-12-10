@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test'
+import { devices, expect, type Page, test } from '@playwright/test'
 import {
   createMeeting,
   expectVideoPlaying,
@@ -6,7 +6,177 @@ import {
   joinMeetingFromWelcome,
   joinRoom,
   mockDisplayMedia,
+  openMobileActions,
 } from './helper'
+
+async function mockSwitchableCameras(
+  page: Page,
+  failureMode:
+    | 'first-abort'
+    | 'target-unavailable'
+    | 'restore-fails'
+    | 'permission-denied'
+    | 'unsupported-device-id'
+) {
+  await page.addInitScript(mode => {
+    const mediaDevices = navigator.mediaDevices
+    const originalGetUserMedia = mediaDevices.getUserMedia.bind(mediaDevices)
+    const originalEnumerateDevices =
+      mediaDevices.enumerateDevices.bind(mediaDevices)
+    const state = {
+      backAttempts: 0,
+      backDeviceIdAttempts: 0,
+      backFacingModeAttempts: 0,
+      oldTrackReadyStateOnFirstBack: '',
+      oldTrackReadyStateOnRetry: '',
+      activeCameraTrack: undefined as MediaStreamTrack | undefined,
+      sourceClone: undefined as MediaStreamTrack | undefined,
+      audioTrack: undefined as MediaStreamTrack | undefined,
+      trackReplacements: [] as string[],
+      videoReplacementSettings: [] as {
+        deviceId?: string
+        facingMode?: string
+      }[],
+    }
+    Object.assign(window, { __cameraSwitchTest: state })
+
+    const firstConstraintValue = (
+      constraint: string | string[] | ConstrainDOMStringParameters | undefined
+    ) => {
+      if (typeof constraint === 'string') return constraint
+      if (Array.isArray(constraint)) return constraint[0]
+      return constraint?.exact || constraint?.ideal
+    }
+
+    const originalReplaceTrack = RTCRtpSender.prototype.replaceTrack
+    RTCRtpSender.prototype.replaceTrack = function (track) {
+      if (track) {
+        state.trackReplacements.push(track.kind)
+        if (track.kind === 'video') {
+          const settings = track.getSettings()
+          state.videoReplacementSettings.push({
+            deviceId: settings.deviceId,
+            facingMode: settings.facingMode,
+          })
+        }
+      }
+      return originalReplaceTrack.call(this, track)
+    }
+
+    const originalClone = MediaStreamTrack.prototype.clone
+    MediaStreamTrack.prototype.clone = function () {
+      const track = originalClone.call(this)
+      if (track.kind === 'video') state.sourceClone = track
+      return track
+    }
+
+    mediaDevices.enumerateDevices = async () => {
+      const devices = await originalEnumerateDevices()
+      return [
+        ...devices.filter(device => device.kind !== 'videoinput'),
+        {
+          deviceId: 'camera-front',
+          kind: 'videoinput',
+          label: 'Front Camera',
+          groupId: 'camera-group',
+          toJSON() {
+            return this
+          },
+        },
+        {
+          deviceId: 'camera-back',
+          kind: 'videoinput',
+          label: 'Back Camera',
+          groupId: 'camera-group',
+          toJSON() {
+            return this
+          },
+        },
+      ] as MediaDeviceInfo[]
+    }
+
+    mediaDevices.getUserMedia = async constraints => {
+      const video = constraints?.video
+      const videoConstraints = typeof video === 'object' ? video : undefined
+      const deviceConstraint = videoConstraints?.deviceId
+      const facingConstraint = videoConstraints?.facingMode
+      const requestedDeviceId = firstConstraintValue(deviceConstraint)
+      const requestedFacingMode = firstConstraintValue(facingConstraint)
+      const cameraId =
+        requestedDeviceId ||
+        (requestedFacingMode === 'user' ? 'camera-front' : 'camera-back')
+
+      if (videoConstraints && cameraId === 'camera-back') {
+        state.backAttempts++
+        if (requestedDeviceId) state.backDeviceIdAttempts++
+        if (requestedFacingMode) state.backFacingModeAttempts++
+        if (state.backAttempts === 1) {
+          state.oldTrackReadyStateOnFirstBack =
+            state.sourceClone?.readyState ||
+            state.activeCameraTrack?.readyState ||
+            ''
+        } else if (state.backAttempts === 2) {
+          state.oldTrackReadyStateOnRetry =
+            state.sourceClone?.readyState ||
+            state.activeCameraTrack?.readyState ||
+            ''
+        }
+
+        if (mode === 'first-abort' && state.backAttempts === 1) {
+          throw new DOMException('Timeout starting video source', 'AbortError')
+        }
+        if (mode === 'permission-denied' && state.backAttempts === 1) {
+          throw new DOMException('Permission denied', 'NotAllowedError')
+        }
+        if (mode === 'unsupported-device-id' && requestedDeviceId) {
+          throw new DOMException(
+            'Device selection is unsupported',
+            'OverconstrainedError'
+          )
+        }
+        if (mode === 'target-unavailable' || mode === 'restore-fails') {
+          throw new DOMException('Camera source is busy', 'NotReadableError')
+        }
+      }
+
+      if (
+        mode === 'restore-fails' &&
+        videoConstraints &&
+        cameraId === 'camera-front' &&
+        state.activeCameraTrack?.readyState === 'ended'
+      ) {
+        throw new DOMException('Camera source is busy', 'NotReadableError')
+      }
+
+      let actualVideo = video
+      if (videoConstraints) {
+        actualVideo = { ...videoConstraints }
+        delete actualVideo.deviceId
+        delete actualVideo.facingMode
+      }
+      const stream = await originalGetUserMedia({
+        ...constraints,
+        video: actualVideo,
+      })
+      const track = stream.getVideoTracks()[0]
+      if (videoConstraints && track) {
+        const actualSettings = track.getSettings.bind(track)
+        Object.defineProperty(track, 'getSettings', {
+          value: () => ({
+            ...actualSettings(),
+            deviceId: cameraId,
+            facingMode: cameraId === 'camera-front' ? 'user' : 'environment',
+          }),
+        })
+        state.activeCameraTrack = track
+      }
+      if (constraints?.video === false && constraints.audio) {
+        state.audioTrack = stream.getAudioTracks()[0]
+      }
+      return stream
+    }
+  }, failureMode)
+}
 
 async function holdFirstCamera(page: Page) {
   await page.addInitScript(() => {
@@ -32,6 +202,297 @@ async function holdFirstCamera(page: Page) {
 }
 
 test.describe('device and media lifecycle', () => {
+  test('retries a timed-out camera switch after releasing the old source', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ...devices['Pixel 7'] })
+    const page = await context.newPage()
+    const publishRequests: string[] = []
+    page.on('request', request => {
+      if (
+        request.method() === 'POST' &&
+        new URL(request.url()).pathname.startsWith('/whip/')
+      ) {
+        publishRequests.push(request.url())
+      }
+    })
+
+    try {
+      await mockSwitchableCameras(page, 'first-abort')
+      await createMeeting(page)
+      await joinRoom(page, 'Alice')
+      await expectVideoPlaying(page.getByTestId('video-self'))
+      await openMobileActions(page)
+      await page.getByTestId('mobile-switch-camera').click()
+
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const state = (
+              window as unknown as Window & {
+                __cameraSwitchTest: {
+                  backAttempts: number
+                  oldTrackReadyStateOnFirstBack: string
+                  oldTrackReadyStateOnRetry: string
+                }
+              }
+            ).__cameraSwitchTest
+            return [
+              state.backAttempts,
+              state.oldTrackReadyStateOnFirstBack,
+              state.oldTrackReadyStateOnRetry,
+            ]
+          })
+        )
+        .toEqual([2, 'live', 'ended'])
+      await expectVideoPlaying(page.getByTestId('video-self'))
+
+      const switchState = await page.evaluate(() => {
+        const state = (
+          window as unknown as Window & {
+            __cameraSwitchTest: {
+              activeCameraTrack?: MediaStreamTrack
+              audioTrack?: MediaStreamTrack
+              trackReplacements: string[]
+              videoReplacementSettings: {
+                deviceId?: string
+                facingMode?: string
+              }[]
+            }
+          }
+        ).__cameraSwitchTest
+        return {
+          facingMode: state.activeCameraTrack?.getSettings().facingMode,
+          audioState: state.audioTrack?.readyState,
+          audioReplacements: state.trackReplacements.filter(
+            kind => kind === 'audio'
+          ).length,
+          publishedVideo: state.videoReplacementSettings,
+        }
+      })
+      expect(switchState).toEqual({
+        facingMode: 'environment',
+        audioState: 'live',
+        audioReplacements: 0,
+        publishedVideo: [
+          { deviceId: 'camera-front', facingMode: 'user' },
+          { deviceId: 'camera-back', facingMode: 'environment' },
+        ],
+      })
+      expect(publishRequests).toHaveLength(1)
+
+      await page.getByTestId('mobile-switch-camera').click()
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const state = (
+              window as unknown as Window & {
+                __cameraSwitchTest: {
+                  activeCameraTrack?: MediaStreamTrack
+                  videoReplacementSettings: {
+                    deviceId?: string
+                    facingMode?: string
+                  }[]
+                }
+              }
+            ).__cameraSwitchTest
+            return {
+              facingMode: state.activeCameraTrack?.getSettings().facingMode,
+              publishedVideo: state.videoReplacementSettings,
+            }
+          })
+        )
+        .toEqual({
+          facingMode: 'user',
+          publishedVideo: [
+            { deviceId: 'camera-front', facingMode: 'user' },
+            { deviceId: 'camera-back', facingMode: 'environment' },
+            { deviceId: 'camera-front', facingMode: 'user' },
+          ],
+        })
+      expect(publishRequests).toHaveLength(1)
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('releases the camera retained by virtual background before retrying', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ...devices['Pixel 7'] })
+    const page = await context.newPage()
+    try {
+      await mockSwitchableCameras(page, 'first-abort')
+      await createMeeting(page)
+      await joinRoom(page, 'Alice')
+      await expectVideoPlaying(page.getByTestId('video-self'))
+      await openMobileActions(page)
+      const background = page.getByTestId('mobile-toggle-background')
+      await background.click()
+      await expect(background).toHaveAttribute('data-active', 'true', {
+        timeout: 30_000,
+      })
+      await expectVideoPlaying(page.getByTestId('video-self'))
+
+      await page.getByTestId('mobile-switch-camera').click()
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const state = (
+              window as unknown as Window & {
+                __cameraSwitchTest: {
+                  backAttempts: number
+                  oldTrackReadyStateOnFirstBack: string
+                  oldTrackReadyStateOnRetry: string
+                }
+              }
+            ).__cameraSwitchTest
+            return [
+              state.backAttempts,
+              state.oldTrackReadyStateOnFirstBack,
+              state.oldTrackReadyStateOnRetry,
+            ]
+          })
+        )
+        .toEqual([2, 'live', 'ended'])
+      await expect(background).toHaveAttribute('data-active', 'true')
+      await expectVideoPlaying(page.getByTestId('video-self'))
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('restores the previous camera after the released-source retry fails', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ...devices['Pixel 7'] })
+    const page = await context.newPage()
+    try {
+      await mockSwitchableCameras(page, 'target-unavailable')
+      await createMeeting(page)
+      await joinRoom(page, 'Alice')
+      await expectVideoPlaying(page.getByTestId('video-self'))
+      await openMobileActions(page)
+      await page.getByTestId('mobile-switch-camera').click()
+
+      await expect(page.getByTestId('device-error')).toBeVisible()
+      await expectVideoPlaying(page.getByTestId('video-self'))
+      await expect(page.getByTestId('video-select')).toHaveValue('camera-front')
+      await expect(page.getByTestId('toggle-video')).toHaveAttribute(
+        'data-active',
+        'true'
+      )
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('turns video off when both the switch and camera restoration fail', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ...devices['Pixel 7'] })
+    const page = await context.newPage()
+    try {
+      await mockSwitchableCameras(page, 'restore-fails')
+      await createMeeting(page)
+      await joinRoom(page, 'Alice')
+      await expectVideoPlaying(page.getByTestId('video-self'))
+      await openMobileActions(page)
+      await page.getByTestId('mobile-switch-camera').click()
+
+      await expect(page.getByTestId('device-error')).toBeVisible()
+      await expect(page.getByTestId('toggle-video')).toHaveAttribute(
+        'data-active',
+        'false'
+      )
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('uses facing mode when explicit camera selection is unsupported', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ...devices['Pixel 7'] })
+    const page = await context.newPage()
+    try {
+      await mockSwitchableCameras(page, 'unsupported-device-id')
+      await createMeeting(page)
+      await joinRoom(page, 'Alice')
+      await openMobileActions(page)
+      await page.getByTestId('mobile-switch-camera').click()
+
+      await expectVideoPlaying(page.getByTestId('video-self'))
+      const attempts = await page.evaluate(() => {
+        const state = (
+          window as unknown as Window & {
+            __cameraSwitchTest: {
+              backDeviceIdAttempts: number
+              backFacingModeAttempts: number
+              oldTrackReadyStateOnFirstBack: string
+            }
+          }
+        ).__cameraSwitchTest
+        return {
+          deviceId: state.backDeviceIdAttempts,
+          facingMode: state.backFacingModeAttempts,
+          oldTrackState: state.oldTrackReadyStateOnFirstBack,
+        }
+      })
+      expect(attempts).toEqual({
+        deviceId: 1,
+        facingMode: 1,
+        oldTrackState: 'live',
+      })
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('keeps the current camera active after a permission failure', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ...devices['Pixel 7'] })
+    const page = await context.newPage()
+    try {
+      await mockSwitchableCameras(page, 'permission-denied')
+      await createMeeting(page)
+      await joinRoom(page, 'Alice')
+      await openMobileActions(page)
+      await page.getByTestId('mobile-switch-camera').click()
+
+      await expect(page.getByTestId('device-error')).toBeVisible()
+      await expectVideoPlaying(page.getByTestId('video-self'))
+      const state = await page.evaluate(() => {
+        const camera = (
+          window as unknown as Window & {
+            __cameraSwitchTest: {
+              backAttempts: number
+              oldTrackReadyStateOnFirstBack: string
+              activeCameraTrack?: MediaStreamTrack
+            }
+          }
+        ).__cameraSwitchTest
+        return {
+          attempts: camera.backAttempts,
+          previousTrackState: camera.oldTrackReadyStateOnFirstBack,
+          currentTrackState: camera.activeCameraTrack?.readyState,
+        }
+      })
+      expect(state).toEqual({
+        attempts: 1,
+        previousTrackState: 'live',
+        currentTrackState: 'live',
+      })
+      await expect(page.getByTestId('toggle-video')).toHaveAttribute(
+        'data-active',
+        'true'
+      )
+    } finally {
+      await context.close()
+    }
+  })
+
   test('stops every temporary device probe track', async ({ page }) => {
     await page.addInitScript(() => {
       const getUserMedia = navigator.mediaDevices.getUserMedia.bind(

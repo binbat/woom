@@ -180,6 +180,10 @@ export class VirtualBackgroundStream {
     return new MediaStream([this.cameraTrack.clone()])
   }
 
+  public getCameraSettings() {
+    return this.cameraTrack?.getSettings()
+  }
+
   private callbackForVideo = (segmentationResult: ImageSegmenterResult) => {
     const mask = segmentationResult.categoryMask
     if (!mask || !this.webcamRunning) {

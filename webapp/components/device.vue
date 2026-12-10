@@ -273,7 +273,6 @@ const canShareScreen = computed(
         roomInfo.value.presenter === props.streamId))
 )
 
-const facingMode = ref<'user' | 'environment'>('user')
 const showCameraSwitch = computed(
   () =>
     isMobile &&
@@ -281,11 +280,15 @@ const showCameraSwitch = computed(
     !whip.value.userStatus.screen
 )
 const onSwitchCamera = async () => {
-  facingMode.value = facingMode.value === 'user' ? 'environment' : 'user'
-  await onChangedDeviceVideo(whip.value.currentDeviceVideo, {
-    height: 480,
-    facingMode: facingMode.value,
-  })
+  loadingVideo.value = true
+  deviceError.value = ''
+  try {
+    await whip.value.switchCamera()
+  } catch (e) {
+    reportDeviceError(e)
+  } finally {
+    loadingVideo.value = false
+  }
 }
 
 const onChangeScreenShareResolution = async (resolution: string) => {
@@ -400,7 +403,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     </div>
 
     <div class="control-group max-md:border-0 max-md:bg-transparent max-md:p-0">
-      <button class="icon-btn" :aria-label="t('toggle_camera')" data-testid="toggle-video" :disabled="loadingVideo" @click="onToggleVideo">
+      <button class="icon-btn" :aria-label="t('toggle_camera')" data-testid="toggle-video" :data-active="whip.userStatus.video ? 'true' : 'false'" :disabled="loadingVideo" @click="onToggleVideo">
         <Loading v-if="loadingVideo" />
         <SvgVideo v-else />
       </button>

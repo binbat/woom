@@ -27,6 +27,7 @@ interface WHIPData extends Data {
     current: string,
     constraints?: MediaTrackConstraints
   ) => Promise<void>
+  switchCamera: () => Promise<void>
   toggleEnableAudio: () => Promise<void>
   toggleEnableVideo: () => Promise<void>
   stopScreenSharing: () => Promise<void>
@@ -59,6 +60,37 @@ const stopTracks = (stream: MediaStream, kind?: 'audio' | 'video') => {
   })
 }
 
+type CameraFacingMode = 'user' | 'environment'
+
+function oppositeFacingMode(mode: CameraFacingMode): CameraFacingMode {
+  return mode === 'user' ? 'environment' : 'user'
+}
+
+function facingModeFromLabel(label: string): CameraFacingMode | undefined {
+  const normalized = label.toLowerCase()
+  if (/\b(front|user|selfie)\b/.test(normalized)) return 'user'
+  if (/\b(back|rear|environment)\b/.test(normalized)) return 'environment'
+  return undefined
+}
+
+function isResourceError(error: unknown) {
+  return (
+    (error instanceof DOMException &&
+      ['AbortError', 'NotReadableError'].includes(error.name)) ||
+    (error instanceof Error &&
+      ['AbortError', 'NotReadableError'].includes(error.name))
+  )
+}
+
+function isConstraintError(error: unknown) {
+  return (
+    (error instanceof DOMException &&
+      ['OverconstrainedError', 'NotFoundError'].includes(error.name)) ||
+    (error instanceof Error &&
+      ['OverconstrainedError', 'NotFoundError'].includes(error.name))
+  )
+}
+
 class WHIPContext extends Context {
   cache: WHIPData
 
@@ -89,6 +121,7 @@ class WHIPContext extends Context {
     current: string
     constraints?: MediaTrackConstraints
   } = { current: deviceNone.deviceId }
+  private lastRequestedFacingMode: CameraFacingMode | undefined
 
   toggleEnableAudio = async () =>
     this.setCurrentDeviceAudio(
@@ -172,6 +205,7 @@ class WHIPContext extends Context {
         current: string,
         constraints?: MediaTrackConstraints
       ) => this.setCurrentDeviceVideo(current, constraints),
+      switchCamera: () => this.switchCamera(),
       toggleEnableAudio: () => this.toggleEnableAudio(),
       toggleEnableVideo: () => this.toggleEnableVideo(),
       stopScreenSharing: () => this.stopScreenSharing(),
@@ -309,10 +343,29 @@ class WHIPContext extends Context {
   private async updateVideo(
     current: string,
     constraints?: MediaTrackConstraints,
-    force = false
+    force = false,
+    preserveVirtualBackground = false,
+    cameraAttempt?: {
+      switchId: string
+      attempt: number
+      oldSourceReleased: boolean
+      fallbackUsed: boolean
+      selectedConstraintType: string
+      requestedFacingMode: CameraFacingMode
+      currentDeviceId: string
+      candidateCount: number
+    }
   ) {
     const generation = ++this.videoGeneration
-    if (![deviceScreen.deviceId, deviceSegmenter.deviceId].includes(current)) {
+    if (
+      !cameraAttempt &&
+      ![
+        deviceNone.deviceId,
+        deviceScreen.deviceId,
+        deviceSegmenter.deviceId,
+      ].includes(current) &&
+      !this.userStatus.video
+    ) {
       this.normalVideoRequest = { current, constraints }
     }
     this.pendingScreenGeneration =
@@ -330,7 +383,42 @@ class WHIPContext extends Context {
     let mediaStream: MediaStream
     let segmentation: VirtualBackgroundStream | null = null
     try {
-      if (current === deviceSegmenter.deviceId) {
+      if (
+        preserveVirtualBackground &&
+        ![deviceNone.deviceId, deviceScreen.deviceId].includes(current)
+      ) {
+        const sourceStream = await asyncGetVideoStream(
+          current,
+          constraints,
+          cameraAttempt
+        )
+        const sourceTrack = sourceStream.getVideoTracks()[0]
+        if (!sourceTrack) {
+          stopTracks(sourceStream)
+          throw new Error('No video track available')
+        }
+        segmentation = new VirtualBackgroundStream(
+          setting.virtualBackground,
+          () => {
+            if (
+              generation !== this.videoGeneration ||
+              this.segmentation !== segmentation
+            )
+              return
+            void this.updateVideo(
+              this.currentDeviceVideo,
+              this.currentVideoConstraints
+            ).catch(error => {
+              log('error', 'virtual_background_recovery_failed', String(error))
+            })
+          }
+        )
+        try {
+          mediaStream = await segmentation.startStream(sourceTrack)
+        } finally {
+          stopTracks(sourceStream)
+        }
+      } else if (current === deviceSegmenter.deviceId) {
         if (this.currentDeviceVideo === deviceNone.deviceId) {
           throw new Error('No camera available for virtual background')
         }
@@ -362,7 +450,11 @@ class WHIPContext extends Context {
       ) {
         mediaStream = previousSegmentation.createCameraStream()
       } else {
-        mediaStream = await asyncGetVideoStream(current, constraints)
+        mediaStream = await asyncGetVideoStream(
+          current,
+          constraints,
+          cameraAttempt
+        )
       }
     } catch (e) {
       if (this.pendingScreenGeneration === generation)
@@ -414,7 +506,9 @@ class WHIPContext extends Context {
     if (previousSegmentation !== segmentation)
       previousSegmentation?.destroyStream()
     this.segmentation = segmentation
-    this.virtualBackgroundEnabled = current === deviceSegmenter.deviceId
+    this.virtualBackgroundEnabled =
+      current === deviceSegmenter.deviceId ||
+      (preserveVirtualBackground && segmentation !== null)
     this.userStatus.video = current !== deviceNone.deviceId
     this.userStatus.screen = current === deviceScreen.deviceId
     if (
@@ -424,13 +518,319 @@ class WHIPContext extends Context {
         deviceScreen.deviceId,
       ].includes(current)
     ) {
-      this.currentDeviceVideo = current
+      const actualSettings =
+        segmentation?.getCameraSettings() || videoTracks[0]?.getSettings()
+      this.currentDeviceVideo = actualSettings?.deviceId || current
+      this.normalVideoRequest = {
+        current: this.currentDeviceVideo,
+        constraints,
+      }
     }
     this.currentVideoConstraints = constraints
     this.sync()
     this.syncUserStatus(this.userStatus)
     await this.replaceTrack('video', videoTracks[0] || null)
     if (generation !== this.videoGeneration) return
+  }
+
+  private async releaseCameraForRetry() {
+    this.stream.getVideoTracks().forEach(track => {
+      track.onended = null
+    })
+    stopTracks(this.stream, 'video')
+    this.segmentation?.destroyStream()
+    this.segmentation = null
+    try {
+      await this.replaceTrack('video', null)
+    } catch (error) {
+      log('warn', 'camera_switch_release_track_failed', String(error))
+    }
+  }
+
+  private async disableVideoAfterCameraSwitchFailure() {
+    const currentStream = this.stream
+    currentStream.getVideoTracks().forEach(track => {
+      track.onended = null
+    })
+    this.segmentation?.destroyStream()
+    this.segmentation = null
+    this.stream = new MediaStream(currentStream.getAudioTracks())
+    stopTracks(currentStream, 'video')
+    this.virtualBackgroundEnabled = false
+    this.userStatus.video = false
+    this.userStatus.screen = false
+    this.sync()
+    this.syncUserStatus(this.userStatus)
+    try {
+      await this.replaceTrack('video', null)
+    } catch (error) {
+      log('error', 'camera_switch_disable_track_failed', String(error))
+    }
+  }
+
+  async switchCamera() {
+    const currentTrack = this.stream.getVideoTracks()[0]
+    if (!currentTrack || !this.userStatus.video || this.userStatus.screen)
+      return
+
+    const switchId = crypto.randomUUID()
+    const startedAt = performance.now()
+    const settings =
+      this.segmentation?.getCameraSettings() || currentTrack.getSettings()
+    const currentDeviceId = settings.deviceId || this.currentDeviceVideo
+    const originalDeviceId = this.currentDeviceVideo || currentDeviceId
+    const originalConstraints = this.currentVideoConstraints
+    const preserveVirtualBackground = this.virtualBackgroundEnabled
+    let devices: MediaDeviceInfo[] = []
+    try {
+      devices = (await navigator.mediaDevices.enumerateDevices()).filter(
+        device => device.kind === 'videoinput' && !!device.deviceId
+      )
+    } catch (error) {
+      log('warn', 'camera_switch_enumerate_failed', String(error), { switchId })
+    }
+
+    const currentLabel =
+      devices.find(device => device.deviceId === currentDeviceId)?.label || ''
+    const actualFacingMode =
+      settings.facingMode === 'user' || settings.facingMode === 'environment'
+        ? settings.facingMode
+        : undefined
+    const currentFacingMode =
+      actualFacingMode ||
+      facingModeFromLabel(currentLabel) ||
+      this.lastRequestedFacingMode
+    const targetFacingMode = currentFacingMode
+      ? oppositeFacingMode(currentFacingMode)
+      : 'environment'
+    const otherDevices = devices.filter(
+      device => device.deviceId !== currentDeviceId
+    )
+    const labeledCandidate = otherDevices.find(
+      device => facingModeFromLabel(device.label) === targetFacingMode
+    )
+    const candidate =
+      labeledCandidate ||
+      (otherDevices.length === 1 ? otherDevices[0] : undefined)
+    const requestedConstraints: MediaTrackConstraints = candidate
+      ? {
+          height: { ideal: 480 },
+          deviceId: { exact: candidate.deviceId },
+        }
+      : {
+          height: { ideal: 480 },
+          facingMode: { ideal: targetFacingMode },
+        }
+    let selectedConstraintType = candidate ? 'deviceId' : 'facingMode'
+    let oldSourceReleased = false
+    let fallbackUsed = false
+    let attempt = 0
+
+    const acquire = async (
+      deviceId: string,
+      constraints: MediaTrackConstraints,
+      constraintType: string
+    ) => {
+      attempt++
+      const attemptStartedAt = performance.now()
+      const diagnostics = {
+        switchId,
+        attempt,
+        oldSourceReleased,
+        fallbackUsed,
+        selectedConstraintType: constraintType,
+        requestedFacingMode: targetFacingMode,
+        currentDeviceId,
+        candidateCount: devices.length,
+      }
+      log('info', 'camera_switch_attempt', '', {
+        ...diagnostics,
+        requestedFacingMode: targetFacingMode,
+        candidateCount: devices.length,
+        status: 'started',
+      })
+      try {
+        await this.updateVideo(
+          deviceId,
+          constraints,
+          false,
+          preserveVirtualBackground,
+          diagnostics
+        )
+        const returnedTrack = this.stream.getVideoTracks()[0]
+        const returnedSettings =
+          this.segmentation?.getCameraSettings() || returnedTrack?.getSettings()
+        log('info', 'camera_switch_attempt', '', {
+          ...diagnostics,
+          durationMs: Math.round(performance.now() - attemptStartedAt),
+          returnedFacingMode: returnedSettings?.facingMode,
+          returnedDeviceId: returnedSettings?.deviceId,
+          status: 'succeeded',
+        })
+        return returnedSettings
+      } catch (error) {
+        log('warn', 'camera_switch_attempt', String(error), {
+          ...diagnostics,
+          durationMs: Math.round(performance.now() - attemptStartedAt),
+          status: 'failed',
+        })
+        throw error
+      }
+    }
+
+    let activeConstraints = requestedConstraints
+    let lastError: unknown
+    try {
+      await acquire(
+        candidate?.deviceId || currentDeviceId,
+        activeConstraints,
+        selectedConstraintType
+      )
+    } catch (error) {
+      lastError = error
+      if (candidate && isConstraintError(error)) {
+        fallbackUsed = true
+        selectedConstraintType = 'facingMode'
+        activeConstraints = {
+          height: { ideal: 480 },
+          facingMode: { ideal: targetFacingMode },
+        }
+        try {
+          await acquire(
+            currentDeviceId,
+            activeConstraints,
+            selectedConstraintType
+          )
+          lastError = undefined
+        } catch (fallbackError) {
+          lastError = fallbackError
+        }
+      }
+    }
+
+    if (lastError !== undefined && isResourceError(lastError)) {
+      fallbackUsed = true
+      oldSourceReleased = true
+      await this.releaseCameraForRetry()
+      try {
+        await acquire(
+          candidate?.deviceId || currentDeviceId,
+          activeConstraints,
+          selectedConstraintType
+        )
+        lastError = undefined
+      } catch (retryError) {
+        lastError = retryError
+        if (candidate && selectedConstraintType === 'deviceId') {
+          selectedConstraintType = 'facingMode'
+          activeConstraints = {
+            height: { ideal: 480 },
+            facingMode: { ideal: targetFacingMode },
+          }
+          try {
+            await acquire(
+              currentDeviceId,
+              activeConstraints,
+              selectedConstraintType
+            )
+            lastError = undefined
+          } catch (fallbackError) {
+            lastError = fallbackError
+          }
+        }
+      }
+    }
+
+    if (lastError === undefined) {
+      const returnedTrack = this.stream.getVideoTracks()[0]
+      const returnedSettings =
+        this.segmentation?.getCameraSettings() || returnedTrack?.getSettings()
+      this.lastRequestedFacingMode =
+        returnedSettings?.facingMode === 'user' ||
+        returnedSettings?.facingMode === 'environment'
+          ? returnedSettings.facingMode
+          : targetFacingMode
+      log('info', 'camera_switch_result', '', {
+        switchId,
+        currentDeviceId,
+        requestedFacingMode: targetFacingMode,
+        returnedFacingMode: returnedSettings?.facingMode,
+        returnedDeviceId: returnedSettings?.deviceId,
+        candidateCount: devices.length,
+        selectedConstraintType,
+        attemptCount: attempt,
+        oldSourceReleased,
+        fallbackUsed,
+        durationMs: Math.round(performance.now() - startedAt),
+        status: 'succeeded',
+      })
+      return
+    }
+
+    if (oldSourceReleased) {
+      try {
+        const restoreDeviceId = settings.deviceId || originalDeviceId
+        const restoreConstraints: MediaTrackConstraints = {
+          ...originalConstraints,
+          deviceId: restoreDeviceId ? { exact: restoreDeviceId } : undefined,
+        }
+        await this.updateVideo(
+          restoreDeviceId,
+          restoreConstraints,
+          true,
+          preserveVirtualBackground,
+          {
+            switchId,
+            attempt: attempt + 1,
+            oldSourceReleased,
+            fallbackUsed: true,
+            selectedConstraintType: 'restoreDeviceId',
+            requestedFacingMode: targetFacingMode,
+            currentDeviceId,
+            candidateCount: devices.length,
+          }
+        )
+        log('warn', 'camera_switch_result', String(lastError), {
+          switchId,
+          currentDeviceId,
+          restoredDeviceId: this.currentDeviceVideo,
+          candidateCount: devices.length,
+          attemptCount: attempt + 1,
+          oldSourceReleased,
+          fallbackUsed: true,
+          restored: true,
+          durationMs: Math.round(performance.now() - startedAt),
+          status: 'failed_restored',
+        })
+      } catch (restoreError) {
+        await this.disableVideoAfterCameraSwitchFailure()
+        log('error', 'camera_switch_result', String(lastError), {
+          switchId,
+          currentDeviceId,
+          candidateCount: devices.length,
+          attemptCount: attempt + 1,
+          oldSourceReleased,
+          fallbackUsed: true,
+          restored: false,
+          restoreError: String(restoreError),
+          durationMs: Math.round(performance.now() - startedAt),
+          status: 'failed_video_disabled',
+        })
+        throw lastError
+      }
+    } else {
+      log('error', 'camera_switch_result', String(lastError), {
+        switchId,
+        currentDeviceId,
+        candidateCount: devices.length,
+        attemptCount: attempt,
+        oldSourceReleased,
+        fallbackUsed,
+        durationMs: Math.round(performance.now() - startedAt),
+        status: 'failed',
+      })
+    }
+    throw lastError
   }
 
   async setCurrentDeviceVideo(
