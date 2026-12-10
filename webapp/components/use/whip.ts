@@ -10,7 +10,12 @@ import {
   deviceSegmenter,
 } from '../../lib/device'
 import { log } from '../../lib/log'
-import { preferPublishCodecs, sampleRtp } from '../../lib/rtp'
+import {
+  preferPublishCodecs,
+  sampleRtp,
+  videoOfferDiagnostics,
+} from '../../lib/rtp'
+import { hasWebRtc } from '../../lib/util'
 import { setting } from '../../store/setting'
 import { VirtualBackgroundStream } from './imageSegmentation'
 import { Context, type Data, event } from './whxp'
@@ -22,6 +27,8 @@ interface WHIPData extends Data {
   currentDeviceAudio: string
   currentDeviceVideo: string
   virtualBackgroundEnabled: boolean
+  videoUnavailable: boolean
+  mediaNegotiationFailed: boolean
   setCurrentDeviceAudio: (current: string) => Promise<void>
   setCurrentDeviceVideo: (
     current: string,
@@ -37,8 +44,12 @@ interface WHIPData extends Data {
   toggleEnableVirtualBackground: () => Promise<void>
 }
 
+type PublishMode = 'preferred' | 'baseline' | 'audio-only'
+type LocalOfferStage = 'configure' | 'createOffer' | 'setLocalDescription'
+
 interface PublishSession {
   generation: number
+  mode: PublishMode
   client: WHIPClient
   pc: RTCPeerConnection
   onStateChange: () => void
@@ -103,6 +114,9 @@ class WHIPContext extends Context {
   private session: PublishSession | undefined
   private generation = 0
   private wantsRunning = false
+  private videoMode: PublishMode = 'preferred'
+  private mediaNegotiationFailed = false
+  private retiringSession: Promise<void> | undefined
   private startOperation:
     | { generation: number; promise: Promise<void> }
     | undefined
@@ -199,6 +213,8 @@ class WHIPContext extends Context {
       currentDeviceAudio: this.currentDeviceAudio,
       currentDeviceVideo: this.currentDeviceVideo,
       virtualBackgroundEnabled: this.virtualBackgroundEnabled,
+      videoUnavailable: this.videoMode === 'audio-only',
+      mediaNegotiationFailed: this.mediaNegotiationFailed,
       setCurrentDeviceAudio: (current: string) =>
         this.setCurrentDeviceAudio(current),
       setCurrentDeviceVideo: (
@@ -228,9 +244,8 @@ class WHIPContext extends Context {
     return this.wantsRunning && generation === this.generation
   }
 
-  private addPublishTracks(pc: RTCPeerConnection) {
+  private addPublishTracks(pc: RTCPeerConnection, mode: PublishMode) {
     const audioTracks = this.stream.getAudioTracks()
-    const videoTracks = this.stream.getVideoTracks()
     if (audioTracks.length) {
       audioTracks.forEach(track => {
         pc.addTrack(track)
@@ -238,20 +253,18 @@ class WHIPContext extends Context {
     } else {
       pc.addTransceiver('audio', { direction: 'sendonly' })
     }
-    if (videoTracks.length) {
-      videoTracks.forEach(track => {
-        pc.addTrack(track)
-      })
-    } else {
-      pc.addTransceiver('video', { direction: 'sendonly' })
-    }
-    preferPublishCodecs(pc)
+    if (mode === 'audio-only') return true
+    this.stream.getVideoTracks().forEach(track => {
+      pc.addTrack(track)
+    })
+    return preferPublishCodecs(pc, mode === 'baseline')
   }
 
-  private createSession(generation: number): PublishSession {
+  private createSession(generation: number, mode: PublishMode): PublishSession {
     const pc = new RTCPeerConnection()
     const session: PublishSession = {
       generation,
+      mode,
       client: new WHIPClient(),
       pc,
       onStateChange: () => {},
@@ -273,12 +286,6 @@ class WHIPContext extends Context {
       this.syncUserStatus(this.userStatus)
     }
     pc.addEventListener('connectionstatechange', session.onStateChange)
-    try {
-      this.addPublishTracks(pc)
-    } catch (error) {
-      pc.close()
-      throw error
-    }
     return session
   }
 
@@ -303,12 +310,131 @@ class WHIPContext extends Context {
     return session.cleanup
   }
 
+  private retireSession(session: PublishSession) {
+    if (this.session === session) this.session = undefined
+    const cleanup = this.cleanupSession(session)
+    this.retiringSession = cleanup
+    void cleanup.then(() => {
+      if (this.retiringSession === cleanup) this.retiringSession = undefined
+    })
+    return cleanup
+  }
+
+  private async publishAttempt(generation: number, mode: PublishMode) {
+    const session = this.createSession(generation, mode)
+    this.session = session
+    const { pc, client } = session
+    let stage: LocalOfferStage | undefined = 'configure'
+    let offerSdp: string | undefined
+    let published = false
+    try {
+      if (!this.addPublishTracks(pc, mode)) return false
+      stage = undefined
+      // whip-whep applies the offer after the POST provides ICE servers. Mark
+      // failures at the browser API call so signaling errors can still retry.
+      const createOffer = pc.createOffer.bind(pc)
+      const setLocalDescription = pc.setLocalDescription.bind(pc)
+      Object.assign(pc, {
+        async createOffer(options?: RTCOfferOptions) {
+          stage = 'createOffer'
+          const offer = await createOffer(options)
+          offerSdp = offer.sdp
+          stage = undefined
+          return offer
+        },
+        async setLocalDescription(
+          description?: RTCLocalSessionDescriptionInit
+        ) {
+          stage = 'setLocalDescription'
+          await setLocalDescription(description)
+          stage = undefined
+        },
+      })
+      this.userStatus.state = StreamState.Signaled
+      this.sync()
+      this.syncUserStatus(this.userStatus)
+      session.publish = client.publish(
+        pc,
+        `${location.origin}/whip/${this.id}`,
+        token
+      )
+      await session.publish
+      published = true
+      return true
+    } catch (error) {
+      if (!this.isRunningGeneration(generation)) return false
+      const errorName = error instanceof Error ? error.name : ''
+      const safeName = /^[A-Za-z]{1,40}$/.test(errorName) ? errorName : 'Error'
+      if (!stage) {
+        // Upstream/browser errors can embed SDP. Keep only the library's
+        // fixed signaling messages and the error name.
+        const message = error instanceof Error ? error.message : ''
+        const safeMessage =
+          /^Request rejected with status [1-5]\d{2}$/.test(message) ||
+          message === 'Response missing location header'
+            ? message
+            : ''
+        log('error', 'whip_publish_failed', safeMessage, {
+          id: this.id,
+          errorName: safeName,
+        })
+        this.setFailedState()
+        return true
+      }
+      log('error', 'whip_local_sdp_failed', '', {
+        id: this.id,
+        stage,
+        mode,
+        hasVideo: mode !== 'audio-only',
+        errorName: safeName,
+        ...videoOfferDiagnostics(offerSdp),
+      })
+      return false
+    } finally {
+      if (this.session === session && !published)
+        await this.retireSession(session)
+    }
+  }
+
+  private async publishWithFallback(generation: number) {
+    while (this.isRunningGeneration(generation)) {
+      const mode = this.stream.getVideoTracks().length
+        ? this.videoMode
+        : 'audio-only'
+      if (await this.publishAttempt(generation, mode)) return true
+      if (!this.isRunningGeneration(generation)) return false
+      if (mode === 'audio-only') {
+        this.mediaNegotiationFailed = true
+        this.setFailedState()
+        return false
+      }
+      if (mode === 'preferred') {
+        this.videoMode = 'baseline'
+      } else {
+        this.videoMode = 'audio-only'
+        this.videoGeneration++
+        this.pendingScreenGeneration = undefined
+        this.disableVideo()
+      }
+    }
+    return false
+  }
+
   private async replaceTrack(
     kind: 'audio' | 'video',
     track: MediaStreamTrack | null
   ) {
+    if (this.wantsRunning && this.mediaNegotiationFailed) {
+      this.mediaNegotiationFailed = false
+      await this.restart()
+      return
+    }
     const session = this.session
     if (!session || !this.isRunningGeneration(session.generation)) return
+    if (kind === 'video' && track && session.mode === 'audio-only') {
+      await this.restart()
+      return
+    }
     const transceiver = session.pc
       .getTransceivers()
       .find(item => item.receiver.track.kind === kind)
@@ -356,6 +482,7 @@ class WHIPContext extends Context {
       candidateCount: number
     }
   ) {
+    if (this.videoMode === 'audio-only') return
     const generation = ++this.videoGeneration
     if (
       !cameraAttempt &&
@@ -547,7 +674,7 @@ class WHIPContext extends Context {
     }
   }
 
-  private async disableVideoAfterCameraSwitchFailure() {
+  private disableVideo() {
     const currentStream = this.stream
     currentStream.getVideoTracks().forEach(track => {
       track.onended = null
@@ -561,6 +688,10 @@ class WHIPContext extends Context {
     this.userStatus.screen = false
     this.sync()
     this.syncUserStatus(this.userStatus)
+  }
+
+  private async disableVideoAfterCameraSwitchFailure() {
+    this.disableVideo()
     try {
       await this.replaceTrack('video', null)
     } catch (error) {
@@ -893,15 +1024,16 @@ class WHIPContext extends Context {
   }
 
   start(force = false): Promise<void> {
+    if (!hasWebRtc() || this.mediaNegotiationFailed) return Promise.resolve()
     if (!force && this.wantsRunning && (this.session || this.startOperation)) {
       return this.startOperation?.promise || Promise.resolve()
     }
     this.wantsRunning = true
     const generation = ++this.generation
     this.cancelTrackWait?.()
-    const previous = this.session
-    this.session = undefined
-    const cleanup = previous ? this.cleanupSession(previous) : Promise.resolve()
+    const cleanup = this.session
+      ? this.retireSession(this.session)
+      : this.retiringSession
 
     const operation = (async () => {
       try {
@@ -926,32 +1058,10 @@ class WHIPContext extends Context {
         if (!this.isRunningGeneration(generation)) return
 
         log('info', 'whip_start', '', { id: this.id })
-        const session = this.createSession(generation)
-        this.session = session
-        this.userStatus.state = StreamState.Signaled
-        this.sync()
-        this.syncUserStatus(this.userStatus)
-        try {
-          session.publish = session.client.publish(
-            session.pc,
-            `${location.origin}/whip/${this.id}`,
-            token
-          )
-          await session.publish
-        } catch (e) {
-          if (
-            this.session === session &&
-            this.isRunningGeneration(generation)
-          ) {
-            log('error', 'whip_publish_failed', String(e), { id: this.id })
-            this.setFailedState()
-          }
+        const shouldWatch = await this.publishWithFallback(generation)
+        if (shouldWatch && this.isRunningGeneration(generation)) {
+          this.armWatchdog()
         }
-        if (this.session !== session || !this.isRunningGeneration(generation)) {
-          await this.cleanupSession(session)
-          return
-        }
-        this.armWatchdog()
       } catch (e) {
         if (this.isRunningGeneration(generation)) {
           log('error', 'whip_start_failed', String(e), { id: this.id })
@@ -975,12 +1085,15 @@ class WHIPContext extends Context {
       clearInterval(this.timer)
       this.timer = undefined
     }
-    const session = this.session
-    this.session = undefined
+    const cleanup = this.session
+      ? this.retireSession(this.session)
+      : this.retiringSession
     this.startOperation = undefined
+    this.videoMode = 'preferred'
+    this.mediaNegotiationFailed = false
     this.userStatus.state = StreamState.Closed
     this.sync()
-    if (session) await this.cleanupSession(session)
+    await cleanup
   }
 
   restart(): Promise<void> {
@@ -988,7 +1101,12 @@ class WHIPContext extends Context {
   }
 
   run() {
-    if (!this.wantsRunning || this.startOperation) return
+    if (
+      !this.wantsRunning ||
+      this.startOperation ||
+      this.mediaNegotiationFailed
+    )
+      return
     const session = this.session
     if (
       session &&

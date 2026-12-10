@@ -34,9 +34,98 @@ export async function sampleRtp(pc: RTCPeerConnection): Promise<RtpSample[]> {
   return samples
 }
 
-export function preferPublishCodecs(pc: RTCPeerConnection) {
-  const capabilities = RTCRtpSender.getCapabilities?.('video')
-  if (!capabilities) return
+function videoCodecs(endpoint?: typeof RTCRtpSender | typeof RTCRtpReceiver) {
+  try {
+    return endpoint?.getCapabilities?.('video')?.codecs ?? []
+  } catch {
+    // Older WebRTC implementations may fail to query capabilities.
+    return []
+  }
+}
+
+// Keep diagnostics to codec names and well-defined parameters. Never include
+// raw fmtp, which may contain parameter sets, or browser error text with SDP.
+function videoCodecMetadata(encoding: string, fmtp = '') {
+  const profileLevelId = fmtp
+    .match(/(?:^|;)\s*profile-level-id=([a-f\d]{6})\s*(?:;|$)/i)?.[1]
+    .toLowerCase()
+  const packetizationMode = fmtp.match(
+    /(?:^|;)\s*packetization-mode=([012])\s*(?:;|$)/i
+  )?.[1]
+  return {
+    codec: /^[\w.-]{1,24}$/.test(encoding) ? encoding.toLowerCase() : 'unknown',
+    profileLevelId,
+    packetizationMode,
+  }
+}
+
+export function videoOfferDiagnostics(sdp = '') {
+  const capabilities = (codecs: RTCRtpCodec[]) =>
+    codecs.map(codec =>
+      videoCodecMetadata(codec.mimeType.split('/')[1] ?? '', codec.sdpFmtpLine)
+    )
+  const video = sdp
+    .split(/(?:^|\r?\n)m=/)
+    .find(line => line.startsWith('video '))
+  const offeredCodecs = Array.from(
+    (video ?? '').matchAll(/^a=rtpmap:(\d{1,3}) ([\w.-]+)\/\d+/gm),
+    ([, payloadType, encoding]) => {
+      const fmtp = video?.match(
+        new RegExp(`^a=fmtp:${payloadType} (.*)`, 'm')
+      )?.[1]
+      return {
+        payloadType: Number(payloadType),
+        ...videoCodecMetadata(encoding, fmtp),
+      }
+    }
+  )
+  return {
+    senderVideoCodecs: capabilities(videoCodecs(globalThis.RTCRtpSender)),
+    receiverVideoCodecs: capabilities(videoCodecs(globalThis.RTCRtpReceiver)),
+    offeredCodecs,
+  }
+}
+
+export function preferPublishCodecs(
+  pc: RTCPeerConnection,
+  baseline = false
+): boolean {
+  const transceiver = pc
+    .getTransceivers()
+    .find(item => item.receiver.track.kind === 'video')
+  if (!transceiver?.setCodecPreferences) return !baseline
+  const sender = videoCodecs(globalThis.RTCRtpSender)
+  if (baseline) {
+    // Use a browser-advertised H.264 Baseline or Constrained Baseline entry
+    // shared by sender and receiver, with no auxiliary video codecs.
+    const codecKey = (codec: RTCRtpCodec) => {
+      const { profileLevelId, packetizationMode } = videoCodecMetadata(
+        'h264',
+        codec.sdpFmtpLine
+      )
+      if (
+        codec.mimeType.toLowerCase() !== 'video/h264' ||
+        codec.clockRate !== 90_000 ||
+        packetizationMode !== '1' ||
+        !profileLevelId?.startsWith('42')
+      )
+        return
+      const constraints = Number.parseInt(profileLevelId.slice(2, 4), 16)
+      if ((constraints & 0x4f) === 0 || (constraints & 0x4f) === 0x40)
+        return profileLevelId
+    }
+    const receiveProfiles = new Set(
+      videoCodecs(globalThis.RTCRtpReceiver).map(codecKey)
+    )
+    const codec = sender.find(codec => {
+      const profile = codecKey(codec)
+      return profile !== undefined && receiveProfiles.has(profile)
+    })
+    if (!codec) return false
+    transceiver.setCodecPreferences([codec])
+    return true
+  }
+
   // Prefer interoperable, recordable codecs while keeping every supported
   // codec (including H265/AV1) available for negotiation with the server.
   const rank = (mimeType: string) => {
@@ -45,13 +134,7 @@ export function preferPublishCodecs(pc: RTCPeerConnection) {
     if (normalized === 'video/vp9') return 1
     return 2
   }
-  const codecs = [...capabilities.codecs].sort(
-    (a, b) => rank(a.mimeType) - rank(b.mimeType)
-  )
-  if (!codecs.length) return
-  for (const transceiver of pc.getTransceivers()) {
-    if (transceiver.receiver.track.kind === 'video') {
-      transceiver.setCodecPreferences?.(codecs)
-    }
-  }
+  const codecs = [...sender].sort((a, b) => rank(a.mimeType) - rank(b.mimeType))
+  if (codecs.length) transceiver.setCodecPreferences(codecs)
+  return true
 }
