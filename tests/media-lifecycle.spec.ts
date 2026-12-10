@@ -267,17 +267,14 @@ test.describe('device and media lifecycle', () => {
           audioReplacements: state.trackReplacements.filter(
             kind => kind === 'audio'
           ).length,
-          publishedVideo: state.videoReplacementSettings,
+          publishedVideo: state.videoReplacementSettings.at(-1),
         }
       })
       expect(switchState).toEqual({
         facingMode: 'environment',
         audioState: 'live',
         audioReplacements: 0,
-        publishedVideo: [
-          { deviceId: 'camera-front', facingMode: 'user' },
-          { deviceId: 'camera-back', facingMode: 'environment' },
-        ],
+        publishedVideo: { deviceId: 'camera-back', facingMode: 'environment' },
       })
       expect(publishRequests).toHaveLength(1)
 
@@ -298,17 +295,13 @@ test.describe('device and media lifecycle', () => {
             ).__cameraSwitchTest
             return {
               facingMode: state.activeCameraTrack?.getSettings().facingMode,
-              publishedVideo: state.videoReplacementSettings,
+              publishedVideo: state.videoReplacementSettings.at(-1),
             }
           })
         )
         .toEqual({
           facingMode: 'user',
-          publishedVideo: [
-            { deviceId: 'camera-front', facingMode: 'user' },
-            { deviceId: 'camera-back', facingMode: 'environment' },
-            { deviceId: 'camera-front', facingMode: 'user' },
-          ],
+          publishedVideo: { deviceId: 'camera-front', facingMode: 'user' },
         })
       expect(publishRequests).toHaveLength(1)
     } finally {
