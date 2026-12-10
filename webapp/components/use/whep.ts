@@ -28,6 +28,7 @@ interface ViewSession {
   videoPlayed?: boolean
   videoFramesWaiting?: boolean
   rtpLogged?: boolean
+  statsFailureLogged?: boolean
 }
 
 interface VideoCounters {
@@ -398,6 +399,33 @@ export class WHEPContext extends Context {
         direction !== 'sendrecv'
       )
     })
+    const videoTransceivers = session.pc
+      .getTransceivers()
+      .filter(transceiver => transceiver.receiver.track.kind === 'video')
+      .map(transceiver => {
+        let codecs: {
+          mimeType: string
+          payloadType: number
+          clockRate: number
+        }[] = []
+        try {
+          codecs = transceiver.receiver
+            .getParameters()
+            .codecs.map(({ mimeType, payloadType, clockRate }) => ({
+              mimeType,
+              payloadType,
+              clockRate,
+            }))
+        } catch {
+          // Codec parameters are not exposed by every browser implementation.
+        }
+        return {
+          direction: transceiver.direction,
+          currentDirection: transceiver.currentDirection,
+          mid: transceiver.mid,
+          codecs,
+        }
+      })
     const counters = {
       packets: sumVideo(samples, 'packets'),
       framesReceived: sumVideo(samples, 'framesReceived'),
@@ -505,15 +533,58 @@ export class WHEPContext extends Context {
       : playback?.attached && (decoded || playback.paused || playback.ended)
         ? 'video_playback_stalled'
         : 'video_not_decoding'
+    let diagnosis = 'video_playback_progress_stopped'
+    let suggestedAction = 'check_remote_publisher_and_browser_playback_state'
+    if (videoRejected) {
+      diagnosis = 'video_transceiver_not_negotiated_for_receive'
+      suggestedAction =
+        'compare_video_transceiver_direction_and_codec_with_publisher_sdp'
+    } else if (!track) {
+      diagnosis = 'remote_video_track_missing'
+      suggestedAction = 'check_remote_publisher_video_state_and_whep_answer'
+    } else if (track.readyState !== 'live' || track.muted) {
+      diagnosis =
+        track.readyState !== 'live'
+          ? 'remote_video_track_ended'
+          : 'remote_video_track_muted'
+      suggestedAction =
+        'check_publisher_camera_state_and_live777_media_forwarding'
+    } else if (this.remoteStatus.audio && !audioReceiving) {
+      diagnosis = 'audio_and_video_media_not_progressing'
+      suggestedAction =
+        'check_peer_connection_ice_state_and_stun_turn_connectivity'
+    } else if (counters.packets === undefined) {
+      diagnosis = 'video_rtp_stats_unavailable'
+      suggestedAction =
+        'check_whep_rtp_stats_failure_and_use_track_state_as_fallback'
+    } else if (counters.packets === 0) {
+      diagnosis = 'no_inbound_video_rtp_packets'
+      suggestedAction = 'check_publisher_video_rtp_and_live777_forwarding'
+    } else if ((deltas.packets ?? 0) === 0) {
+      diagnosis = 'inbound_video_rtp_packets_stopped'
+      suggestedAction = 'check_publisher_video_rtp_and_live777_forwarding'
+    } else if ((deltas.framesReceived ?? 0) > 0 && !decoded) {
+      diagnosis = 'video_packets_received_but_not_decoded'
+      suggestedAction = 'compare_negotiated_codec_with_browser_decoder_support'
+    } else if (
+      decoded &&
+      (!playback?.attached || playback.paused || playback.ended)
+    ) {
+      diagnosis = 'decoded_video_not_attached_or_playing'
+      suggestedAction = 'check_player_element_binding_and_playback_policy'
+    }
     const diagnostics = {
       id: this.id,
       reason,
+      diagnosis,
+      suggestedAction,
       audioReceiving,
       remote: {
         video: this.remoteStatus.video,
         screen: this.remoteStatus.screen,
       },
       track: track && { muted: track.muted, readyState: track.readyState },
+      videoTransceivers,
       videoDeltas: deltas,
       playback: playback && {
         ...playback,
@@ -545,14 +616,19 @@ export class WHEPContext extends Context {
       element.srcObject = null
       element.srcObject = source
       session.playback = undefined
-      void element.play().catch(() => {
+      void element.play().catch(error => {
         if (this.session === session && this.playbackElement === element) {
-          log(
-            'warn',
-            'whep_video_recovery_failed',
-            'playback_rebind',
-            diagnostics
-          )
+          const errorName =
+            error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name)
+              ? error.name
+              : 'Error'
+          log('warn', 'whep_video_recovery_failed', 'playback_rebind', {
+            ...diagnostics,
+            errorName,
+            diagnosis: 'video_element_play_rejected',
+            suggestedAction:
+              'check_browser_playback_policy_and_player_element_lifecycle',
+          })
         }
       })
       return false
@@ -590,8 +666,22 @@ export class WHEPContext extends Context {
     let rtp: RtpSample[] | undefined
     try {
       rtp = await sampleRtp(session.pc)
-    } catch {
+    } catch (error) {
       // Some browsers omit RTP stats; track state still provides a fallback.
+      if (!session.statsFailureLogged) {
+        const errorName =
+          error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name)
+            ? error.name
+            : 'Error'
+        log('warn', 'whep_rtp_stats_failed', '', {
+          id: this.id,
+          errorName,
+          diagnosis: 'browser_does_not_provide_peer_connection_stats',
+          suggestedAction:
+            'check_browser_webrtc_stats_support_and_use_track_state_as_fallback',
+        })
+        session.statsFailureLogged = true
+      }
     } finally {
       session.checking = false
     }

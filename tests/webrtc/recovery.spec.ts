@@ -301,6 +301,22 @@ for (const mode of ['muted', 'rejected'] as const) {
         connection: window.rtc.clients[0].connectionState,
       }))
     ).toEqual({ id: audioTrack, state: 'live', connection: 'connected' })
+    const diagnostic = await page.evaluate(() => {
+      window.dispatchEvent(new Event('beforeunload'))
+      return window.rtc.logs.find(
+        entry => entry.event === 'whep_video_unavailable'
+      )
+    })
+    if (mode === 'rejected') {
+      expect(diagnostic?.data).toMatchObject({
+        diagnosis: 'video_transceiver_not_negotiated_for_receive',
+        suggestedAction:
+          'compare_video_transceiver_direction_and_codec_with_publisher_sdp',
+        videoTransceivers: [
+          expect.objectContaining({ currentDirection: 'inactive' }),
+        ],
+      })
+    }
   })
 }
 
@@ -322,6 +338,21 @@ for (const unavailable of ['empty', 'failed'] as const) {
       await page.evaluate(() => window.rtc.context.export().playbackIssue)
     ).toBe('video')
     await tickWithAudio(page)
+    const statsLogs = await page.evaluate(() => {
+      window.dispatchEvent(new Event('beforeunload'))
+      return window.rtc.logs.filter(
+        entry => entry.event === 'whep_rtp_stats_failed'
+      )
+    })
+    expect(statsLogs).toHaveLength(unavailable === 'failed' ? 1 : 0)
+    if (unavailable === 'failed') {
+      expect(statsLogs[0].data).toMatchObject({
+        errorName: 'Error',
+        diagnosis: 'browser_does_not_provide_peer_connection_stats',
+        suggestedAction:
+          'check_browser_webrtc_stats_support_and_use_track_state_as_fallback',
+      })
+    }
   })
 }
 
@@ -374,6 +405,10 @@ test('a decoder stall is detected even when the video track is unmuted', async (
     entry => entry.event === 'whep_video_unavailable'
   )
   expect(diagnostic?.data?.reason).toBe('video_not_decoding')
+  expect(diagnostic?.data).toMatchObject({
+    diagnosis: 'video_packets_received_but_not_decoded',
+    suggestedAction: 'compare_negotiated_codec_with_browser_decoder_support',
+  })
   expect(diagnostic?.data?.rtp).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
