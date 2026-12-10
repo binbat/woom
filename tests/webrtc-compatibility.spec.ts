@@ -6,7 +6,17 @@ import {
   joinRoom,
 } from './helper'
 
-type OfferFailure = 'none' | 'first-video' | 'all-video' | 'all'
+type OfferFailure =
+  | 'none'
+  | 'first-video'
+  | 'all-video'
+  | 'all'
+  | 'first-video-answer'
+type BrowserLog = {
+  event: string
+  msg?: string
+  data?: Record<string, unknown>
+}
 
 interface OfferSummary {
   audio: boolean
@@ -53,6 +63,30 @@ async function rejectLocalOffers(page: Page, failure: OfferFailure) {
         if (publishing && !window.publishPeers.includes(this)) {
           window.publishPeers.push(this)
         }
+      }
+
+      async setRemoteDescription(description: RTCSessionDescriptionInit) {
+        const publishing = this.getTransceivers().some(
+          transceiver =>
+            transceiver.direction === 'sendonly' || !!transceiver.sender.track
+        )
+        const hasVideo = this.getTransceivers().some(
+          transceiver => transceiver.receiver.track.kind === 'video'
+        )
+        if (
+          failure === 'first-video-answer' &&
+          publishing &&
+          hasVideo &&
+          description.type === 'answer' &&
+          window.rejectedLocalOffers === 0
+        ) {
+          window.rejectedLocalOffers++
+          throw new DOMException(
+            'Server answer rejected\r\na=ice-pwd:synthetic-ice-password',
+            'OperationError'
+          )
+        }
+        await super.setRemoteDescription(description)
       }
     }
   }, failure)
@@ -132,16 +166,20 @@ test('publishes video with a conservative offer after the first local offer is r
   page,
 }) => {
   const offers = collectWhipOffers(page)
-  const diagnostics: Array<{ event: string; msg?: string; data: unknown }> = []
+  const diagnostics: BrowserLog[] = []
+  const fallbackLogs: BrowserLog[] = []
   page.on('request', request => {
     if (
       request.method() !== 'POST' ||
       new URL(request.url()).pathname !== '/log'
     )
       return
-    const logs = request.postDataJSON()?.logs as typeof diagnostics | undefined
+    const logs = request.postDataJSON()?.logs as BrowserLog[] | undefined
     diagnostics.push(
       ...(logs ?? []).filter(log => log.event === 'whip_local_sdp_failed')
+    )
+    fallbackLogs.push(
+      ...(logs ?? []).filter(log => log.event === 'whip_video_fallback')
     )
   })
   await rejectLocalOffers(page, 'first-video')
@@ -160,6 +198,9 @@ test('publishes video with a conservative offer after the first local offer is r
     mode: 'preferred',
     stage: 'setLocalDescription',
     errorName: 'OperationError',
+    diagnosis: 'browser_rejected_local_sdp',
+    suggestedAction:
+      'check_browser_codec_capabilities_and_local_sdp_diagnostics',
     senderVideoCodecs: expect.arrayContaining([
       expect.objectContaining({ codec: 'h264' }),
     ]),
@@ -169,6 +210,12 @@ test('publishes video with a conservative offer after the first local offer is r
     offeredCodecs: expect.arrayContaining([
       expect.objectContaining({ codec: 'h264' }),
     ]),
+  })
+  await expect.poll(() => fallbackLogs.length).toBe(1)
+  expect(fallbackLogs[0].data).toMatchObject({
+    fromMode: 'preferred',
+    toMode: 'baseline',
+    diagnosis: 'browser_rejected_local_sdp',
   })
   expect(JSON.stringify(diagnostics)).not.toMatch(
     /a=ice-|synthetic-ice-password|v=0|Bearer /
@@ -180,6 +227,18 @@ test('publishes audio without a video section after both video offers fail', asy
   page,
 }) => {
   const offers = collectWhipOffers(page)
+  const fallbackLogs: BrowserLog[] = []
+  page.on('request', request => {
+    if (
+      request.method() !== 'POST' ||
+      new URL(request.url()).pathname !== '/log'
+    )
+      return
+    const logs = request.postDataJSON()?.logs as BrowserLog[] | undefined
+    fallbackLogs.push(
+      ...(logs ?? []).filter(log => log.event === 'whip_video_fallback')
+    )
+  })
   await rejectLocalOffers(page, 'all-video')
   const roomId = await createMeeting(page)
   await expectVideoPlaying(page.getByTestId('video-self'))
@@ -187,6 +246,14 @@ test('publishes audio without a video section after both video offers fail', asy
 
   await expect(page.getByTestId('video-negotiation-unavailable')).toBeVisible()
   await expectPublishing(page, 'audio')
+  await expect.poll(() => fallbackLogs.length).toBe(2)
+  expect(fallbackLogs[1].data).toMatchObject({
+    fromMode: 'baseline',
+    toMode: 'audio-only',
+    diagnosis: 'browser_rejected_local_sdp',
+    suggestedAction:
+      'check_browser_codec_capabilities_and_local_sdp_diagnostics',
+  })
   expect(await page.evaluate(() => window.rejectedLocalOffers)).toBe(2)
   expect(offers.map(offer => offer.video)).toEqual([true, true, false])
   expect(offers[2]).toEqual({ audio: true, video: false, codecs: [] })
@@ -229,6 +296,38 @@ test('publishes audio without a video section after both video offers fail', asy
   } finally {
     await listenerContext.close()
   }
+})
+
+test('identifies a server answer rejected by the browser', async ({ page }) => {
+  const publishFailures: BrowserLog[] = []
+  page.on('request', request => {
+    if (
+      request.method() !== 'POST' ||
+      new URL(request.url()).pathname !== '/log'
+    )
+      return
+    const logs = request.postDataJSON()?.logs as BrowserLog[] | undefined
+    publishFailures.push(
+      ...(logs ?? []).filter(log => log.event === 'whip_publish_failed')
+    )
+  })
+  await rejectLocalOffers(page, 'first-video-answer')
+  await createMeeting(page)
+  await expectVideoPlaying(page.getByTestId('video-self'))
+  await joinRoom(page, 'Publisher')
+
+  await expect.poll(() => publishFailures.length).toBe(1)
+  expect(publishFailures[0].data).toMatchObject({
+    mode: 'preferred',
+    phase: 'setRemoteDescription',
+    errorName: 'OperationError',
+    diagnosis: 'browser_rejected_server_sdp_answer',
+    suggestedAction:
+      'compare_browser_codec_capabilities_with_live777_answer_and_server_logs',
+  })
+  expect(JSON.stringify(publishFailures)).not.toMatch(
+    /a=ice-|synthetic-ice-password|v=0|Bearer /
+  )
 })
 
 test('stops automatic publish retries when every local offer is rejected', async ({

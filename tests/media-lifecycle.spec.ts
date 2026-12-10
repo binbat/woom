@@ -23,6 +23,7 @@ async function mockSwitchableCameras(
     | 'restore-fails'
     | 'permission-denied'
     | 'unsupported-device-id'
+    | 'ignored-facing-mode'
 ) {
   await page.addInitScript(mode => {
     const mediaDevices = navigator.mediaDevices
@@ -78,7 +79,7 @@ async function mockSwitchableCameras(
 
     mediaDevices.enumerateDevices = async () => {
       const devices = await originalEnumerateDevices()
-      return [
+      const videoInputs = [
         ...devices.filter(device => device.kind !== 'videoinput'),
         {
           deviceId: 'camera-front',
@@ -98,7 +99,16 @@ async function mockSwitchableCameras(
             return this
           },
         },
-      ] as MediaDeviceInfo[]
+      ]
+      return (
+        mode === 'ignored-facing-mode'
+          ? videoInputs.filter(
+              device =>
+                device.kind !== 'videoinput' ||
+                device.deviceId === 'camera-front'
+            )
+          : videoInputs
+      ) as MediaDeviceInfo[]
     }
 
     mediaDevices.getUserMedia = async constraints => {
@@ -109,8 +119,10 @@ async function mockSwitchableCameras(
       const requestedDeviceId = firstConstraintValue(deviceConstraint)
       const requestedFacingMode = firstConstraintValue(facingConstraint)
       const cameraId =
-        requestedDeviceId ||
-        (requestedFacingMode === 'user' ? 'camera-front' : 'camera-back')
+        mode === 'ignored-facing-mode'
+          ? 'camera-front'
+          : requestedDeviceId ||
+            (requestedFacingMode === 'user' ? 'camera-front' : 'camera-back')
 
       if (videoConstraints && cameraId === 'camera-back') {
         state.backAttempts++
@@ -229,6 +241,7 @@ test.describe('device and media lifecycle', () => {
       await joinRoom(page, 'Alice')
       await expectVideoPlaying(page.getByTestId('video-self'))
       await openMobileActions(page)
+      const publishRequestsBeforeSwitch = publishRequests.length
       await page.getByTestId('mobile-switch-camera').click()
 
       await expect
@@ -282,8 +295,9 @@ test.describe('device and media lifecycle', () => {
         audioReplacements: 0,
         publishedVideo: { deviceId: 'camera-back', facingMode: 'environment' },
       })
-      expect(publishRequests).toHaveLength(1)
+      expect(publishRequests).toHaveLength(publishRequestsBeforeSwitch)
 
+      const publishRequestsBeforeSecondSwitch = publishRequests.length
       await page.getByTestId('mobile-switch-camera').click()
       await expect
         .poll(() =>
@@ -309,7 +323,7 @@ test.describe('device and media lifecycle', () => {
           facingMode: 'user',
           publishedVideo: { deviceId: 'camera-front', facingMode: 'user' },
         })
-      expect(publishRequests).toHaveLength(1)
+      expect(publishRequests).toHaveLength(publishRequestsBeforeSecondSwitch)
     } finally {
       await context.close()
     }
@@ -448,12 +462,69 @@ test.describe('device and media lifecycle', () => {
     }
   })
 
+  test('reports an unchanged camera when facing mode is ignored', async ({
+    browser,
+  }) => {
+    const logs: Array<{ event: string; data?: Record<string, unknown> }> = []
+    const context = await browser.newContext({ ...devices['Pixel 7'] })
+    const mobilePage = await context.newPage()
+    try {
+      mobilePage.on('request', request => {
+        if (
+          request.method() !== 'POST' ||
+          new URL(request.url()).pathname !== '/log'
+        )
+          return
+        const entries = request.postDataJSON()?.logs as typeof logs | undefined
+        logs.push(
+          ...(entries ?? []).filter(
+            entry => entry.event === 'camera_switch_result'
+          )
+        )
+      })
+      await mockSwitchableCameras(mobilePage, 'ignored-facing-mode')
+      await createMeeting(mobilePage)
+      await joinRoom(mobilePage, 'Alice')
+      await expectVideoPlaying(mobilePage.getByTestId('video-self'))
+      await openMobileActions(mobilePage)
+      const switchButton = mobilePage.getByTestId('mobile-switch-camera')
+      await switchButton.click()
+      await expect(switchButton).toBeDisabled()
+      await expect(switchButton).toBeEnabled()
+      await mobilePage.evaluate(() =>
+        window.dispatchEvent(new Event('beforeunload'))
+      )
+
+      await expect.poll(() => logs.length).toBe(1)
+      expect(logs[0].data).toMatchObject({
+        status: 'unchanged',
+        switchConfirmed: false,
+      })
+    } finally {
+      await context.close()
+    }
+  })
+
   test('keeps the current camera active after a permission failure', async ({
     browser,
   }) => {
+    const logs: Array<{ event: string; data?: Record<string, unknown> }> = []
     const context = await browser.newContext({ ...devices['Pixel 7'] })
     const page = await context.newPage()
     try {
+      page.on('request', request => {
+        if (
+          request.method() !== 'POST' ||
+          new URL(request.url()).pathname !== '/log'
+        )
+          return
+        const entries = request.postDataJSON()?.logs as typeof logs | undefined
+        logs.push(
+          ...(entries ?? []).filter(
+            entry => entry.event === 'camera_switch_result'
+          )
+        )
+      })
       await mockSwitchableCameras(page, 'permission-denied')
       await createMeeting(page)
       await joinRoom(page, 'Alice')
@@ -487,6 +558,11 @@ test.describe('device and media lifecycle', () => {
         'data-active',
         'true'
       )
+      await expect.poll(() => logs.length).toBe(1)
+      expect(logs[0].data).toMatchObject({
+        diagnosis: 'camera_permission_or_policy_denied',
+        suggestedAction: 'check_camera_permission_and_browser_site_settings',
+      })
     } finally {
       await context.close()
     }

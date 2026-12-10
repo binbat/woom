@@ -45,7 +45,13 @@ interface WHIPData extends Data {
 }
 
 type PublishMode = 'preferred' | 'baseline' | 'audio-only'
-type LocalOfferStage = 'configure' | 'createOffer' | 'setLocalDescription'
+type PublishStage =
+  | 'configure'
+  | 'createOffer'
+  | 'whip_request'
+  | 'whip_response_processing'
+  | 'setLocalDescription'
+  | 'setRemoteDescription'
 
 interface PublishSession {
   generation: number
@@ -102,6 +108,83 @@ function isConstraintError(error: unknown) {
   )
 }
 
+function cameraErrorDiagnostics(error: unknown) {
+  const errorName =
+    error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name)
+      ? error.name
+      : 'Error'
+  const constraint =
+    error instanceof DOMException &&
+    'constraint' in error &&
+    typeof error.constraint === 'string'
+      ? error.constraint
+      : undefined
+  if (errorName === 'NotAllowedError' || errorName === 'SecurityError') {
+    return {
+      errorName,
+      constraint,
+      diagnosis: 'camera_permission_or_policy_denied',
+      suggestedAction: 'check_camera_permission_and_browser_site_settings',
+    }
+  }
+  if (errorName === 'NotFoundError' || errorName === 'OverconstrainedError') {
+    return {
+      errorName,
+      constraint,
+      diagnosis: 'requested_camera_or_constraint_unavailable',
+      suggestedAction: 'check_available_cameras_and_retry_facing_mode_fallback',
+    }
+  }
+  if (errorName === 'NotReadableError' || errorName === 'AbortError') {
+    return {
+      errorName,
+      constraint,
+      diagnosis: 'camera_busy_or_source_start_failed',
+      suggestedAction: 'close_other_camera_users_and_retry_camera_switch',
+    }
+  }
+  return {
+    errorName,
+    constraint,
+    diagnosis: 'camera_switch_failed_for_unclassified_reason',
+    suggestedAction: 'check_browser_console_and_camera_permissions',
+  }
+}
+
+class CameraSwitchSupersededError extends Error {
+  constructor() {
+    super('Camera switch superseded by a newer video request')
+    this.name = 'CameraSwitchSupersededError'
+  }
+}
+
+function cameraSwitchConfirmation(
+  currentDeviceId: string,
+  currentFacingMode: CameraFacingMode | undefined,
+  targetFacingMode: CameraFacingMode,
+  returnedDeviceId?: string,
+  returnedFacingMode?: string
+): 'succeeded' | 'unchanged' | 'mismatch' | 'unverified' {
+  const facingModeKnown =
+    returnedFacingMode === 'user' || returnedFacingMode === 'environment'
+  const deviceChanged =
+    !!returnedDeviceId && returnedDeviceId !== currentDeviceId
+  if (returnedDeviceId && !deviceChanged) return 'unchanged'
+  if (facingModeKnown && returnedFacingMode !== targetFacingMode)
+    return deviceChanged ? 'mismatch' : 'unchanged'
+  if (
+    deviceChanged ||
+    (facingModeKnown && returnedFacingMode === targetFacingMode)
+  )
+    return 'succeeded'
+  if (
+    returnedDeviceId === currentDeviceId ||
+    currentFacingMode === targetFacingMode
+  )
+    return 'unchanged'
+  return 'unverified'
+}
+
 class WHIPContext extends Context {
   cache: WHIPData
 
@@ -115,6 +198,9 @@ class WHIPContext extends Context {
   private generation = 0
   private wantsRunning = false
   private videoMode: PublishMode = 'preferred'
+  private lastPublishFailure:
+    | { diagnosis: string; suggestedAction: string }
+    | undefined
   private mediaNegotiationFailed = false
   private retiringSession: Promise<void> | undefined
   private startOperation:
@@ -165,12 +251,13 @@ class WHIPContext extends Context {
       throw error
     }
   }
-  stopScreenSharing = async () =>
-    this.updateVideo(
+  stopScreenSharing = async () => {
+    await this.updateVideo(
       this.normalVideoRequest.current,
       this.normalVideoRequest.constraints,
       true
     )
+  }
   revokeScreenSharing = async () => {
     if (
       this.pendingScreenGeneration === this.videoGeneration ||
@@ -324,30 +411,49 @@ class WHIPContext extends Context {
     const session = this.createSession(generation, mode)
     this.session = session
     const { pc, client } = session
-    let stage: LocalOfferStage | undefined = 'configure'
+    const phase: { value: PublishStage | undefined } = { value: 'configure' }
     let offerSdp: string | undefined
     let published = false
     try {
-      if (!this.addPublishTracks(pc, mode)) return false
-      stage = undefined
+      if (!this.addPublishTracks(pc, mode)) {
+        this.lastPublishFailure = {
+          diagnosis: 'no_mutual_h264_baseline',
+          suggestedAction:
+            'check_browser_h264_capabilities_or_continue_audio_only',
+        }
+        log('warn', 'whip_codec_fallback', '', {
+          id: this.id,
+          mode,
+          diagnosis: this.lastPublishFailure.diagnosis,
+          suggestedAction: this.lastPublishFailure.suggestedAction,
+          ...videoOfferDiagnostics(),
+        })
+        return false
+      }
       // whip-whep applies the offer after the POST provides ICE servers. Mark
       // failures at the browser API call so signaling errors can still retry.
       const createOffer = pc.createOffer.bind(pc)
       const setLocalDescription = pc.setLocalDescription.bind(pc)
+      const setRemoteDescription = pc.setRemoteDescription.bind(pc)
       Object.assign(pc, {
         async createOffer(options?: RTCOfferOptions) {
-          stage = 'createOffer'
+          phase.value = 'createOffer'
           const offer = await createOffer(options)
           offerSdp = offer.sdp
-          stage = undefined
+          phase.value = 'whip_request'
           return offer
         },
         async setLocalDescription(
           description?: RTCLocalSessionDescriptionInit
         ) {
-          stage = 'setLocalDescription'
+          phase.value = 'setLocalDescription'
           await setLocalDescription(description)
-          stage = undefined
+          phase.value = 'whip_response_processing'
+        },
+        async setRemoteDescription(description: RTCSessionDescriptionInit) {
+          phase.value = 'setRemoteDescription'
+          await setRemoteDescription(description)
+          phase.value = undefined
         },
       })
       this.userStatus.state = StreamState.Signaled
@@ -360,14 +466,40 @@ class WHIPContext extends Context {
       )
       await session.publish
       published = true
+      log('info', 'whip_publish_mode', '', {
+        id: this.id,
+        mode,
+        videoAvailable: mode !== 'audio-only',
+        fallbackUsed: mode !== 'preferred',
+      })
       return true
     } catch (error) {
       if (!this.isRunningGeneration(generation)) return false
       const errorName = error instanceof Error ? error.name : ''
       const safeName = /^[A-Za-z]{1,40}$/.test(errorName) ? errorName : 'Error'
-      if (!stage) {
-        // Upstream/browser errors can embed SDP. Keep only the library's
-        // fixed signaling messages and the error name.
+      const stage = phase.value
+      const diagnosis =
+        stage === 'setRemoteDescription'
+          ? 'browser_rejected_server_sdp_answer'
+          : stage === 'whip_request'
+            ? 'whip_request_or_server_response_failed'
+            : stage === 'whip_response_processing'
+              ? 'whip_response_or_local_ice_processing_failed'
+              : 'browser_rejected_local_sdp'
+      const suggestedAction =
+        stage === 'setRemoteDescription'
+          ? 'compare_browser_codec_capabilities_with_live777_answer_and_server_logs'
+          : stage === 'whip_request'
+            ? 'check_network_proxy_and_live777_http_status_or_server_logs'
+            : stage === 'whip_response_processing'
+              ? 'check_whip_response_headers_and_browser_local_ice_parameters'
+              : 'check_browser_codec_capabilities_and_local_sdp_diagnostics'
+      this.lastPublishFailure = { diagnosis, suggestedAction }
+      if (
+        stage !== 'configure' &&
+        stage !== 'createOffer' &&
+        stage !== 'setLocalDescription'
+      ) {
         const message = error instanceof Error ? error.message : ''
         const safeMessage =
           /^Request rejected with status [1-5]\d{2}$/.test(message) ||
@@ -376,7 +508,12 @@ class WHIPContext extends Context {
             : ''
         log('error', 'whip_publish_failed', safeMessage, {
           id: this.id,
+          mode,
+          phase: stage ?? 'unknown',
           errorName: safeName,
+          diagnosis,
+          suggestedAction,
+          ...videoOfferDiagnostics(offerSdp),
         })
         this.setFailedState()
         return true
@@ -387,6 +524,8 @@ class WHIPContext extends Context {
         mode,
         hasVideo: mode !== 'audio-only',
         errorName: safeName,
+        diagnosis,
+        suggestedAction,
         ...videoOfferDiagnostics(offerSdp),
       })
       return false
@@ -401,17 +540,45 @@ class WHIPContext extends Context {
       const mode = this.stream.getVideoTracks().length
         ? this.videoMode
         : 'audio-only'
+      this.lastPublishFailure = undefined
       if (await this.publishAttempt(generation, mode)) return true
       if (!this.isRunningGeneration(generation)) return false
       if (mode === 'audio-only') {
+        log('error', 'whip_negotiation_exhausted', '', {
+          id: this.id,
+          mode,
+          ...(this.lastPublishFailure ?? {
+            diagnosis: 'audio_only_negotiation_failed',
+            suggestedAction: 'check_microphone_and_live777_signaling_logs',
+          }),
+        })
         this.mediaNegotiationFailed = true
         this.setFailedState()
         return false
       }
       if (mode === 'preferred') {
         this.videoMode = 'baseline'
+        log('warn', 'whip_video_fallback', '', {
+          id: this.id,
+          fromMode: mode,
+          toMode: 'baseline',
+          ...(this.lastPublishFailure ?? {
+            diagnosis: 'preferred_video_negotiation_failed',
+            suggestedAction: 'check_browser_codec_capabilities_and_sdp_logs',
+          }),
+        })
       } else {
         this.videoMode = 'audio-only'
+        log('warn', 'whip_video_fallback', '', {
+          id: this.id,
+          fromMode: mode,
+          toMode: 'audio-only',
+          ...(this.lastPublishFailure ?? {
+            diagnosis: 'baseline_video_negotiation_failed',
+            suggestedAction:
+              'check_h264_baseline_support_or_continue_audio_only',
+          }),
+        })
         this.videoGeneration++
         this.pendingScreenGeneration = undefined
         this.disableVideo()
@@ -481,8 +648,8 @@ class WHIPContext extends Context {
       currentDeviceId: string
       candidateCount: number
     }
-  ) {
-    if (this.videoMode === 'audio-only') return
+  ): Promise<boolean> {
+    if (this.videoMode === 'audio-only') return false
     const generation = ++this.videoGeneration
     if (
       !cameraAttempt &&
@@ -504,7 +671,7 @@ class WHIPContext extends Context {
       this.userStatus.video &&
       !this.virtualBackgroundEnabled
     )
-      return
+      return true
 
     const previousSegmentation = this.segmentation
     let mediaStream: MediaStream
@@ -587,7 +754,7 @@ class WHIPContext extends Context {
       if (this.pendingScreenGeneration === generation)
         this.pendingScreenGeneration = undefined
       segmentation?.destroyStream()
-      if (generation !== this.videoGeneration) return
+      if (generation !== this.videoGeneration) return false
       throw e
     }
 
@@ -596,7 +763,7 @@ class WHIPContext extends Context {
     if (generation !== this.videoGeneration) {
       stopTracks(mediaStream)
       segmentation?.destroyStream()
-      return
+      return false
     }
     const videoTracks = mediaStream.getVideoTracks()
     if (
@@ -657,7 +824,8 @@ class WHIPContext extends Context {
     this.sync()
     this.syncUserStatus(this.userStatus)
     await this.replaceTrack('video', videoTracks[0] || null)
-    if (generation !== this.videoGeneration) return
+    if (generation !== this.videoGeneration) return false
+    return true
   }
 
   private async releaseCameraForRetry() {
@@ -781,30 +949,49 @@ class WHIPContext extends Context {
         status: 'started',
       })
       try {
-        await this.updateVideo(
+        const applied = await this.updateVideo(
           deviceId,
           constraints,
           false,
           preserveVirtualBackground,
           diagnostics
         )
+        if (!applied) throw new CameraSwitchSupersededError()
         const returnedTrack = this.stream.getVideoTracks()[0]
         const returnedSettings =
           this.segmentation?.getCameraSettings() || returnedTrack?.getSettings()
+        const switchConfirmed = cameraSwitchConfirmation(
+          currentDeviceId,
+          currentFacingMode,
+          targetFacingMode,
+          returnedSettings?.deviceId,
+          returnedSettings?.facingMode
+        )
         log('info', 'camera_switch_attempt', '', {
           ...diagnostics,
           durationMs: Math.round(performance.now() - attemptStartedAt),
           returnedFacingMode: returnedSettings?.facingMode,
           returnedDeviceId: returnedSettings?.deviceId,
-          status: 'succeeded',
+          switchConfirmed: switchConfirmed === 'succeeded',
+          status: switchConfirmed,
         })
         return returnedSettings
       } catch (error) {
-        log('warn', 'camera_switch_attempt', String(error), {
-          ...diagnostics,
-          durationMs: Math.round(performance.now() - attemptStartedAt),
-          status: 'failed',
-        })
+        const errorDiagnostics = cameraErrorDiagnostics(error)
+        log(
+          error instanceof CameraSwitchSupersededError ? 'info' : 'warn',
+          'camera_switch_attempt',
+          String(error),
+          {
+            ...diagnostics,
+            ...errorDiagnostics,
+            durationMs: Math.round(performance.now() - attemptStartedAt),
+            status:
+              error instanceof CameraSwitchSupersededError
+                ? 'superseded'
+                : 'failed',
+          }
+        )
         throw error
       }
     }
@@ -872,6 +1059,17 @@ class WHIPContext extends Context {
       }
     }
 
+    if (lastError instanceof CameraSwitchSupersededError) {
+      log('info', 'camera_switch_result', '', {
+        switchId,
+        currentDeviceId,
+        attemptCount: attempt,
+        durationMs: Math.round(performance.now() - startedAt),
+        status: 'superseded',
+      })
+      return
+    }
+
     if (lastError === undefined) {
       const returnedTrack = this.stream.getVideoTracks()[0]
       const returnedSettings =
@@ -881,6 +1079,13 @@ class WHIPContext extends Context {
         returnedSettings?.facingMode === 'environment'
           ? returnedSettings.facingMode
           : targetFacingMode
+      const switchConfirmed = cameraSwitchConfirmation(
+        currentDeviceId,
+        currentFacingMode,
+        targetFacingMode,
+        returnedSettings?.deviceId,
+        returnedSettings?.facingMode
+      )
       log('info', 'camera_switch_result', '', {
         switchId,
         currentDeviceId,
@@ -893,7 +1098,8 @@ class WHIPContext extends Context {
         oldSourceReleased,
         fallbackUsed,
         durationMs: Math.round(performance.now() - startedAt),
-        status: 'succeeded',
+        switchConfirmed: switchConfirmed === 'succeeded',
+        status: switchConfirmed,
       })
       return
     }
@@ -905,7 +1111,7 @@ class WHIPContext extends Context {
           ...originalConstraints,
           deviceId: restoreDeviceId ? { exact: restoreDeviceId } : undefined,
         }
-        await this.updateVideo(
+        const restored = await this.updateVideo(
           restoreDeviceId,
           restoreConstraints,
           true,
@@ -921,7 +1127,18 @@ class WHIPContext extends Context {
             candidateCount: devices.length,
           }
         )
+        if (!restored) {
+          log('info', 'camera_switch_result', '', {
+            switchId,
+            currentDeviceId,
+            attemptCount: attempt + 1,
+            durationMs: Math.round(performance.now() - startedAt),
+            status: 'superseded_during_restore',
+          })
+          return
+        }
         log('warn', 'camera_switch_result', String(lastError), {
+          ...cameraErrorDiagnostics(lastError),
           switchId,
           currentDeviceId,
           restoredDeviceId: this.currentDeviceVideo,
@@ -936,6 +1153,7 @@ class WHIPContext extends Context {
       } catch (restoreError) {
         await this.disableVideoAfterCameraSwitchFailure()
         log('error', 'camera_switch_result', String(lastError), {
+          ...cameraErrorDiagnostics(lastError),
           switchId,
           currentDeviceId,
           candidateCount: devices.length,
@@ -951,6 +1169,7 @@ class WHIPContext extends Context {
       }
     } else {
       log('error', 'camera_switch_result', String(lastError), {
+        ...cameraErrorDiagnostics(lastError),
         switchId,
         currentDeviceId,
         candidateCount: devices.length,
@@ -975,7 +1194,7 @@ class WHIPContext extends Context {
     const request = {
       current,
       constraints,
-      promise: this.updateVideo(current, constraints),
+      promise: this.updateVideo(current, constraints).then(() => undefined),
     }
     this.pendingVideoRequest = request
     try {
