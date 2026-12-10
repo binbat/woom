@@ -1,0 +1,17 @@
+[package]
+name = "woom-usage"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+# This helper crate still uses the upstream Rate/Journal API that WOOM
+# needs for standard-cost accounting. The running Live777 service is pinned
+# independently to the #540 merge in compose.yml and the CI workflow.
+live777-usage = { git = "https://github.com/binbat/live777", rev = "00bcb69ed3e2f174b96735a82ee12fffa4bb7620" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+tokio = { version = "1", features = ["rt"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }

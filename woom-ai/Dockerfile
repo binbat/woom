@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends cmake \
 COPY woom-ai/Cargo.toml woom-ai/Cargo.lock ./
 COPY woom-ai/src ./src
 COPY crates/woom-audio /app/crates/woom-audio
+COPY crates/woom-usage /app/crates/woom-usage
 RUN cargo build --release --locked
 
 FROM debian:bookworm-slim AS models

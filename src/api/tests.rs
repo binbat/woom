@@ -10,6 +10,7 @@ use super::*;
 use crate::model::Message;
 
 mod admin;
+mod ai_selection;
 mod cable;
 mod caption_audio;
 mod caption_translation;
@@ -17,6 +18,7 @@ mod logging;
 mod minutes;
 mod recording;
 mod revocation;
+mod usage;
 
 const TEST_SECRET: &str = "test-secret-0123456789abcdef0123456789";
 const TEST_LOG_READ_TOKEN: &str = "log-read-token-0123456789abcdef0123456789";
@@ -74,6 +76,7 @@ fn test_config(live777_url: &str) -> Config {
         admin_user: None,
         admin_password: None,
         events_cable: false,
+        usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
     }
 }
@@ -529,7 +532,7 @@ async fn media_sessions_preserve_location_and_enforce_binding_and_membership() {
         .route("/whep/{uuid}", any(session_upstream))
         .route("/session/{*rest}", any(session_upstream));
     let upstream = serve(upstream_router).await;
-    let (server, _state) = spawn_app(&upstream.origin).await;
+    let (server, state) = spawn_app(&upstream.origin).await;
     let client = reqwest::Client::new();
     let owner = new_user(&client, &server).await;
     let guest = new_user(&client, &server).await;
@@ -554,6 +557,26 @@ async fn media_sessions_preserve_location_and_enforce_binding_and_membership() {
         "/session/whip-session?resource=whip"
     );
     initial.json::<Value>().await.unwrap();
+    let attribution = state
+        .usage
+        .states("media-session:whip-session")
+        .await
+        .unwrap();
+    assert_eq!(attribution.len(), 1);
+    let attribution: woom_usage::Context = serde_json::from_str(&attribution[0].1).unwrap();
+    assert_eq!(
+        attribution.resource_id,
+        state
+            .store
+            .room_state(&room_id)
+            .await
+            .unwrap()
+            .meeting
+            .unwrap()
+            .meeting_no
+    );
+    assert_eq!(attribution.participant_id, owner.stream_id);
+    assert_eq!(attribution.purpose, "camera");
 
     for user in [&guest, &outsider] {
         let rejected = bearer(
@@ -931,6 +954,7 @@ async fn event_stream_recovers_a_full_snapshot_after_lag() {
         admin_user: None,
         admin_password: None,
         events_cable: false,
+        usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
     };
     let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);

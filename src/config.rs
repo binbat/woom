@@ -16,6 +16,7 @@ pub struct Config {
     pub admin_password: Option<String>,
     pub events_cable: bool,
     pub data_file: PathBuf,
+    pub usage_database: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -186,11 +187,28 @@ impl Config {
         {
             ai.vocabulary_file = Some(data_file.with_extension("asr-vocabularies.json"));
         }
+        let usage_database = lookup("WOOM_USAGE_DATABASE")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| {
+                if data_file == std::path::Path::new(":memory:") {
+                    ":memory:".into()
+                } else {
+                    data_file
+                        .with_extension("usage.sqlite")
+                        .display()
+                        .to_string()
+                }
+            });
+        if ai_url.is_none() && ai.usage_database.is_none() {
+            ai.usage_database = Some(usage_database.clone());
+        }
         Ok(Self {
+            usage_database,
             secret,
             port: env("PORT", "4000"),
-            live777_url: env("LIVE777_URL", "http://localhost:7777"),
-            live777_token: env("LIVE777_TOKEN", ""),
+            live777_url: lookup("LIVEMAN_URL")
+                .unwrap_or_else(|| env("LIVE777_URL", "http://localhost:7777")),
+            live777_token: lookup("LIVEMAN_TOKEN").unwrap_or_else(|| env("LIVE777_TOKEN", "")),
             log_read_token,
             caption_token,
             ai,

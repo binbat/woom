@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { newRoom, newUser, setApiToken } from '../lib/api'
-import { t } from '../lib/i18n'
+import {
+  type AiCatalog,
+  defaultAiSelection,
+  getAiModels,
+  newRoom,
+  newUser,
+  setApiToken,
+} from '../lib/api'
+import { errorText, t } from '../lib/i18n'
 import {
   delStorage,
   getStorage,
@@ -10,8 +17,10 @@ import {
   setStorageStream,
 } from '../lib/storage'
 import { adminMode, meetingId } from '../store/atoms'
+import AiModels from './ai-models.vue'
 import Records from './records.vue'
 import Settings from './settings.vue'
+import SvgChevron from './svg/chevron.vue'
 import SvgSetting from './svg/setting.vue'
 
 const tmpId = ref<string>('')
@@ -19,8 +28,30 @@ const tmpId = ref<string>('')
 // the bare welcome page, not even for an id typed into the input
 const pathId = ref<string>('')
 const isSetting = ref(false)
+const showAi = ref(false)
+const ai = ref(defaultAiSelection())
+const catalog = ref<AiCatalog>()
+const createError = ref<unknown>('')
+const creating = ref(false)
+const toggleAi = async () => {
+  showAi.value = !showAi.value
+  if (!showAi.value || catalog.value) return
+  try {
+    await getLoginStatus()
+    catalog.value = await getAiModels()
+  } catch (e) {
+    createError.value = e
+  }
+}
 
-const getLoginStatus = async () => {
+let loginTask: Promise<void> | undefined
+const getLoginStatus = () => {
+  loginTask ??= login().finally(() => {
+    loginTask = undefined
+  })
+  return loginTask
+}
+const login = async () => {
   const user = getStorage()
   if (!user.token || !user.stream) {
     const res = await newUser()
@@ -40,9 +71,17 @@ const enterMeeting = (id: string) => {
 }
 
 const newMeeting = async () => {
-  await getLoginStatus()
-  const id = (await newRoom()).roomId
-  enterMeeting(id)
+  creating.value = true
+  createError.value = ''
+  try {
+    await getLoginStatus()
+    const id = (await newRoom(ai.value)).roomId
+    enterMeeting(id)
+  } catch (e) {
+    createError.value = e
+  } finally {
+    creating.value = false
+  }
 }
 
 const joinMeeting = async () => {
@@ -64,7 +103,23 @@ onMounted(() => {
 <template>
   <div class="panel w-full max-w-2xl p-6 sm:p-8 flex flex-col gap-5">
     <div class="flex flex-wrap items-stretch justify-center gap-3">
-      <button class="btn-primary" data-testid="new-meeting" :disabled="!!tmpId" @click="newMeeting()">{{ t('new_meeting') }}</button>
+      <div class="inline-flex shrink-0 rounded-xl" :class="{ 'shadow-lg shadow-indigo-950/40': !tmpId }">
+        <button class="btn-primary shadow-none" :class="{ 'rounded-r-none': !tmpId }" data-testid="new-meeting" :disabled="!!tmpId || creating" @click="newMeeting()">{{ t('new_meeting') }}</button>
+        <button
+          v-if="!tmpId"
+          class="inline-flex items-center justify-center gap-1 rounded-r-xl border-l border-indigo-400/40 bg-indigo-600 px-3 text-white transition-colors hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-300 disabled:pointer-events-none disabled:bg-slate-600"
+          :aria-label="t('ai_create_options')"
+          :title="t('ai_create_options')"
+          :aria-expanded="showAi"
+          aria-controls="create-ai-options"
+          :disabled="creating"
+          data-testid="create-ai-toggle"
+          @click="toggleAi"
+        >
+          <span class="text-xs font-semibold tracking-wide">AI</span>
+          <SvgChevron class="size-3.5 transition-transform" :class="{ 'rotate-180': showAi }" />
+        </button>
+      </div>
       <input
         v-model="tmpId"
         class="input-control flex-1 min-w-40 text-center text-xl font-mono tracking-widest"
@@ -75,6 +130,12 @@ onMounted(() => {
       <button class="btn-primary" data-testid="join-meeting" :disabled="!tmpId" @click="joinMeeting()">{{ t('join') }}</button>
       <button class="icon-btn" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true"><SvgSetting /></button>
     </div>
+    <div v-if="showAi && !tmpId" id="create-ai-options" class="rounded-xl border border-line bg-control p-4 sm:p-5" data-testid="create-ai-options">
+      <h3 class="mb-4 text-sm font-semibold text-heading">{{ t('ai_create_options') }}</h3>
+      <AiModels v-if="catalog" v-model="ai" :catalog="catalog" :stages="['realtimeAsr', 'correction', 'translation']" prefix="create-ai" />
+      <p class="mt-4 border-t border-line pt-3 text-xs leading-relaxed text-muted">{{ t('ai_translation_help') }}</p>
+    </div>
+    <p v-if="createError" class="text-sm text-danger" data-testid="create-meeting-error">{{ errorText(createError) }}</p>
     <p class="text-center text-sm text-muted">
       {{ t('reset_help') }}
       <a class="ml-1 text-danger underline underline-offset-2 cursor-pointer" @click="delStorage">{{ t('reset') }}</a>

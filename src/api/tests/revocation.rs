@@ -415,6 +415,7 @@ async fn lag_after_kick_and_new_meeting_returns_only_safe_end_snapshot() {
         admin_user: None,
         admin_password: None,
         events_cable: false,
+        usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
     };
     let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);

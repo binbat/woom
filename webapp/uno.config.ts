@@ -26,6 +26,8 @@ export default defineConfig({
     {
       'btn-primary':
         'inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-white bg-indigo-600 shadow-lg shadow-indigo-950/40 transition-colors duration-200 hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:pointer-events-none disabled:bg-slate-600 disabled:shadow-none',
+      'btn-secondary':
+        'inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-line font-semibold text-foreground bg-control transition-colors duration-200 hover:bg-control-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:pointer-events-none disabled:opacity-40',
       panel:
         'bg-panel backdrop-blur-md border border-line rounded-2xl shadow-2xl',
       'input-control':

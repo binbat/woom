@@ -6,7 +6,9 @@ pub use keywords::{normalize as normalize_keywords, SpeechHints};
 #[cfg(feature = "local-speech")]
 pub mod local;
 mod providers;
+mod selection;
 mod service;
+pub use selection::{Catalog, ModelOption, Selection};
 mod stream;
 
 pub use client::Client;

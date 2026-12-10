@@ -105,6 +105,7 @@ async fn spawn_app_with_providers(
             caption_stt_fallback_ws_url: None,
             caption_correction_model: "qwen3-asr-flash".to_string(),
             corrector_url: None,
+            usage_database: Some(":memory:".into()),
             ..woom_ai::Config::default()
         },
         ai_url: None,
@@ -112,6 +113,7 @@ async fn spawn_app_with_providers(
         admin_user: None,
         admin_password: None,
         events_cable: false,
+        usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
     };
     let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
@@ -743,7 +745,7 @@ async fn cleanup_chunks_long_transcripts_sequentially() {
     let chunks = transcript_chunks(&transcript, 30);
     assert!(chunks.len() > 1);
 
-    let response = generate_artifact(&state, &record, false, ArtifactKind::Cleanup, 30).await;
+    let response = generate_artifact(&state, &record, false, ArtifactKind::Cleanup, 30, None).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
@@ -850,5 +852,89 @@ async fn minutes_use_independent_ai_service_without_provider_keys_in_woom() {
     assert_eq!(
         mock.requests.lock().unwrap()[0].0,
         format!("Bearer {TEST_MINUTES_API_KEY}")
+    );
+}
+
+#[tokio::test]
+async fn record_model_override_routes_to_configured_provider_and_replaces_cache() {
+    let (primary, primary_requests) = spawn_minutes_upstream(StatusCode::OK).await;
+    let (secondary, secondary_requests) = spawn_minutes_upstream(StatusCode::OK).await;
+    let (server, state) = spawn_app_with_providers(
+        Some(&format!("{}/v1", primary.origin)),
+        Some(&format!("{}/v1", secondary.origin)),
+    )
+    .await;
+    let http = reqwest::Client::new();
+    let record = archived_meeting(&http, &server, true).await;
+    let url = format!(
+        "{}/room/{}/records/{}/minutes",
+        server.origin, record.room_id, record.meeting_no
+    );
+    let invalid = bearer(http.post(format!("{url}?modelId=arbitrary")), &record.owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), ReqwestStatus::BAD_REQUEST);
+    let first = bearer(http.post(format!("{url}?modelId=secondary")), &record.owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), ReqwestStatus::OK);
+    assert!(primary_requests.requests.lock().unwrap().is_empty());
+    assert_eq!(
+        secondary_requests.requests.lock().unwrap()[0].1["model"],
+        "fallback-model"
+    );
+    let cached = bearer(http.post(&url), &record.owner)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(cached["cached"], true);
+    let changed = bearer(http.post(format!("{url}?modelId=primary")), &record.owner)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(changed["cached"], false);
+    assert_eq!(
+        primary_requests.requests.lock().unwrap()[0].1["model"],
+        TEST_MINUTES_MODEL
+    );
+    assert_eq!(secondary_requests.requests.lock().unwrap().len(), 1);
+    let cleanup = bearer(
+        http.post(format!(
+            "{}/room/{}/records/{}/cleanup",
+            server.origin, record.room_id, record.meeting_no
+        )),
+        &record.owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(cleanup.status(), ReqwestStatus::OK);
+    // The AI gateway journal, not the WOOM summary database: the summary is
+    // filled by the collector loop, which this test does not run.
+    let usage = state.ai.usage_page(0).await.unwrap();
+    let purposes = usage
+        .records
+        .iter()
+        .map(|record| record.context.purpose.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        purposes
+            .iter()
+            .any(|purpose| purpose.starts_with("cleanup")),
+        "cleanup attempts are attributed as cleanup: {purposes:?}"
+    );
+    assert!(
+        purposes
+            .iter()
+            .all(|purpose| !purpose.starts_with("polishedTranscript")),
+        "usage purpose must be the feature, never the response key: {purposes:?}"
     );
 }

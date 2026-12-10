@@ -49,7 +49,11 @@ fn stripped(name: &HeaderName, connection: &[HeaderName], request: bool) -> bool
             | header::PROXY_AUTHORIZATION
             | header::TE
             | header::TRAILER
-    ) || name.as_str().eq_ignore_ascii_case("keep-alive")
+    ) || (request
+        && name
+            .as_str()
+            .eq_ignore_ascii_case(woom_usage::CONTEXT_HEADER))
+        || name.as_str().eq_ignore_ascii_case("keep-alive")
         || name.as_str().eq_ignore_ascii_case("proxy-connection")
         || (request && name == header::AUTHORIZATION)
         || connection.contains(name)
@@ -387,6 +391,27 @@ pub async fn forward(
             if let Some((path, session)) = session_mapping {
                 match register_media_session(&state, path, session.clone()).await {
                     Ok(replaced) => {
+                        let purpose = if crate::cable::events_room_id(&session.stream_id).is_some()
+                        {
+                            "events"
+                        } else if session.stream_id.ends_with("-screen") {
+                            "screen"
+                        } else {
+                            "camera"
+                        };
+                        if let Err(error) = crate::usage::remember_media_session(
+                            &state.usage,
+                            &session.resource,
+                            &session.meeting_no,
+                            &session.user_id,
+                            purpose,
+                        )
+                        .await
+                        {
+                            tracing::error!(
+                                "could not persist Live777 media session attribution: {error}"
+                            );
+                        }
                         revoke_media_sessions(&state, replaced).await;
                         // A publisher joining a meeting that is being recorded
                         // gets its stream recorded too.

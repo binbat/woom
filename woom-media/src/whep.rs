@@ -57,6 +57,7 @@ impl WhepSubscriber {
         live777_url: &str,
         stream_id: &str,
         token: Option<&str>,
+        usage_context: Option<&str>,
     ) -> Result<WhepSubscriber> {
         let http = reqwest::Client::builder()
             .connect_timeout(HTTP_CONNECT_TIMEOUT)
@@ -110,6 +111,7 @@ impl WhepSubscriber {
             stream_id,
             token,
             &gather_complete,
+            usage_context,
         )
         .await;
         let session_url = match negotiate_result {
@@ -172,6 +174,7 @@ async fn negotiate(
     stream_id: &str,
     token: Option<&str>,
     gather_complete: &Notify,
+    usage_context: Option<&str>,
 ) -> Result<String> {
     let offer_sdp = gather_offer_sdp(peer, gather_complete).await?;
 
@@ -182,6 +185,9 @@ async fn negotiate(
         .body(offer_sdp);
     if let Some(token) = token {
         request = request.bearer_auth(token);
+    }
+    if let Some(context) = usage_context {
+        request = request.header("x-live777-usage", context);
     }
     let response = request
         .send()

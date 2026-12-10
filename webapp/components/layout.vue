@@ -23,6 +23,8 @@ import {
   enabledPresentation,
   joinedMeetingNo,
   joinPassword,
+  meetingAi,
+  meetingAiVersion,
   meetingJoined,
   presentationStream,
   recordingAt,
@@ -364,6 +366,8 @@ const applySnapshot = (data: RoomSnapshot) => {
     presenter: data.presenter,
     locked: data.locked,
   }
+  if (data.ai) meetingAi.value = data.ai
+  if (data.aiVersion !== undefined) meetingAiVersion.value = data.aiVersion
   recordingAt.value = data.recordingAt
   roomParticipants.value = data.participants
   // heal unread for messages missed as live events (e.g. fired while the
