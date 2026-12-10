@@ -148,6 +148,18 @@ async function tickWithAudio(page: Page) {
   await page.evaluate(() => window.rtc.context.run())
 }
 
+async function decodedVideoFrames(page: Page) {
+  return page.evaluate(async () => {
+    let frames = 0
+    const stats = await window.rtc.nativeStats()
+    stats.forEach(stat => {
+      if (stat.type === 'inbound-rtp' && stat.kind === 'video')
+        frames += stat.framesDecoded ?? 0
+    })
+    return frames
+  })
+}
+
 async function attachPlaybackElement(page: Page) {
   await page.evaluate(() => {
     const { context, playback } = window.rtc
@@ -317,19 +329,7 @@ test('a decoder stall is detected even when the video track is unmuted', async (
   page,
 }) => {
   await setup(page, 'playing')
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        let frames = 0
-        const stats = await window.rtc.nativeStats()
-        stats.forEach(stat => {
-          if (stat.type === 'inbound-rtp' && stat.kind === 'video')
-            frames += stat.framesDecoded ?? 0
-        })
-        return frames
-      })
-    )
-    .toBeGreaterThan(0)
+  await expect.poll(() => decodedVideoFrames(page)).toBeGreaterThan(0)
   expect(
     await page.evaluate(
       () => window.rtc.context.stream.getVideoTracks()[0].muted
@@ -646,8 +646,12 @@ test('connected sessions with no decodable media share a bounded retry budget', 
         ) ?? []
     )
   })
+  // The video watchdog starts its healthy window on decoded frames.
+  await expect.poll(() => decodedVideoFrames(page)).toBeGreaterThan(0)
   await page.clock.setFixedTime(epoch + 3_601_000)
   await tickWithAudio(page)
+  const frames = await decodedVideoFrames(page)
+  await expect.poll(() => decodedVideoFrames(page)).toBeGreaterThan(frames)
   await page.clock.setFixedTime(epoch + 3_631_000)
   await tickWithAudio(page)
   await page.evaluate(async () => {
