@@ -48,7 +48,10 @@ jobs:
 
   e2e:
     name: Playwright e2e (${{ matrix.transport }})
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04 is the runner image used by the project. Its preinstalled
+    # Chromium and system libraries make Playwright's browser-only install
+    # sufficient. --with-deps still requests package names removed from 26.04.
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -65,7 +68,7 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
       - name: Check codec negotiation and WebRTC recovery
         if: matrix.transport == 'sse'
         run: npm run test:webrtc

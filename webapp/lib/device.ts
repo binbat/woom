@@ -40,8 +40,18 @@ async function asyncGetAudioStream(deviceId: string): Promise<MediaStream> {
 }
 
 async function asyncGetVideoStream(
-  deviceId: string,
-  constraints?: MediaTrackConstraints
+  deviceId: string | undefined,
+  constraints?: MediaTrackConstraints,
+  diagnostics?: {
+    switchId?: string
+    attempt?: number
+    oldSourceReleased?: boolean
+    fallbackUsed?: boolean
+    selectedConstraintType?: string
+    requestedFacingMode?: string
+    currentDeviceId?: string
+    candidateCount?: number
+  }
 ): Promise<MediaStream> {
   let stream: MediaStream = new MediaStream()
   try {
@@ -53,15 +63,27 @@ async function asyncGetVideoStream(
         video: constraints ?? { height: 720 },
       })
     } else {
+      const videoConstraints: MediaTrackConstraints = {
+        height: { ideal: 480 },
+        ...constraints,
+      }
+      if (
+        deviceId &&
+        !videoConstraints.deviceId &&
+        !videoConstraints.facingMode
+      ) {
+        videoConstraints.deviceId = deviceId
+      }
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: constraints ?? { height: 480, deviceId: deviceId },
+        video: videoConstraints,
       })
     }
   } catch (e) {
     log('error', 'get_user_media_failed', String(e), {
       kind: 'video',
       deviceId,
+      ...diagnostics,
     })
     throw e
   }
