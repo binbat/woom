@@ -48,7 +48,10 @@ jobs:
 
   e2e:
     name: Playwright e2e (${{ matrix.transport }})
-    runs-on: ubuntu-latest
+    # Playwright's --with-deps package list is not available on the moving
+    # Ubuntu 26.04 runner image. Keep browser dependencies on the supported
+    # Ubuntu 24.04 image until Playwright publishes a compatible list.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
