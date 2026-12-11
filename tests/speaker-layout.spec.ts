@@ -37,7 +37,7 @@ for (const viewport of [
       if (viewport.width < 768) {
         await alice.getByTestId('more-toggle').click()
         await expect(alice.getByTestId('mobile-toggle-speaker')).toContainText(
-          'on'
+          'On'
         )
         await alice.getByTestId('more-close').click()
       }
