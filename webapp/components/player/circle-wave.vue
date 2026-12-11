@@ -43,7 +43,6 @@ const start = () => {
 
   const data = new Uint8Array(analyser.frequencyBinCount)
   const center = SIZE / 2
-  const half = TICKS / 2
   const maxBin = Math.min(data.length - 1, 48)
 
   const draw = () => {
@@ -52,12 +51,14 @@ const start = () => {
     ctx.clearRect(0, 0, SIZE, SIZE)
 
     for (let i = 0; i < TICKS; i++) {
-      // Mirror left and right halves across speech bins (1..48) so vocal
-      // energy blooms symmetrically around the ring instead of bunching on one side.
-      const idx = i < half ? i : TICKS - 1 - i
-      const t = idx / (half - 1)
-      const bin = 1 + Math.floor(t ** 1.4 * (maxBin - 1))
-      const v = data[bin] / 255
+      // Spread speech bins (1..48) 360° around the ring with linear
+      // interpolation so vocal energy flows smoothly without mirroring.
+      const t = i / (TICKS - 1)
+      const binPos = 1 + t ** 1.4 * (maxBin - 1)
+      const lo = Math.floor(binPos)
+      const hi = Math.min(maxBin, lo + 1)
+      const frac = binPos - lo
+      const v = (data[lo] * (1 - frac) + data[hi] * frac) / 255
       const angle = (i / TICKS) * Math.PI * 2 - Math.PI / 2
       const len = MIN_LEN + v * MAX_EXTRA
       const cos = Math.cos(angle)
