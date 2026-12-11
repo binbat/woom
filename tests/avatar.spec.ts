@@ -73,7 +73,26 @@ test.describe('video-off avatar', () => {
       await expect(avatar).toBeVisible({ timeout: 15_000 })
       await expect(avatar).toContainText('A')
       await expect(avatar).toContainText('Alice')
-      await expect(bob.getByTestId('circle-wave')).toBeVisible()
+      const wave = bob.getByTestId('circle-wave')
+      await expect(wave).toBeVisible()
+      const avatarBox = await avatar.boundingBox()
+      const waveBox = await wave.boundingBox()
+      const nameBox = await bob.getByTestId('video-off-name').boundingBox()
+      expect(avatarBox).not.toBeNull()
+      expect(waveBox).not.toBeNull()
+      expect(nameBox).not.toBeNull()
+      if (!avatarBox || !waveBox || !nameBox) {
+        throw new Error('Avatar layout boxes are missing')
+      }
+      expect(waveBox.x).toBeGreaterThanOrEqual(avatarBox.x - 1)
+      expect(waveBox.y).toBeGreaterThanOrEqual(avatarBox.y - 1)
+      expect(waveBox.x + waveBox.width).toBeLessThanOrEqual(
+        avatarBox.x + avatarBox.width + 1
+      )
+      expect(waveBox.y + waveBox.height).toBeLessThanOrEqual(
+        avatarBox.y + avatarBox.height + 1
+      )
+      expect(nameBox.y).toBeGreaterThanOrEqual(waveBox.y + waveBox.height - 1)
     } finally {
       await contextAlice.close()
       await contextBob.close()

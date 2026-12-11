@@ -9,9 +9,11 @@ import { onMounted, onUnmounted, ref, watch } from 'vue'
 
 const props = defineProps<{ stream: MediaStream }>()
 
-const SIZE = 180
-const RADIUS = 52
-const TICKS = 120
+const SIZE = 320
+const RADIUS = 90
+const MIN_LEN = 6
+const MAX_EXTRA = 54
+const TICKS = 72
 
 const canvasRef = ref<HTMLCanvasElement>()
 let audioContext: AudioContext | undefined
@@ -35,12 +37,14 @@ const start = () => {
   audioContext.resume().catch(() => {})
   const source = audioContext.createMediaStreamSource(new MediaStream(tracks))
   const analyser = audioContext.createAnalyser()
-  analyser.fftSize = 256
+  analyser.fftSize = 512
   analyser.smoothingTimeConstant = 0.8
   source.connect(analyser)
 
   const data = new Uint8Array(analyser.frequencyBinCount)
   const center = SIZE / 2
+  const half = TICKS / 2
+  const maxBin = Math.min(data.length - 1, 48)
 
   const draw = () => {
     raf = requestAnimationFrame(draw)
@@ -48,17 +52,19 @@ const start = () => {
     ctx.clearRect(0, 0, SIZE, SIZE)
 
     for (let i = 0; i < TICKS; i++) {
-      // spread the frequency bins evenly over the tick ring, focusing on
-      // the lower 3/4 of the spectrum where speech energy lives
-      const bin = Math.floor((i / TICKS) * data.length * 0.75)
+      // Mirror left and right halves across speech bins (1..48) so vocal
+      // energy blooms symmetrically around the ring instead of bunching on one side.
+      const idx = i < half ? i : TICKS - 1 - i
+      const t = idx / (half - 1)
+      const bin = 1 + Math.floor(t ** 1.4 * (maxBin - 1))
       const v = data[bin] / 255
       const angle = (i / TICKS) * Math.PI * 2 - Math.PI / 2
-      const len = 3 + v * 24
+      const len = MIN_LEN + v * MAX_EXTRA
       const cos = Math.cos(angle)
       const sin = Math.sin(angle)
 
       ctx.strokeStyle = `rgba(129, 140, 248, ${0.25 + v * 0.75})`
-      ctx.lineWidth = 2
+      ctx.lineWidth = 3.5
       ctx.lineCap = 'round'
       ctx.beginPath()
       ctx.moveTo(center + cos * RADIUS, center + sin * RADIUS)
@@ -79,7 +85,7 @@ onUnmounted(stop)
     ref="canvasRef"
     :width="SIZE"
     :height="SIZE"
-    class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+    class="pointer-events-none absolute inset-0 h-full w-full"
     data-testid="circle-wave"
   />
 </template>
