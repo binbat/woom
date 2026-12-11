@@ -156,6 +156,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(protected)
         .merge(admin_routes(&state))
+        .route("/healthz", get(healthz))
         .route("/user/", post(create_user))
         .route(
             "/log",
@@ -190,6 +191,18 @@ pub fn router(state: AppState) -> Router {
             }),
         )
         .with_state(state)
+}
+
+/// Lightweight process health endpoint for deployment probes and the online
+/// regression canary. It deliberately does not include configuration,
+/// dependency credentials, or durable application state.
+async fn healthz() -> Json<serde_json::Value> {
+    let commit = std::env::var("WOOM_BUILD_SHA").unwrap_or_else(|_| "unknown".into());
+    Json(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "commit": commit,
+    }))
 }
 
 fn media_routes() -> Router<AppState> {

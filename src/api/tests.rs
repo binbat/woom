@@ -127,6 +127,22 @@ async fn new_user(client: &reqwest::Client, server: &TestServer) -> TestUser {
         .unwrap()
 }
 
+#[tokio::test]
+async fn health_endpoint_returns_safe_build_status_without_authentication() {
+    let (server, _state) = spawn_app("http://127.0.0.1:9").await;
+    let response = reqwest::get(format!("{}/healthz", server.origin))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    assert!(body["commit"].is_string());
+    let serialized = serde_json::to_string(&body).unwrap();
+    assert!(!serialized.contains(TEST_SECRET));
+    assert!(!serialized.contains("upstream-token"));
+}
+
 async fn new_room(client: &reqwest::Client, server: &TestServer, owner: &TestUser) -> String {
     let response = bearer(client.post(format!("{}/room/", server.origin)), owner)
         .send()

@@ -287,6 +287,31 @@ E2E_REUSE_SERVER=true npx playwright test
 
 The suite covers meeting and chat flows, authorization boundaries, media lifecycle, reconnect/recovery, video frame progress and PWA offline behavior.
 
+### Online regression canary
+
+`npm run test:online` runs only AI checks against an already deployed WOOM
+instance. It requires `E2E_ONLINE_BASE_URL`, accepts HTTPS targets and localhost
+for development, and never starts a local server. The configuration test reads
+the authenticated model catalog and verifies that each advertised choice is
+accepted and persisted. The inference tests publish a fixed Chinese speech
+sample through a browser meeting and verify live ASR, caption correction,
+translation, recorded-audio transcription, minutes and transcript cleanup by
+checking non-empty results and completed provider usage records.
+
+These tests call configured AI providers and can incur provider costs. Meetings
+end with a unique `online-ai-*` topic and remain archived so their usage stays
+auditable. The deployment workflow runs the tests after deploy when repository
+variable `WOOM_ONLINE_CANARY_ENABLED` is `true` and
+`WOOM_ONLINE_BASE_URL` is configured. The separate twelve-hour scheduled and
+manual workflow uses the `production-canary` GitHub Environment.
+
+To run against a deployed service, set `E2E_ONLINE_BASE_URL=https://...` and run
+`npm run test:online`. Disable the repository variable to keep automated online
+provider calls paused. The unauthenticated `/healthz` endpoint reports process
+status, package version and build commit. The Fly deploy job embeds `GITHUB_SHA`
+into the binary. Failure screenshots and test videos are retained as private
+workflow artifacts for one day.
+
 ### Meeting usage and standard costs
 
 WOOM can report per-meeting media/TURN and AI function/model usage with

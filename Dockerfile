@@ -26,6 +26,9 @@ RUN cargo build --release --locked
 
 FROM alpine:3.23 AS bin
 
+ARG WOOM_BUILD_SHA=unknown
+ENV WOOM_BUILD_SHA=${WOOM_BUILD_SHA}
+
 RUN mkdir -p /data
 
 COPY --from=builder /app/target/release/woom /usr/bin/woom

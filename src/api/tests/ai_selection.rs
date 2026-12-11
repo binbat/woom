@@ -1,6 +1,70 @@
 use super::*;
 
 #[tokio::test]
+async fn model_catalog_exposes_all_configured_ai_options_without_secrets() {
+    let mut cfg = test_config("http://127.0.0.1:9");
+    cfg.ai = woom_ai::Config {
+        qwen_url: Some("https://dashscope.example/v1".into()),
+        qwen_api_key: Some("qwen-catalog-secret".into()),
+        minutes_url: Some("https://dashscope.example/v1".into()),
+        minutes_model: Some("qwen-plus".into()),
+        minutes_api_key: Some("qwen-catalog-secret".into()),
+        deepseek_url: Some("https://deepseek.example/v1".into()),
+        deepseek_api_key: Some("deepseek-catalog-secret".into()),
+        minutes_fallback_url: Some("https://deepseek.example/v1".into()),
+        minutes_fallback_model: Some("deepseek-chat".into()),
+        minutes_fallback_api_key: Some("deepseek-catalog-secret".into()),
+        caption_stt_provider: woom_ai::CaptionSttProvider::Sherpa,
+        caption_stt_fallback_ws_url: Some("ws://127.0.0.1:6006".into()),
+        corrector_url: Some("qwen".into()),
+        corrector_fallback_url: Some("http://127.0.0.1:6007".into()),
+        ollama_url: Some("http://127.0.0.1:11434".into()),
+        ollama_model: Some("qwen3:8b".into()),
+        ..woom_ai::Config::default()
+    };
+    let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
+    let server = serve(router(state)).await;
+    let http = reqwest::Client::new();
+    let owner = new_user(&http, &server).await;
+    let response = bearer(http.get(format!("{}/ai/models", server.origin)), &owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::OK);
+    let catalog: Value = response.json().await.unwrap();
+
+    for (stage, id) in [
+        ("realtimeAsr", "local"),
+        ("realtimeAsr", "qwen"),
+        ("correction", "local"),
+        ("correction", "qwen"),
+        ("translation", "deepseek"),
+        ("translation", "qwen"),
+        ("transcription", "deepseek"),
+        ("transcription", "qwen"),
+        ("minutes", "primary"),
+        ("minutes", "secondary"),
+        ("minutes", "ollama"),
+        ("cleanup", "primary"),
+        ("cleanup", "secondary"),
+        ("cleanup", "ollama"),
+    ] {
+        assert!(
+            catalog[stage]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|option| option["id"] == id),
+            "catalog omitted {stage}/{id}: {catalog}"
+        );
+    }
+    let serialized = serde_json::to_string(&catalog).unwrap();
+    assert!(!serialized.contains("catalog-secret"));
+    assert!(!serialized.contains("dashscope.example"));
+    assert!(!serialized.contains("deepseek.example"));
+}
+
+#[tokio::test]
 async fn ai_models_validate_creation_enforce_owner_and_archive_versions() {
     let (server, state) = spawn_app("http://127.0.0.1:9").await;
     let http = reqwest::Client::new();

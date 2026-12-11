@@ -1072,3 +1072,113 @@ async fn transcription_model_selection_skips_the_other_provider_over_remote_http
         assert_eq!(selected.transcribe(AUDIO).await.unwrap(), expected);
     }
 }
+
+#[test]
+fn catalog_exposes_each_configured_ai_provider_and_validates_selections() {
+    type CatalogCase = (
+        &'static str,
+        Config,
+        &'static [(&'static str, &'static str)],
+    );
+    let cases: &[CatalogCase] = &[
+        (
+            "qwen",
+            Config {
+                qwen_url: Some("https://dashscope.example/v1".into()),
+                qwen_api_key: Some("qwen-test-key".into()),
+                minutes_url: Some("https://dashscope.example/v1".into()),
+                minutes_model: Some("qwen-plus".into()),
+                minutes_api_key: Some("qwen-test-key".into()),
+                corrector_url: Some("qwen".into()),
+                ..Config::default()
+            },
+            &[
+                ("realtimeAsr", "qwen"),
+                ("correction", "qwen"),
+                ("translation", "qwen"),
+                ("transcription", "qwen"),
+                ("minutes", "primary"),
+                ("cleanup", "primary"),
+            ],
+        ),
+        (
+            "deepseek",
+            Config {
+                deepseek_url: Some("https://deepseek.example/v1".into()),
+                deepseek_api_key: Some("deepseek-test-key".into()),
+                minutes_fallback_url: Some("https://deepseek.example/v1".into()),
+                minutes_fallback_model: Some("deepseek-chat".into()),
+                minutes_fallback_api_key: Some("deepseek-test-key".into()),
+                ..Config::default()
+            },
+            &[
+                ("translation", "deepseek"),
+                ("transcription", "deepseek"),
+                ("minutes", "secondary"),
+                ("cleanup", "secondary"),
+            ],
+        ),
+        (
+            "local",
+            Config {
+                caption_stt_provider: CaptionSttProvider::Sherpa,
+                caption_stt_fallback_ws_url: Some("ws://127.0.0.1:6006".into()),
+                corrector_url: Some("http://127.0.0.1:6007".into()),
+                ..Config::default()
+            },
+            &[("realtimeAsr", "local"), ("correction", "local")],
+        ),
+        (
+            "ollama",
+            Config {
+                ollama_url: Some("http://127.0.0.1:11434".into()),
+                ollama_model: Some("qwen3:8b".into()),
+                ..Config::default()
+            },
+            &[
+                ("translation", ""),
+                ("minutes", "ollama"),
+                ("cleanup", "ollama"),
+            ],
+        ),
+    ];
+
+    for (name, config, selections) in cases {
+        let catalog = config.catalog();
+        for &(stage, id) in *selections {
+            let options = catalog
+                .get(stage)
+                .unwrap_or_else(|| panic!("missing {stage}"));
+            assert!(
+                options.iter().any(|option| option.id == id),
+                "{name} catalog is missing {stage}/{id}: {options:?}"
+            );
+            let mut selection = Selection::default();
+            match stage {
+                "realtimeAsr" => selection.realtime_asr = id.into(),
+                "correction" => selection.correction = id.into(),
+                "translation" => selection.translation = id.into(),
+                "transcription" => selection.transcription = id.into(),
+                "minutes" => selection.minutes = id.into(),
+                "cleanup" => selection.cleanup = id.into(),
+                _ => unreachable!(),
+            }
+            assert!(
+                selection.validate(&catalog).is_ok(),
+                "invalid {name} selection"
+            );
+        }
+        assert!(
+            Selection {
+                minutes: "unconfigured-model".into(),
+                ..Default::default()
+            }
+            .validate(&catalog)
+            .is_err(),
+            "{name} accepted an unconfigured model"
+        );
+        let serialized = serde_json::to_string(&catalog).unwrap();
+        assert!(!serialized.contains("test-key"));
+        assert!(!serialized.contains("example"));
+    }
+}
