@@ -131,7 +131,7 @@ onMounted(() => {
         maxlength="11"
       />
       <button class="btn-primary" data-testid="join-meeting" :disabled="!webrtcAvailable || !tmpId" @click="joinMeeting()">{{ t('join') }}</button>
-      <button class="icon-btn" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true"><SvgSetting /></button>
+      <button class="btn-secondary shrink-0 px-3" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true"><SvgSetting /></button>
     </div>
     <div v-if="showAi && !tmpId" id="create-ai-options" class="rounded-xl border border-line bg-control p-4 sm:p-5" data-testid="create-ai-options">
       <h3 class="mb-4 text-sm font-semibold text-heading">{{ t('ai_create_options') }}</h3>

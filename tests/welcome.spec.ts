@@ -46,4 +46,46 @@ test.describe('welcome page', () => {
     await expect(page.getByTestId('welcome-page')).not.toContainText(roomId)
     expect(recordRequests).toBe(0)
   })
+
+  test('aligns settings button with join controls', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto('/')
+
+    const settings = page.getByTestId('settings-toggle')
+    await expect(settings).toBeVisible()
+    const settingsBox = await settings.boundingBox()
+    expect(settingsBox).not.toBeNull()
+    if (!settingsBox) throw new Error('Settings button is missing')
+
+    for (const testId of [
+      'new-meeting',
+      'create-ai-toggle',
+      'meeting-id-input',
+      'join-meeting',
+    ]) {
+      const box = await page.getByTestId(testId).boundingBox()
+      expect(box).not.toBeNull()
+      if (!box) throw new Error(`${testId} is missing`)
+      expect(Math.abs(box.y - settingsBox.y)).toBeLessThanOrEqual(1)
+      expect(Math.abs(box.height - settingsBox.height)).toBeLessThanOrEqual(1)
+    }
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/')
+    await expect(settings).toBeVisible()
+    const mobileSettingsBox = await settings.boundingBox()
+    const mobileJoinBox = await page.getByTestId('join-meeting').boundingBox()
+    expect(mobileSettingsBox).not.toBeNull()
+    expect(mobileJoinBox).not.toBeNull()
+    if (!mobileSettingsBox || !mobileJoinBox) {
+      throw new Error('Mobile join controls are missing')
+    }
+    expect(mobileSettingsBox.height).toBeGreaterThanOrEqual(44)
+    expect(Math.abs(mobileJoinBox.y - mobileSettingsBox.y)).toBeLessThanOrEqual(
+      1
+    )
+    expect(
+      Math.abs(mobileJoinBox.height - mobileSettingsBox.height)
+    ).toBeLessThanOrEqual(1)
+  })
 })
