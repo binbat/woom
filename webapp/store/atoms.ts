@@ -71,7 +71,7 @@ const enabledPresentation = computed(
 )
 
 const deviceSpeaker = ref<string>('')
-const speakerStatus = ref<boolean>(false)
+const speakerStatus = ref<boolean>(true)
 
 /** live room flags from the SSE snapshot (presenter/lock can change anytime) */
 const roomInfo = ref<{ owner: string; presenter: string; locked: boolean }>({

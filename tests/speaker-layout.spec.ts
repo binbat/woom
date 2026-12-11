@@ -34,6 +34,13 @@ for (const viewport of [
       const bob = await bobContext.newPage()
       const room = await createMeeting(alice)
       await joinRoom(alice, 'Alice')
+      if (viewport.width < 768) {
+        await alice.getByTestId('more-toggle').click()
+        await expect(alice.getByTestId('mobile-toggle-speaker')).toContainText(
+          'on'
+        )
+        await alice.getByTestId('more-close').click()
+      }
       await joinMeetingFromWelcome(bob, room)
       await joinRoom(bob, 'Bob')
       const bobId = await getStreamId(bob)
