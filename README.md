@@ -287,6 +287,26 @@ E2E_REUSE_SERVER=true npx playwright test
 
 The suite covers meeting and chat flows, authorization boundaries, media lifecycle, reconnect/recovery, video frame progress and PWA offline behavior.
 
+### Online regression canary
+
+`npm run test:online` runs only AI checks against an already deployed WOOM
+instance. It requires `E2E_ONLINE_BASE_URL`, accepts HTTPS targets and localhost
+for development, and never starts a local server. The configuration test reads
+the authenticated model catalog and verifies that each advertised choice is
+accepted and persisted. The inference tests publish a fixed Chinese speech
+sample through a browser meeting and verify live ASR, caption correction,
+translation, recorded-audio transcription, minutes and transcript cleanup by
+checking non-empty results and completed provider usage records.
+
+These tests call configured AI providers (requiring AI usage metering via
+`WOOM_AI_USAGE_DATABASE`) and can incur provider costs. Meetings end with a
+unique `online-ai-*` topic and remain archived (along with a short recording) so
+their usage stays auditable; prune older canary records in `/admin` as needed.
+Run it manually against a deployed service by setting
+`E2E_ONLINE_BASE_URL=https://...` and executing `npm run test:online`. The test
+suite does not run automatically. Failure screenshots and test videos are
+retained locally by Playwright.
+
 ### Meeting usage and standard costs
 
 WOOM can report per-meeting media/TURN and AI function/model usage with
