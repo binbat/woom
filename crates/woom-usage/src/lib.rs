@@ -1,6 +1,6 @@
 //! Meeting resource attribution and auditable standard costs. No charging.
-use anyhow::{Context as _, Result};
-pub use live777_usage::*;
+use anyhow::{ensure, Context as _, Result};
+pub use live777_usage::{now_ms, Context, PathUsage};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -9,6 +9,241 @@ use std::{
         Arc,
     },
 };
+
+mod journal;
+pub use journal::Journal;
+
+pub const CONTEXT_HEADER: &str = "x-live777-usage";
+
+pub fn load_rates(path: Option<&str>) -> Result<Vec<Rate>> {
+    let Some(path) = path else {
+        return Ok(Vec::new());
+    };
+    let rates: Vec<Rate> = serde_json::from_slice(&std::fs::read(path)?)?;
+    for rate in &rates {
+        rate.validate()?;
+    }
+    let mut keys = std::collections::HashSet::new();
+    for rate in &rates {
+        ensure!(
+            keys.insert((&rate.provider, &rate.model, &rate.feature, &rate.metric)),
+            "duplicate rate selector"
+        );
+    }
+    Ok(rates)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rate {
+    pub id: String,
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub feature: String,
+    pub metric: String,
+    pub currency: String,
+    pub unit_quantity: u64,
+    /// Billionths of one currency unit, never floating point.
+    pub unit_cost_nanos: u64,
+}
+
+impl Rate {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.id.is_empty() && self.unit_quantity > 0,
+            "invalid rate identity or unit quantity"
+        );
+        ensure!(
+            self.currency.len() == 3 && self.currency.bytes().all(|b| b.is_ascii_uppercase()),
+            "currency must be a three-letter uppercase code"
+        );
+        Ok(())
+    }
+
+    fn matches(&self, record: &Record) -> bool {
+        self.provider == record.provider
+            && (self.model.is_empty() || self.model == record.model)
+            && (self.feature.is_empty() || self.feature == record.feature)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostLine {
+    pub rate: Rate,
+    pub quantity: u64,
+    /// Decimal integer string to avoid JSON/JavaScript integer precision loss.
+    pub amount_nanos: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Record {
+    pub id: String,
+    pub revision: u64,
+    pub context: Context,
+    pub category: String,
+    pub feature: String,
+    pub provider: String,
+    pub model: String,
+    pub provider_request_id: String,
+    pub node_id: String,
+    pub boot_id: String,
+    pub session_id: String,
+    pub stream_id: String,
+    pub role: String,
+    pub cascade_source: Option<String>,
+    pub cascade_target: Option<String>,
+    pub started_at_ms: i64,
+    pub observed_at_ms: i64,
+    pub ended_at_ms: Option<i64>,
+    pub status: String,
+    pub completeness: String,
+    pub accounting_boundary: String,
+    pub measurements: BTreeMap<String, u64>,
+    pub paths: Vec<PathUsage>,
+    /// Only an allowlisted usage object; never prompts, audio or credentials.
+    pub provider_usage: serde_json::Value,
+    /// Frozen on the first measurement; an empty list means unpriced, not free.
+    pub rates: Vec<Rate>,
+    pub costs: Vec<CostLine>,
+    pub cost_status: String,
+}
+
+impl Record {
+    pub fn price(&mut self) {
+        self.costs.clear();
+        for rate in &self.rates {
+            if let Some(quantity) = self.measurements.get(&rate.metric) {
+                let numerator = u128::from(*quantity) * u128::from(rate.unit_cost_nanos);
+                let amount = numerator.div_ceil(u128::from(rate.unit_quantity.max(1)));
+                self.costs.push(CostLine {
+                    rate: rate.clone(),
+                    quantity: *quantity,
+                    amount_nanos: amount.to_string(),
+                });
+            }
+        }
+        self.cost_status = if self.costs.is_empty() {
+            "unpriced"
+        } else if self.completeness != "complete"
+            || self
+                .rates
+                .iter()
+                .any(|r| !self.measurements.contains_key(&r.metric))
+        {
+            "incomplete"
+        } else {
+            "standard"
+        }
+        .into();
+    }
+
+    pub fn freeze_rates(&mut self, rates: &[Rate]) {
+        let mut selected = BTreeMap::<String, Rate>::new();
+        for rate in rates.iter().filter(|r| r.matches(self)) {
+            let specificity =
+                |r: &Rate| usize::from(!r.model.is_empty()) + usize::from(!r.feature.is_empty());
+            if selected
+                .get(&rate.metric)
+                .is_none_or(|old| specificity(rate) > specificity(old))
+            {
+                selected.insert(rate.metric.clone(), rate.clone());
+            }
+        }
+        self.rates = selected.into_values().collect();
+        self.price();
+    }
+}
+
+impl From<live777_usage::Record> for Record {
+    fn from(record: live777_usage::Record) -> Self {
+        let live777_usage::Record {
+            id,
+            revision,
+            context,
+            category,
+            feature,
+            provider,
+            model,
+            node_id,
+            boot_id,
+            session_id,
+            stream_id,
+            role,
+            cascade_source,
+            cascade_target,
+            started_at_ms,
+            observed_at_ms,
+            ended_at_ms,
+            status,
+            completeness,
+            accounting_boundary,
+            measurements,
+            paths,
+            provider_usage,
+        } = record;
+        Self {
+            id,
+            revision,
+            context,
+            category,
+            feature,
+            provider,
+            model,
+            node_id,
+            boot_id,
+            session_id,
+            stream_id,
+            role,
+            cascade_source,
+            cascade_target,
+            started_at_ms,
+            observed_at_ms,
+            ended_at_ms,
+            status,
+            completeness,
+            accounting_boundary,
+            measurements,
+            paths,
+            provider_usage,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub records: Vec<Record>,
+    pub cursor: u64,
+    pub has_more: bool,
+    #[serde(default)]
+    pub journal_id: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+impl From<live777_usage::Page> for Page {
+    fn from(page: live777_usage::Page) -> Self {
+        let live777_usage::Page {
+            records,
+            cursor,
+            has_more,
+            journal_id,
+            warnings,
+        } = page;
+        Self {
+            records: records.into_iter().map(Into::into).collect(),
+            cursor,
+            has_more,
+            journal_id,
+            warnings,
+        }
+    }
+}
 
 /// Normalize correlation metadata into the journal's accepted alphabet
 /// (`[A-Za-z0-9-_.:]`, at most 128 bytes) instead of discarding a paid attempt
@@ -399,5 +634,118 @@ mod tests {
         assert_eq!(record.completeness, "incomplete");
         assert_eq!(record.revision, 2);
         assert!(record.ended_at_ms.is_some());
+    }
+    #[tokio::test]
+    async fn replay_restart_and_cursor_are_idempotent() {
+        let dir = std::env::temp_dir().join(format!("woom-usage-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("usage.db");
+        let db = Journal::open(&path).unwrap();
+        let mut record = Record {
+            id: "one".into(),
+            revision: 1,
+            ..Default::default()
+        };
+        db.import(vec![record.clone()], Some(("node".into(), 7)))
+            .await
+            .unwrap();
+        db.import(vec![record.clone()], Some(("node".into(), 6)))
+            .await
+            .unwrap();
+        assert_eq!(db.cursor("node").await.unwrap(), 7);
+        let first = db.page(0, None, 1).await.unwrap();
+        assert_eq!(first.records.len(), 1);
+        record.revision = 2;
+        record.measurements.insert("bytes".into(), 42);
+        db.import(vec![record], None).await.unwrap();
+        drop(db);
+        let db = Journal::open(&path).unwrap();
+        let next = db.page(first.cursor, None, 1).await.unwrap();
+        assert_eq!(next.records.len(), 1);
+        assert_eq!(next.records[0].measurements["bytes"], 42);
+        assert_eq!(
+            db.page(next.cursor, None, 1).await.unwrap().records.len(),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn costs_freeze_rates_and_do_not_sum_token_subsets() {
+        let r = Rate {
+            id: "v1".into(),
+            provider: "p".into(),
+            model: "m".into(),
+            feature: String::new(),
+            metric: "input.uncached.tokens".into(),
+            currency: "CNY".into(),
+            unit_quantity: 1000,
+            unit_cost_nanos: 2_000_000_000,
+        };
+        r.validate().unwrap();
+        let mut record = Record {
+            provider: "p".into(),
+            model: "m".into(),
+            completeness: "complete".into(),
+            ..Default::default()
+        };
+        record
+            .measurements
+            .insert("input.uncached.tokens".into(), 1500);
+        record.measurements.insert("total.tokens".into(), 9999);
+        record.freeze_rates(&[r]);
+        assert_eq!(record.costs[0].amount_nanos, "3000000000");
+        record.freeze_rates(&[]);
+        assert_eq!(record.cost_status, "unpriced");
+    }
+    #[test]
+    fn decodes_upstream_live777_usage_page_wire_format() {
+        let mut measurements = BTreeMap::new();
+        measurements.insert("sfu.transport.egress.bytes".to_string(), 1024);
+        let upstream = live777_usage::Page {
+            records: vec![live777_usage::Record {
+                id: "edge-1:boot-1:sess-1".into(),
+                revision: 3,
+                context: Context {
+                    resource_id: "meeting-1".into(),
+                    participant_id: "user-1".into(),
+                    purpose: "camera".into(),
+                    operation_id: "live777:sess-1".into(),
+                },
+                category: "media".into(),
+                feature: "media".into(),
+                provider: "live777".into(),
+                model: String::new(),
+                node_id: "edge-1".into(),
+                boot_id: "boot-1".into(),
+                session_id: "sess-1".into(),
+                stream_id: "stream-1".into(),
+                role: "whip".into(),
+                cascade_source: Some("edge-0".into()),
+                cascade_target: None,
+                started_at_ms: 1000,
+                observed_at_ms: 2000,
+                ended_at_ms: Some(3000),
+                status: "closed".into(),
+                completeness: "complete".into(),
+                accounting_boundary: "sfu-transport".into(),
+                measurements,
+                paths: vec![PathUsage {
+                    id: "path-1".into(),
+                    local_type: "host".into(),
+                    remote_type: "srflx".into(),
+                    protocol: "udp".into(),
+                    relay_protocol: None,
+                    ingress_bytes: 512,
+                    egress_bytes: 1024,
+                }],
+                provider_usage: serde_json::json!({"rx": 512, "tx": 1024}),
+            }],
+            cursor: 7,
+            has_more: true,
+            journal_id: "gen-1".into(),
+            warnings: vec!["journal_truncated_unacked".into()],
+        };
+        let wire = serde_json::to_string(&upstream).unwrap();
+        let decoded: Page = serde_json::from_str(&wire).unwrap();
+        assert_eq!(decoded, Page::from(upstream));
     }
 }

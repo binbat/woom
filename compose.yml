@@ -1,14 +1,17 @@
 services:
   live777:
     # Pinned live777 main commit after v0.10.2. Includes the cable messages
-    # API and recorder fixes (empty-body start, codec fail-fast, streamed/
-    # ranged object reads, file deletion, RTP timestamp discontinuities).
-    # Bump the hash together with LIVE777_REF in .github/workflows/test.yml.
-    # The image builds from source on first `up` (slow); rebuild with
-    # `docker compose build live777`.
+    # API, usage metering (#538/#539/#540), and recorder fixes (including #541),
+    # built via docker/Dockerfile.live777 with the `usage` Cargo feature
+    # enabled. Keep the hash in sync with LIVE777_REF in
+    # .github/workflows/test.yml and live777-usage in
+    # crates/woom-usage/Cargo.toml. The image builds from source on first `up`
+    # (slow); rebuild with `docker compose build live777`.
     build:
-      context: https://github.com/binbat/live777.git#47470e1cf79c1c9fbf3f8448a5296ae5000d797e
-      dockerfile: docker/Dockerfile.liveion
+      context: ./docker
+      dockerfile: Dockerfile.live777
+      additional_contexts:
+        live777: https://github.com/binbat/live777.git#37ee4c511e17936cedce7404fa8b1cba4b39e067
     image: liveion:local
     container_name: live777
     hostname: live777

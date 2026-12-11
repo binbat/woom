@@ -9,11 +9,11 @@ persistence fails.
 ## Media infrastructure
 
 Use Live777/liveman with the usage API introduced in
-https://github.com/binbat/live777/pull/539 and the journal fixes in https://github.com/binbat/live777/pull/540. Compose and CI pin the #538 merge commit (which includes #540); the `live777-usage` helper crate remains pinned to an older compatible revision because WOOM still uses its standard-cost `Rate`/`Journal` API.
+https://github.com/binbat/live777/pull/539 and the journal fixes in https://github.com/binbat/live777/pull/540. Compose, CI, and `crates/woom-usage` all pin the same `live777` `main` commit (including #538, #539, #540, and #541); `docker/Dockerfile.live777` builds `live777` with the `usage` Cargo feature enabled, while `crates/woom-usage` consumes upstream `live777-usage` wire types and owns WOOM's SQLite `Journal` and standard-cost `Rate` accounting.
 Configure each node's `[usage]` database and stable node ID, then liveman's
 usage database and network cost rates. Configure its Coturn/Cloudflare provider
 adapter there; WOOM needs no TURN provider keys or provider-specific queries.
-See the upstream `docs/usage.md` for full configuration, a Coturn collector,
+See the upstream `docs/guide/usage.md` for full configuration, a Coturn collector,
 measurement boundaries and the operator API.
 
 Set `LIVEMAN_URL` and `LIVEMAN_TOKEN` on WOOM and woom-media. These take priority

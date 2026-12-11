@@ -11,8 +11,9 @@ permissions:
   contents: read
 
 env:
-  # Pinned live777 main commit after v0.10.2. Keep compose.yml in sync.
-  LIVE777_REF: 47470e1cf79c1c9fbf3f8448a5296ae5000d797e
+  # Pinned live777 main commit after v0.10.2. Keep compose.yml and
+  # crates/woom-usage/Cargo.toml in sync.
+  LIVE777_REF: 37ee4c511e17936cedce7404fa8b1cba4b39e067
 
 jobs:
   rust:
@@ -82,8 +83,10 @@ jobs:
       - name: Build live777 from the pinned commit
         uses: docker/build-push-action@v7
         with:
-          context: https://github.com/binbat/live777.git#${{ env.LIVE777_REF }}
-          file: docker/Dockerfile.liveion
+          context: ./docker
+          file: docker/Dockerfile.live777
+          build-contexts: |
+            live777=https://github.com/binbat/live777.git#${{ env.LIVE777_REF }}
           load: true
           tags: liveion:local
           cache-from: type=gha,scope=liveion-e2e
