@@ -193,11 +193,23 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+fn non_empty_sha(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|sha| !sha.is_empty())
+}
+
+pub(crate) fn build_commit(runtime_sha: Option<&str>, embedded_sha: Option<&str>) -> String {
+    non_empty_sha(runtime_sha)
+        .or_else(|| non_empty_sha(embedded_sha))
+        .unwrap_or("unknown")
+        .to_string()
+}
+
 /// Lightweight process health endpoint for deployment probes and the online
 /// regression canary. It deliberately does not include configuration,
 /// dependency credentials, or durable application state.
 async fn healthz() -> Json<serde_json::Value> {
-    let commit = std::env::var("WOOM_BUILD_SHA").unwrap_or_else(|_| "unknown".into());
+    let runtime_sha = std::env::var("WOOM_BUILD_SHA").ok();
+    let commit = build_commit(runtime_sha.as_deref(), option_env!("WOOM_BUILD_SHA"));
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),

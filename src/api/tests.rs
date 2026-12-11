@@ -127,6 +127,15 @@ async fn new_user(client: &reqwest::Client, server: &TestServer) -> TestUser {
         .unwrap()
 }
 
+#[test]
+fn build_commit_prefers_non_empty_runtime_then_embedded_then_unknown() {
+    assert_eq!(build_commit(Some("abc123"), Some("def456")), "abc123");
+    assert_eq!(build_commit(Some("  "), Some("def456")), "def456");
+    assert_eq!(build_commit(None, Some(" def456 ")), "def456");
+    assert_eq!(build_commit(Some(""), Some("")), "unknown");
+    assert_eq!(build_commit(None, None), "unknown");
+}
+
 #[tokio::test]
 async fn health_endpoint_returns_safe_build_status_without_authentication() {
     let (server, _state) = spawn_app("http://127.0.0.1:9").await;

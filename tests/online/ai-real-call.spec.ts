@@ -1,5 +1,6 @@
 import type { APIRequestContext, Browser, Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
+import { cleanupMeeting, endMeeting } from './helper'
 
 type ModelOption = { id: string; label: string }
 type ModelCatalog = Record<
@@ -21,7 +22,7 @@ type AiUsage = {
 }
 type ExpectedUsage = {
   feature: string
-  provider: string
+  providers: string[]
   model?: string
 }
 type MeetingRecord = {
@@ -72,23 +73,64 @@ function option(catalog: ModelCatalog, stage: keyof ModelCatalog, id: string) {
   return catalog[stage].find(candidate => candidate.id === id)
 }
 
-function providerFor(option: ModelOption): string {
+function pickTextOption(
+  catalog: ModelCatalog,
+  stage: 'minutes' | 'cleanup'
+): ModelOption | undefined {
+  const configured = catalog[stage].filter(candidate => candidate.id !== '')
+  return (
+    configured.find(candidate =>
+      candidate.label.toLowerCase().includes('deepseek')
+    ) ??
+    configured.find(candidate => candidate.id === 'primary') ??
+    configured.find(candidate => candidate.id === 'secondary') ??
+    configured.find(candidate => candidate.id === 'ollama') ??
+    configured[0]
+  )
+}
+
+function providersFor(option: ModelOption): string[] {
+  if (option.id === 'ollama') return ['ollama']
+  if (option.id === 'local') return ['local']
+  if (option.id === 'qwen') return ['qwen']
+  if (option.id === 'deepseek') return ['deepseek']
+
   const identity = `${option.id} ${option.label}`.toLowerCase()
-  if (identity.includes('qwen')) return 'qwen'
-  if (identity.includes('deepseek')) return 'deepseek'
-  if (identity.includes('ollama')) return 'ollama'
   if (
     identity.includes('local') ||
     identity.includes('paraformer') ||
     identity.includes('sherpa')
   ) {
-    return 'local'
+    return ['local']
   }
-  return option.id
+  if (identity.includes('ollama')) return ['ollama']
+  if (option.id === 'primary' || option.id === 'secondary') {
+    if (identity.includes('deepseek')) {
+      return ['deepseek', 'qwen', 'openai-compatible']
+    }
+    if (identity.includes('qwen')) {
+      return ['qwen', 'openai-compatible']
+    }
+    return ['openai-compatible', 'qwen', 'deepseek']
+  }
+  if (identity.includes('qwen')) return ['qwen']
+  if (identity.includes('deepseek')) return ['deepseek']
+  return [option.id]
 }
 
 function modelFor(option: ModelOption): string {
   return option.label.split('·').at(-1)?.trim() ?? option.label.trim()
+}
+
+function modelMatches(actual: string, expected?: string): boolean {
+  if (!expected) return true
+  if (actual === expected) return true
+  const base = expected.replace(/-latest$/, '')
+  return (
+    actual.startsWith(`${base}-`) ||
+    actual.startsWith(`${expected}:`) ||
+    actual.endsWith(`/${expected}`)
+  )
 }
 
 function defaultSelection(catalog: ModelCatalog): AiSelection {
@@ -180,29 +222,65 @@ async function waitForUsage(
   expected: ExpectedUsage[]
 ) {
   let records: AiUsage[] = []
-  await expect
-    .poll(
-      async () => {
-        const response = await request.get(
-          `/room/${roomId}/usage?meetingNo=${encodeURIComponent(meetingNo)}`,
-          { headers }
-        )
-        if (!response.ok()) return false
-        const report = (await response.json()) as { records?: AiUsage[] }
-        records = report.records ?? []
-        return expected.every(({ feature, provider, model }) =>
-          records.some(
-            record =>
-              record.feature === feature &&
-              record.provider === provider &&
-              (!model || record.model === model) &&
-              record.status === 'completed'
+  let fatalSourceError: string | undefined
+  const formatExpected = ({ feature, providers, model }: ExpectedUsage) =>
+    `${feature}(${providers.join('|')}${model ? `/${model}` : ''})`
+
+  try {
+    await expect
+      .poll(
+        async () => {
+          const response = await request.get(
+            `/room/${roomId}/usage?meetingNo=${encodeURIComponent(meetingNo)}`,
+            { headers }
           )
-        )
-      },
-      { timeout: 90_000, intervals: [1_000, 2_000, 3_000] }
-    )
-    .toBe(true)
+          if (!response.ok()) {
+            return expected.map(formatExpected)
+          }
+          const report = (await response.json()) as {
+            records?: AiUsage[]
+            sources?: Record<string, { available?: boolean; reason?: string }>
+          }
+          const aiReason = report.sources?.ai?.reason
+          if (aiReason === 'disabled' || aiReason === 'unauthorized') {
+            fatalSourceError = `AI usage metering is ${aiReason}`
+            return []
+          }
+          records = report.records ?? []
+          return expected
+            .filter(
+              ({ feature, providers, model }) =>
+                !records.some(
+                  record =>
+                    record.feature === feature &&
+                    providers.includes(record.provider) &&
+                    modelMatches(record.model, model) &&
+                    record.status === 'completed'
+                )
+            )
+            .map(formatExpected)
+        },
+        { timeout: 90_000, intervals: [1_000, 2_000, 3_000] }
+      )
+      .toEqual([])
+  } catch (error) {
+    const observed =
+      records.length > 0
+        ? records
+            .map(
+              row => `${row.feature}:${row.provider}/${row.model}:${row.status}`
+            )
+            .join(', ')
+        : 'none'
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`${detail}\nObserved AI usage records: [${observed}]`, {
+      cause: error,
+    })
+  }
+
+  if (fatalSourceError) {
+    throw new Error(fatalSourceError)
+  }
 }
 
 async function runLivePipeline(
@@ -278,8 +356,7 @@ async function runLivePipeline(
       'a final caption should be translated by the selected provider'
     ).toBeVisible({ timeout: 90_000 })
 
-    const ended = await request.post(`/room/${roomId}/end`, { headers })
-    expect(ended.status()).toBe(204)
+    await endMeeting(request, roomId, user.token)
 
     let record = await waitForRecord(
       request,
@@ -312,25 +389,38 @@ async function runLivePipeline(
       )
       expect(record.audioTranscript.trim().length).toBeGreaterThan(0)
 
-      const minutes = await request.post(
-        `/room/${roomId}/records/${meetingNo}/minutes?force=true`,
-        { headers }
-      )
+      const [minutes, cleanup] = await Promise.all([
+        request.post(
+          `/room/${roomId}/records/${meetingNo}/minutes?force=true`,
+          { headers }
+        ),
+        request.post(
+          `/room/${roomId}/records/${meetingNo}/cleanup?force=true`,
+          { headers }
+        ),
+      ])
       expect(minutes.ok(), 'minutes provider should answer successfully').toBe(
         true
       )
       expect((await minutes.json()).minutes.trim().length).toBeGreaterThan(0)
 
-      const cleanup = await request.post(
-        `/room/${roomId}/records/${meetingNo}/cleanup?force=true`,
-        { headers }
-      )
       expect(cleanup.ok(), 'transcript cleanup provider should answer').toBe(
         true
       )
       expect(
         (await cleanup.json()).polishedTranscript.trim().length
       ).toBeGreaterThan(0)
+
+      record = await waitForRecord(
+        request,
+        headers,
+        roomId,
+        meetingNo,
+        row =>
+          Boolean(row?.minutes.trim()) &&
+          Boolean(row?.polishedTranscript.trim()),
+        'archived minutes and polished transcript'
+      )
     }
 
     await waitForUsage(
@@ -341,7 +431,7 @@ async function runLivePipeline(
       options.expectedUsage
     )
   } finally {
-    await request.post(`/room/${roomId}/end`, { headers }).catch(() => {})
+    await cleanupMeeting(request, roomId, user.token)
     await page?.close()
   }
 }
@@ -363,10 +453,10 @@ test('local speech, hosted translation and archived AI routes return results', a
     return
   }
 
-  const translation = catalog.translation.find(item => item.id === 'qwen')
-  const transcription = catalog.transcription.find(item => item.id === 'qwen')
-  const minutes = catalog.minutes.find(item => item.id === '')
-  const cleanup = catalog.cleanup.find(item => item.id === '')
+  const translation = option(catalog, 'translation', 'qwen')
+  const transcription = option(catalog, 'transcription', 'qwen')
+  const minutes = pickTextOption(catalog, 'minutes')
+  const cleanup = pickTextOption(catalog, 'cleanup')
   if (!translation || !transcription || !minutes || !cleanup) {
     test.skip(true, 'the hosted task providers are not configured')
     return
@@ -384,30 +474,30 @@ test('local speech, hosted translation and archived AI routes return results', a
   await runLivePipeline(request, browser, baseURL, selection, {
     record: true,
     expectedUsage: [
-      { feature: 'realtime_asr', provider: providerFor(localAsr) },
+      { feature: 'realtime_asr', providers: providersFor(localAsr) },
       {
         feature: 'caption_correction',
-        provider: providerFor(localCorrection),
+        providers: providersFor(localCorrection),
         model: modelFor(localCorrection),
       },
       {
         feature: 'translation',
-        provider: providerFor(translation),
+        providers: providersFor(translation),
         model: modelFor(translation),
       },
       {
         feature: 'transcription',
-        provider: providerFor(transcription),
+        providers: providersFor(transcription),
         model: modelFor(transcription),
       },
       {
         feature: 'minutes',
-        provider: providerFor(minutes),
+        providers: providersFor(minutes),
         model: modelFor(minutes),
       },
       {
         feature: 'cleanup',
-        provider: providerFor(cleanup),
+        providers: providersFor(cleanup),
         model: modelFor(cleanup),
       },
     ],
@@ -443,17 +533,17 @@ test('Qwen realtime recognition and correction complete through the media path',
     expectedUsage: [
       {
         feature: 'realtime_asr',
-        provider: providerFor(qwenAsr),
+        providers: providersFor(qwenAsr),
         model: modelFor(qwenAsr),
       },
       {
         feature: 'caption_correction',
-        provider: providerFor(qwenCorrection),
+        providers: providersFor(qwenCorrection),
         model: modelFor(qwenCorrection),
       },
       {
         feature: 'translation',
-        provider: providerFor(qwenTranslation),
+        providers: providersFor(qwenTranslation),
         model: modelFor(qwenTranslation),
       },
     ],

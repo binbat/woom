@@ -1,7 +1,8 @@
 import type { FullConfig } from '@playwright/test'
 
 const WAIT_TIMEOUT = 60_000
-const EXPECTED_COMMIT = process.env.E2E_ONLINE_EXPECTED_COMMIT
+const EXPECTED_COMMIT =
+  process.env.E2E_ONLINE_EXPECTED_COMMIT?.trim() || undefined
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

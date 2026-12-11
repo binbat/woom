@@ -32,9 +32,11 @@ pub async fn handler(
                     .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
             })
         });
-    let api_path = ["room", "user", "whip", "whep", "api", "log", "session"]
-        .iter()
-        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")));
+    let api_path = [
+        "room", "user", "whip", "whep", "api", "log", "session", "ai", "caption", "healthz",
+    ]
+    .iter()
+    .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")));
     let asset_path = std::path::Path::new(path).extension().is_some();
     if matches!(method, Method::GET | Method::HEAD) && accepts_html && !api_path && !asset_path {
         serve("index.html")

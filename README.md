@@ -298,12 +298,13 @@ sample through a browser meeting and verify live ASR, caption correction,
 translation, recorded-audio transcription, minutes and transcript cleanup by
 checking non-empty results and completed provider usage records.
 
-These tests call configured AI providers and can incur provider costs. Meetings
-end with a unique `online-ai-*` topic and remain archived so their usage stays
-auditable. The deployment workflow runs the tests after deploy when repository
-variable `WOOM_ONLINE_CANARY_ENABLED` is `true` and
-`WOOM_ONLINE_BASE_URL` is configured. The separate twelve-hour scheduled and
-manual workflow uses the `production-canary` GitHub Environment.
+These tests call configured AI providers (requiring AI usage metering via
+`WOOM_AI_USAGE_DATABASE`) and can incur provider costs. Meetings end with a
+unique `online-ai-*` topic and remain archived (along with a short recording) so
+their usage stays auditable; prune older canary records in `/admin` as needed.
+Both the post-deploy job and the twelve-hour scheduled/manual workflow run in
+the `production-canary` GitHub Environment when repository variables
+`WOOM_ONLINE_CANARY_ENABLED` (`true`) and `WOOM_ONLINE_BASE_URL` are set.
 
 To run against a deployed service, set `E2E_ONLINE_BASE_URL=https://...` and run
 `npm run test:online`. Disable the repository variable to keep automated online

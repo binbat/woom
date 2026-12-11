@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { endMeeting } from './helper'
+import { cleanupMeeting, endMeeting } from './helper'
 
 const stages = {
   realtimeAsr: 'realtimeAsr',
@@ -28,6 +28,7 @@ test('every advertised AI model choice can be selected for a meeting', async ({
   expect(roomResponse.ok()).toBe(true)
   const room = (await roomResponse.json()) as { roomId: string }
   const roomId = room.roomId
+  let ended = false
 
   try {
     const runId = `online-ai-config-${Date.now()}`
@@ -62,6 +63,7 @@ test('every advertised AI model choice can be selected for a meeting', async ({
       expect(Array.isArray(options), `missing catalog stage ${stage}`).toBe(
         true
       )
+      expect(options.length, `empty catalog stage ${stage}`).toBeGreaterThan(0)
       for (const option of options) {
         const currentModel = roomState.meeting.ai[stages[stage]] ?? ''
         const expectedVersion = version + (currentModel === option.id ? 0 : 1)
@@ -86,7 +88,12 @@ test('every advertised AI model choice can be selected for a meeting', async ({
         expect(roomState.meeting.ai[stages[stage]]).toBe(option.id)
       }
     }
-  } finally {
+
     await endMeeting(request, roomId, user.token)
+    ended = true
+  } finally {
+    if (!ended) {
+      await cleanupMeeting(request, roomId, user.token)
+    }
   }
 })

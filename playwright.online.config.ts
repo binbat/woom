@@ -8,26 +8,37 @@ if (!configuredBaseURL) {
   )
 }
 
-let baseURL: string
+let parsed: URL
 try {
-  const parsed = new URL(configuredBaseURL)
-  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-    throw new Error(
-      'online target URLs cannot contain credentials or query data'
-    )
-  }
-  const localTarget = ['localhost', '127.0.0.1', '[::1]'].includes(
-    parsed.hostname
-  )
-  if (parsed.protocol !== 'https:' && !localTarget) {
-    throw new Error('online targets must use HTTPS outside localhost')
-  }
-  baseURL = parsed.toString().replace(/\/$/, '')
+  parsed = new URL(configuredBaseURL)
 } catch {
   throw new Error(
-    'E2E_ONLINE_BASE_URL must be an absolute HTTPS URL without credentials, query or fragment (HTTP is allowed only for localhost)'
+    'E2E_ONLINE_BASE_URL must be an absolute HTTPS URL without credentials, path, query or fragment (HTTP is allowed only for localhost)'
   )
 }
+if (
+  parsed.username ||
+  parsed.password ||
+  parsed.pathname !== '/' ||
+  parsed.search ||
+  parsed.hash
+) {
+  throw new Error(
+    'E2E_ONLINE_BASE_URL cannot contain credentials, a subpath, query parameters or a fragment'
+  )
+}
+const localTarget = ['localhost', '127.0.0.1', '[::1]'].includes(
+  parsed.hostname
+)
+if (
+  parsed.protocol !== 'https:' &&
+  !(localTarget && parsed.protocol === 'http:')
+) {
+  throw new Error(
+    'E2E_ONLINE_BASE_URL must use HTTPS (HTTP is allowed only for localhost)'
+  )
+}
+const baseURL = parsed.origin
 
 const chromiumArgs = [
   '--use-fake-device-for-media-stream',
@@ -40,7 +51,7 @@ const chromiumArgs = [
 export default defineConfig({
   testDir: './tests/online',
   testMatch: ['ai-*.spec.ts'],
-  timeout: 120_000,
+  timeout: 240_000,
   expect: { timeout: 30_000 },
   forbidOnly: true,
   workers: 1,

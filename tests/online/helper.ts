@@ -10,3 +10,15 @@ export async function endMeeting(
   })
   expect(response.status()).toBe(204)
 }
+
+export async function cleanupMeeting(
+  request: APIRequestContext,
+  roomId: string,
+  token: string
+): Promise<void> {
+  await request
+    .post(`/room/${roomId}/end`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    .catch(() => {})
+}

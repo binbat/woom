@@ -22,6 +22,9 @@ COPY . .
 
 COPY --from=builder-node /app/static/dist /app/static/dist
 
+ARG WOOM_BUILD_SHA=unknown
+ENV WOOM_BUILD_SHA=${WOOM_BUILD_SHA}
+
 RUN cargo build --release --locked
 
 FROM alpine:3.23 AS bin
