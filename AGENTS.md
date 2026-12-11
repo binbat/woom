@@ -233,7 +233,8 @@ E2E conventions:
 
 `src/usage.rs` collects authenticated liveman/node and woom-ai cumulative usage
 into a separate SQLite journal. `crates/woom-usage` wraps the pinned upstream
-`live777-usage` journal/rate types and records actual AI attempts; never sum
+`live777-usage` wire types, owns WOOM's SQLite journal and standard-cost rate
+types, and records actual AI attempts; never sum
 successive snapshots or token parent/subset metrics. `src/proxy.rs` persists
 server-authorized Live777 session-to-meeting/participant mappings, and the
 usage collector applies them before importing media records. Pass
