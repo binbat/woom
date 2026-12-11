@@ -11,7 +11,7 @@ export async function endMeeting(
   expect(response.status()).toBe(204)
 }
 
-export async function cleanupMeeting(
+export async function endMeetingBestEffort(
   request: APIRequestContext,
   roomId: string,
   token: string

@@ -1,6 +1,6 @@
 import type { APIRequestContext, Browser, Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
-import { cleanupMeeting, endMeeting } from './helper'
+import { endMeeting, endMeetingBestEffort } from './helper'
 
 type ModelOption = { id: string; label: string }
 type ModelCatalog = Record<
@@ -431,7 +431,7 @@ async function runLivePipeline(
       options.expectedUsage
     )
   } finally {
-    await cleanupMeeting(request, roomId, user.token)
+    await endMeetingBestEffort(request, roomId, user.token)
     await page?.close()
   }
 }

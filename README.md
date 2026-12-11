@@ -302,16 +302,16 @@ These tests call configured AI providers (requiring AI usage metering via
 `WOOM_AI_USAGE_DATABASE`) and can incur provider costs. Meetings end with a
 unique `online-ai-*` topic and remain archived (along with a short recording) so
 their usage stays auditable; prune older canary records in `/admin` as needed.
-Both the post-deploy job and the twelve-hour scheduled/manual workflow run in
-the `production-canary` GitHub Environment when repository variables
+The post-deploy job and manual workflow run in the `production-canary` GitHub
+Environment when repository variables
 `WOOM_ONLINE_CANARY_ENABLED` (`true`) and `WOOM_ONLINE_BASE_URL` are set.
 
 To run against a deployed service, set `E2E_ONLINE_BASE_URL=https://...` and run
 `npm run test:online`. Disable the repository variable to keep automated online
-provider calls paused. The unauthenticated `/healthz` endpoint reports process
-status, package version and build commit. The Fly deploy job embeds `GITHUB_SHA`
-into the binary. Failure screenshots and test videos are retained as private
-workflow artifacts for one day.
+provider calls paused. The Fly deployment runs the suite after a successful
+deploy when enabled. Manual runs are also available through GitHub Actions.
+Failure screenshots and test videos are retained as private workflow artifacts
+for one day.
 
 ### Meeting usage and standard costs
 

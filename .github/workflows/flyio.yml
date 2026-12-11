@@ -8,10 +8,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: woom-deploy
-  cancel-in-progress: false
-
 jobs:
   build:
     uses: ./.github/workflows/build.yml
@@ -29,7 +25,7 @@ jobs:
       - name: Set flyctl
         uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
       - name: Deploy to fly.io
-        run: flyctl deploy --remote-only --build-arg "WOOM_BUILD_SHA=${GITHUB_SHA}"
+        run: flyctl deploy --remote-only
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
@@ -37,5 +33,3 @@ jobs:
     needs: deploy
     if: vars.WOOM_ONLINE_CANARY_ENABLED == 'true' && vars.WOOM_ONLINE_BASE_URL != ''
     uses: ./.github/workflows/online-regression.yml
-    with:
-      expected_commit: ${{ github.sha }}

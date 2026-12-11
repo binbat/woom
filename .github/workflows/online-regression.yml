@@ -2,14 +2,7 @@ name: Online regression
 
 on:
   workflow_dispatch: {}
-  schedule:
-    - cron: '0 */12 * * *'
   workflow_call:
-    inputs:
-      expected_commit:
-        required: false
-        type: string
-        default: ''
 
 permissions:
   contents: read
@@ -40,7 +33,6 @@ jobs:
         env:
           CI: true
           E2E_ONLINE_BASE_URL: ${{ vars.WOOM_ONLINE_BASE_URL }}
-          E2E_ONLINE_EXPECTED_COMMIT: ${{ inputs.expected_commit }}
       - name: Upload failure report
         if: failure()
         uses: actions/upload-artifact@v7

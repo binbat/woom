@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { cleanupMeeting, endMeeting } from './helper'
+import { endMeeting, endMeetingBestEffort } from './helper'
 
 const stages = {
   realtimeAsr: 'realtimeAsr',
@@ -93,7 +93,7 @@ test('every advertised AI model choice can be selected for a meeting', async ({
     ended = true
   } finally {
     if (!ended) {
-      await cleanupMeeting(request, roomId, user.token)
+      await endMeetingBestEffort(request, roomId, user.token)
     }
   }
 })
