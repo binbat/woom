@@ -302,16 +302,10 @@ These tests call configured AI providers (requiring AI usage metering via
 `WOOM_AI_USAGE_DATABASE`) and can incur provider costs. Meetings end with a
 unique `online-ai-*` topic and remain archived (along with a short recording) so
 their usage stays auditable; prune older canary records in `/admin` as needed.
-The post-deploy job and manual workflow run in the `production-canary` GitHub
-Environment when repository variables
-`WOOM_ONLINE_CANARY_ENABLED` (`true`) and `WOOM_ONLINE_BASE_URL` are set.
-
-To run against a deployed service, set `E2E_ONLINE_BASE_URL=https://...` and run
-`npm run test:online`. Disable the repository variable to keep automated online
-provider calls paused. The Fly deployment runs the suite after a successful
-deploy when enabled. Manual runs are also available through GitHub Actions.
-Failure screenshots and test videos are retained as private workflow artifacts
-for one day.
+Run it manually against a deployed service by setting
+`E2E_ONLINE_BASE_URL=https://...` and executing `npm run test:online`. The test
+suite does not run automatically. Failure screenshots and test videos are
+retained locally by Playwright.
 
 ### Meeting usage and standard costs
 
