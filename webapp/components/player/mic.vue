@@ -3,10 +3,17 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import SvgMic from '../svg/mic.vue'
 import VolumeExtractor from '../use/volumeExtraction'
 
-const props = defineProps<{ stream: MediaStream }>()
+const props = defineProps<{
+  stream: MediaStream
+  audio?: boolean
+  hidden?: boolean
+}>()
 
 const volumeValue = ref(0)
-const rest = computed(() => 100 - volumeValue.value)
+const level = computed(() => Math.min(100, Math.max(0, volumeValue.value)))
+const active = computed(
+  () => props.audio !== false && !props.hidden && level.value > 3
+)
 
 let extractor: VolumeExtractor | undefined
 let animationFrame = 0
@@ -19,10 +26,10 @@ const stop = () => {
 }
 
 watch(
-  () => props.stream,
-  stream => {
+  [() => props.stream, () => props.audio],
+  ([stream, audio]) => {
     stop()
-    if (stream.getAudioTracks().length) {
+    if (audio !== false && stream.getAudioTracks().length) {
       extractor = new VolumeExtractor(stream)
       const updateVolume = () => {
         if (!extractor) return
@@ -40,12 +47,15 @@ onUnmounted(stop)
 
 <template>
   <div
-    class="absolute top-10 right-0 rounded-xl p-1 m-2 transition-opacity duration-300"
-    :style="{
-      background: `linear-gradient(to bottom, white ${rest}%, red ${volumeValue}%)`,
-      opacity: volumeValue > 3 ? '1' : '0'
-    }"
+    class="pointer-events-none absolute bottom-2 right-2 z-10 inline-grid h-7 w-7 place-items-center overflow-hidden rounded-full bg-slate-950/75 text-white ring-1 ring-white/15 backdrop-blur transition-opacity duration-200"
+    :style="{ opacity: active ? '1' : '0' }"
+    aria-hidden="true"
+    data-testid="mic-indicator"
   >
-    <SvgMic />
+    <div
+      class="absolute inset-x-0 bottom-0 bg-emerald-500/80 transition-[height] duration-75"
+      :style="{ height: `${level}%` }"
+    />
+    <SvgMic class="relative z-10 h-3.5 w-3.5" />
   </div>
 </template>

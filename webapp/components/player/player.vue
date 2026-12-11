@@ -210,14 +210,26 @@ https://webkit.org/blog/6784/new-video-policies-for-ios/ -->
   <div class="relative flex flex-col justify-center items-center aspect-ratio-[4/3] rounded-2xl bg-black/70 ring-1 ring-white/10 overflow-hidden shadow-xl" :style="{ width: width }">
     <div
       v-if="!video"
-      class="absolute inset-0 flex flex-col items-center justify-center gap-2"
+      class="absolute inset-0 flex flex-col items-center justify-center p-2"
+      style="container-type: size"
       data-testid="video-off-avatar"
     >
-      <div class="relative">
-        <CircleWave v-if="audioTrack" :stream="stream" />
-        <span class="inline-grid place-items-center w-16 h-16 rounded-full bg-indigo-600/80 text-white text-2xl font-bold">{{ initial }}</span>
+      <div
+        class="relative grid shrink-0 place-items-center"
+        style="width: clamp(4.5rem, 62cqmin, 17rem); height: clamp(4.5rem, 62cqmin, 17rem)"
+      >
+        <CircleWave v-if="audioTrack && audio" :stream="stream" />
+        <span
+          class="relative z-10 inline-grid h-1/2 w-1/2 place-items-center rounded-full bg-indigo-600/85 font-bold text-white shadow-lg"
+          style="font-size: clamp(1rem, 13cqmin, 3.25rem)"
+        >{{ initial }}</span>
       </div>
-      <p v-if="name && showAvatarName !== false" class="text-sm text-slate-300 max-w-full px-4 truncate">{{ name }}</p>
+      <p
+        v-if="name && showAvatarName !== false"
+        class="mt-1 max-w-full truncate px-4 leading-tight text-slate-300"
+        style="font-size: clamp(0.7rem, 5cqmin, 1.125rem)"
+        data-testid="video-off-name"
+      >{{ name }}</p>
     </div>
     <p
       v-if="!mediaEnabled"
@@ -237,10 +249,10 @@ https://webkit.org/blog/6784/new-video-policies-for-ios/ -->
         ? { display: video ? 'inline' : 'none' }
         : { height: '0px' }"
     />
-    <Mic :stream="stream" />
+    <Mic :stream="stream" :audio="audio" :hidden="showControls" />
     <div
       ref="refControls"
-      class="absolute bottom-0 left-0 right-0 px-3 py-2 flex justify-between items-center bg-gradient-to-t from-black/80 to-transparent transition-opacity duration-300"
+      class="absolute bottom-0 left-0 right-0 z-20 px-3 py-2 flex justify-between items-center bg-gradient-to-t from-black/80 to-transparent transition-opacity duration-300"
       :class="showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'"
     >
       <button
