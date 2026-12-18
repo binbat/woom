@@ -77,7 +77,7 @@ onUnmounted(() => {
 
 <template>
   <div class="flex flex-col items-center gap-6 py-8 px-4">
-    <Player :stream="whip.stream" :muted="false" width="min(360px, 92vw)" :audio="whip.userStatus.audio" :video="whip.userStatus.video" :self="true" :name="displayName" />
+    <Player :stream="whip.stream" :muted="false" width="min(360px, 92vw)" :audio="whip.userStatus.audio" :video="whip.userStatus.video" :self="true" :screen="whip.userStatus.screen" :facing-mode="whip.cameraFacingMode" :name="displayName" />
 
     <label class="flex items-center gap-3 text-foreground">
       <span class="text-sm font-medium whitespace-nowrap">{{ t('your_name') }}</span>

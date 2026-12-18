@@ -240,6 +240,10 @@ test.describe('device and media lifecycle', () => {
       await createMeeting(page)
       await joinRoom(page, 'Alice')
       await expectVideoPlaying(page.getByTestId('video-self'))
+      await expect(page.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'matrix(-1, 0, 0, 1, 0, 0)'
+      )
       await openMobileActions(page)
       const publishRequestsBeforeSwitch = publishRequests.length
       await page.getByTestId('mobile-switch-camera').click()
@@ -265,6 +269,10 @@ test.describe('device and media lifecycle', () => {
         )
         .toEqual([2, 'live', 'ended'])
       await expectVideoPlaying(page.getByTestId('video-self'))
+      await expect(page.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'none'
+      )
 
       const switchState = await page.evaluate(() => {
         const state = (
@@ -323,6 +331,10 @@ test.describe('device and media lifecycle', () => {
           facingMode: 'user',
           publishedVideo: { deviceId: 'camera-front', facingMode: 'user' },
         })
+      await expect(page.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'matrix(-1, 0, 0, 1, 0, 0)'
+      )
       expect(publishRequests).toHaveLength(publishRequestsBeforeSecondSwitch)
     } finally {
       await context.close()
@@ -370,6 +382,17 @@ test.describe('device and media lifecycle', () => {
         .toEqual([2, 'live', 'ended'])
       await expect(background).toHaveAttribute('data-active', 'true')
       await expectVideoPlaying(page.getByTestId('video-self'))
+      await expect(page.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'none'
+      )
+      await background.click()
+      await expect(background).toHaveAttribute('data-active', 'false')
+      await expectVideoPlaying(page.getByTestId('video-self'))
+      await expect(page.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'none'
+      )
     } finally {
       await context.close()
     }

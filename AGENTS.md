@@ -99,8 +99,10 @@ WOOM is a self-hosted meeting service built on the
   selects auto, grid or speaker. Pins are local to the meeting; shared screens
   take the main stage unless grid is selected or a participant is pinned.
   Speaker focus falls back to the designated presenter, first remote, then self;
-  it does not follow microphone activity. A muted main `Player` reuses the stream
-  emitted by a stable tile, with no additional WHEP subscription or audio output.
+  it does not follow microphone activity. Local camera previews are mirrored
+  with CSS unless the camera is rear-facing or sharing a screen; outgoing WHIP
+  tracks are not transformed. A muted main `Player` reuses the stream emitted by
+  a stable tile, with no additional WHEP subscription or audio output.
   Never reparent/remount tiles just to change layouts. A focused hidden remote
   replaces the last visible remote within the nine-tile limit; default video
   limits yield to focus, but explicit video overrides remain effective.

@@ -27,10 +27,20 @@ test.describe('two users in one room', () => {
       const bobRemote = bob.getByTestId('video-remote')
       await expect(bobRemote).toHaveCount(1, { timeout: 30_000 })
       await expectVideoPlaying(bobRemote)
+      await expect(bob.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'matrix(-1, 0, 0, 1, 0, 0)'
+      )
+      await expect(bobRemote).toHaveCSS('transform', 'none')
 
       const aliceRemote = alice.getByTestId('video-remote')
       await expect(aliceRemote).toHaveCount(1, { timeout: 30_000 })
       await expectVideoPlaying(aliceRemote)
+      await expect(alice.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'matrix(-1, 0, 0, 1, 0, 0)'
+      )
+      await expect(aliceRemote).toHaveCSS('transform', 'none')
 
       // Bob hangs up: his remote player disappears from Alice's view
       await bob.getByTestId('hang-up').click()

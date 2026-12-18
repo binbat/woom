@@ -43,6 +43,7 @@ export class VirtualBackgroundStream {
   private frameTimer: number | undefined
   private outputStream: MediaStream | null = null
   private cameraTrack: MediaStreamTrack | null = null
+  private cameraSettings: MediaTrackSettings | undefined
   private onError: (error: Error) => void
 
   constructor(
@@ -160,6 +161,7 @@ export class VirtualBackgroundStream {
     }
 
     this.setSourceDimensions(sourceTrack)
+    this.cameraSettings = { ...sourceTrack.getSettings() }
     this.cameraTrack = sourceTrack.clone()
     this.video.srcObject = new MediaStream([this.cameraTrack])
     await this.video.play()
@@ -181,7 +183,7 @@ export class VirtualBackgroundStream {
   }
 
   public getCameraSettings() {
-    return this.cameraTrack?.getSettings()
+    return this.cameraSettings
   }
 
   private callbackForVideo = (segmentationResult: ImageSegmenterResult) => {
@@ -334,6 +336,7 @@ export class VirtualBackgroundStream {
     this.outputStream = null
     this.cameraTrack?.stop()
     this.cameraTrack = null
+    this.cameraSettings = undefined
     this.video.pause()
     this.video.srcObject = null
     this.canvasCtx.clearRect(0, 0, this.videoWidth, this.videoHeight)

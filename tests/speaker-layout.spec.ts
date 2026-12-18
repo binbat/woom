@@ -180,6 +180,9 @@ test('shared screens follow layout and pin choices, and leaving clears the pin',
     await expectVideoPlaying(
       alice.getByTestId('speaker-player').getByTestId('video-self')
     )
+    await expect(
+      alice.getByTestId('speaker-player').getByTestId('video-self')
+    ).toHaveCSS('transform', 'matrix(-1, 0, 0, 1, 0, 0)')
     await pin.click()
     await expectVideoPlaying(
       alice.getByTestId('presentation-player').getByTestId('video-remote')
