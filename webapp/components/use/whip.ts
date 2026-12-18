@@ -1089,11 +1089,20 @@ class WHIPContext extends Context {
       const returnedTrack = this.stream.getVideoTracks()[0]
       const returnedSettings =
         this.segmentation?.getCameraSettings() || returnedTrack?.getSettings()
-      this.lastRequestedFacingMode =
+      const returnedFacingMode =
         returnedSettings?.facingMode === 'user' ||
         returnedSettings?.facingMode === 'environment'
           ? returnedSettings.facingMode
-          : targetFacingMode
+          : facingModeFromLabel(
+              devices.find(
+                device => device.deviceId === returnedSettings?.deviceId
+              )?.label || ''
+            )
+      this.lastRequestedFacingMode = returnedFacingMode || targetFacingMode
+      if (returnedFacingMode && this.cameraFacingMode !== returnedFacingMode) {
+        this.cameraFacingMode = returnedFacingMode
+        this.sync()
+      }
       const switchConfirmed = cameraSwitchConfirmation(
         currentDeviceId,
         currentFacingMode,
