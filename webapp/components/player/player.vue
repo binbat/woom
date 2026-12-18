@@ -30,6 +30,8 @@ const props = defineProps<{
   video?: boolean
   width: string
   self: boolean
+  screen?: boolean
+  facingMode?: 'user' | 'environment'
   name?: string
   showAvatarName?: boolean
   disabledTip?: string
@@ -54,6 +56,15 @@ const mediaDisabledTip = computed(
     t(props.self ? 'all_your_media_disabled' : 'all_their_media_disabled')
 )
 const initial = computed(() => (props.name || '?').charAt(0).toUpperCase())
+const mirrorVideo = computed(
+  () => props.self && !props.screen && props.facingMode !== 'environment'
+)
+const videoStyle = computed(() => ({
+  ...(videoTrack.value
+    ? { display: props.video ? 'inline' : 'none' }
+    : { height: '0px' }),
+  transform: mirrorVideo.value ? 'scaleX(-1)' : 'none',
+}))
 
 let timeoutId: number | undefined
 let playPromise: Promise<void> | undefined
@@ -245,9 +256,7 @@ https://webkit.org/blog/6784/new-video-policies-for-ios/ -->
       :autoplay="true"
       :controls="false"
       :muted="true"
-      :style="stream?.getVideoTracks().length
-        ? { display: video ? 'inline' : 'none' }
-        : { height: '0px' }"
+      :style="videoStyle"
     />
     <Mic :stream="stream" :audio="audio" :hidden="showControls" />
     <div

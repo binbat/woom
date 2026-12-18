@@ -26,6 +26,7 @@ interface WHIPData extends Data {
 
   currentDeviceAudio: string
   currentDeviceVideo: string
+  cameraFacingMode: CameraFacingMode | undefined
   virtualBackgroundEnabled: boolean
   videoUnavailable: boolean
   mediaNegotiationFailed: boolean
@@ -190,6 +191,7 @@ class WHIPContext extends Context {
 
   currentDeviceAudio = deviceNone.deviceId
   currentDeviceVideo = deviceNone.deviceId
+  cameraFacingMode: CameraFacingMode | undefined = undefined
   currentVideoConstraints: MediaTrackConstraints | undefined = undefined
   virtualBackgroundEnabled = false
   segmentation: VirtualBackgroundStream | null = null
@@ -299,6 +301,7 @@ class WHIPContext extends Context {
 
       currentDeviceAudio: this.currentDeviceAudio,
       currentDeviceVideo: this.currentDeviceVideo,
+      cameraFacingMode: this.cameraFacingMode,
       virtualBackgroundEnabled: this.virtualBackgroundEnabled,
       videoUnavailable: this.videoMode === 'audio-only',
       mediaNegotiationFailed: this.mediaNegotiationFailed,
@@ -674,6 +677,12 @@ class WHIPContext extends Context {
       return true
 
     const previousSegmentation = this.segmentation
+    const previousCameraSettings =
+      previousSegmentation &&
+      current === this.currentDeviceVideo &&
+      constraints === undefined
+        ? previousSegmentation.getCameraSettings()
+        : undefined
     let mediaStream: MediaStream
     let segmentation: VirtualBackgroundStream | null = null
     try {
@@ -805,6 +814,14 @@ class WHIPContext extends Context {
       (preserveVirtualBackground && segmentation !== null)
     this.userStatus.video = current !== deviceNone.deviceId
     this.userStatus.screen = current === deviceScreen.deviceId
+    const cameraSettings =
+      segmentation?.getCameraSettings() || videoTracks[0]?.getSettings()
+    const facingMode =
+      cameraSettings?.facingMode || previousCameraSettings?.facingMode
+    this.cameraFacingMode =
+      facingMode === 'user' || facingMode === 'environment'
+        ? facingMode
+        : undefined
     if (
       ![
         deviceNone.deviceId,
@@ -812,9 +829,7 @@ class WHIPContext extends Context {
         deviceScreen.deviceId,
       ].includes(current)
     ) {
-      const actualSettings =
-        segmentation?.getCameraSettings() || videoTracks[0]?.getSettings()
-      this.currentDeviceVideo = actualSettings?.deviceId || current
+      this.currentDeviceVideo = cameraSettings?.deviceId || current
       this.normalVideoRequest = {
         current: this.currentDeviceVideo,
         constraints,
@@ -1074,11 +1089,20 @@ class WHIPContext extends Context {
       const returnedTrack = this.stream.getVideoTracks()[0]
       const returnedSettings =
         this.segmentation?.getCameraSettings() || returnedTrack?.getSettings()
-      this.lastRequestedFacingMode =
+      const returnedFacingMode =
         returnedSettings?.facingMode === 'user' ||
         returnedSettings?.facingMode === 'environment'
           ? returnedSettings.facingMode
-          : targetFacingMode
+          : facingModeFromLabel(
+              devices.find(
+                device => device.deviceId === returnedSettings?.deviceId
+              )?.label || ''
+            )
+      this.lastRequestedFacingMode = returnedFacingMode || targetFacingMode
+      if (returnedFacingMode && this.cameraFacingMode !== returnedFacingMode) {
+        this.cameraFacingMode = returnedFacingMode
+        this.sync()
+      }
       const switchConfirmed = cameraSwitchConfirmation(
         currentDeviceId,
         currentFacingMode,

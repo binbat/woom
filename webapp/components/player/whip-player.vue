@@ -46,7 +46,7 @@ onUnmounted(() => unregisterPresentation(props.streamId))
 
 <template>
   <div class="relative flex flex-col" data-testid="video-tile" :data-stream-id="streamId">
-    <Player :stream="whip.stream" :muted="true" :width="width" :audio="whip.userStatus.audio" :video="whip.userStatus.video && (!whip.userStatus.screen || showScreen)" :self="true" :name="whip.userStatus.name" />
+    <Player :stream="whip.stream" :muted="true" :width="width" :audio="whip.userStatus.audio" :video="whip.userStatus.video && (!whip.userStatus.screen || showScreen)" :self="true" :screen="whip.userStatus.screen" :facing-mode="whip.cameraFacingMode" :name="whip.userStatus.name" />
     <Pin :pinned="pinned" :name="whip.userStatus.name" @toggle="emit('togglePin')" />
     <Detail :stream-id="streamId" :conn-status="whip.userStatus.state" :user-status="whip.userStatus" :restart="whip.mediaNegotiationFailed ? undefined : whip.restart" />
   </div>

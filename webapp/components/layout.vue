@@ -679,6 +679,8 @@ onUnmounted(() => {
               :video="focusedVideoEnabled"
               :name="focusedStatus?.name"
               :self="focusedStreamId === localStreamId"
+              :screen="focusedStatus?.screen"
+              :facing-mode="focusedStreamId === localStreamId ? whip.cameraFacingMode : undefined"
               width="100%"
               class="h-auto lg:h-full max-w-full"
               @playback-element="mainPlaybackElement = $event"

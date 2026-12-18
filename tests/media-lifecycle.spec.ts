@@ -24,6 +24,7 @@ async function mockSwitchableCameras(
     | 'permission-denied'
     | 'unsupported-device-id'
     | 'ignored-facing-mode'
+    | 'missing-facing-mode'
 ) {
   await page.addInitScript(mode => {
     const mediaDevices = navigator.mediaDevices
@@ -183,7 +184,12 @@ async function mockSwitchableCameras(
           value: () => ({
             ...actualSettings(),
             deviceId: cameraId,
-            facingMode: cameraId === 'camera-front' ? 'user' : 'environment',
+            facingMode:
+              mode === 'missing-facing-mode'
+                ? undefined
+                : cameraId === 'camera-front'
+                  ? 'user'
+                  : 'environment',
           }),
         })
         state.activeCameraTrack = track
@@ -240,6 +246,10 @@ test.describe('device and media lifecycle', () => {
       await createMeeting(page)
       await joinRoom(page, 'Alice')
       await expectVideoPlaying(page.getByTestId('video-self'))
+      await expect(page.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'matrix(-1, 0, 0, 1, 0, 0)'
+      )
       await openMobileActions(page)
       const publishRequestsBeforeSwitch = publishRequests.length
       await page.getByTestId('mobile-switch-camera').click()
@@ -265,6 +275,10 @@ test.describe('device and media lifecycle', () => {
         )
         .toEqual([2, 'live', 'ended'])
       await expectVideoPlaying(page.getByTestId('video-self'))
+      await expect(page.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'none'
+      )
 
       const switchState = await page.evaluate(() => {
         const state = (
@@ -323,7 +337,52 @@ test.describe('device and media lifecycle', () => {
           facingMode: 'user',
           publishedVideo: { deviceId: 'camera-front', facingMode: 'user' },
         })
+      await expect(page.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'matrix(-1, 0, 0, 1, 0, 0)'
+      )
       expect(publishRequests).toHaveLength(publishRequestsBeforeSecondSwitch)
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('uses device labels when facing mode settings are missing', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ...devices['Pixel 7'] })
+    const page = await context.newPage()
+    try {
+      await mockSwitchableCameras(page, 'missing-facing-mode')
+      await createMeeting(page)
+      await joinRoom(page, 'Alice')
+      const video = page.getByTestId('video-self')
+      const mirrored = 'matrix(-1, 0, 0, 1, 0, 0)'
+      await expectVideoPlaying(video)
+      await expect(video).toHaveCSS('transform', mirrored)
+      await openMobileActions(page)
+      const switchButton = page.getByTestId('mobile-switch-camera')
+      const activeDeviceId = () =>
+        page.evaluate(() => {
+          const state = (
+            window as unknown as Window & {
+              __cameraSwitchTest: {
+                activeCameraTrack?: MediaStreamTrack
+              }
+            }
+          ).__cameraSwitchTest
+          return state.activeCameraTrack?.getSettings().deviceId
+        })
+
+      await switchButton.click()
+      await expect.poll(activeDeviceId).toBe('camera-back')
+      await expectVideoPlaying(video)
+      await expect(video).toHaveCSS('transform', 'none')
+
+      await switchButton.click()
+      await expect.poll(activeDeviceId).toBe('camera-front')
+      await expectVideoPlaying(video)
+      await expect(video).toHaveCSS('transform', mirrored)
     } finally {
       await context.close()
     }
@@ -370,6 +429,17 @@ test.describe('device and media lifecycle', () => {
         .toEqual([2, 'live', 'ended'])
       await expect(background).toHaveAttribute('data-active', 'true')
       await expectVideoPlaying(page.getByTestId('video-self'))
+      await expect(page.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'none'
+      )
+      await background.click()
+      await expect(background).toHaveAttribute('data-active', 'false')
+      await expectVideoPlaying(page.getByTestId('video-self'))
+      await expect(page.getByTestId('video-self')).toHaveCSS(
+        'transform',
+        'none'
+      )
     } finally {
       await context.close()
     }
