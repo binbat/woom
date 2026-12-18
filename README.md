@@ -81,6 +81,13 @@ Unpin to return to automatic focus. A pin clears when the person leaves or you
 switch layouts; only the layout preference is saved for future meetings.
 Speaker view selects a participant rather than following microphone activity.
 
+Your own camera preview is mirrored horizontally in the lobby, meeting tiles,
+and speaker view, following the self-view behavior of Google Meet and Jitsi
+Meet. This only changes the local display: published video keeps its original
+orientation for other participants and recordings. Rear-facing cameras and
+screen shares are not mirrored. The camera direction is preserved when enabling
+or disabling a virtual background.
+
 The main stage reuses the tile's existing media stream and plays no additional
 copy of the audio. The nine-participant tile limit still applies; selecting a
 hidden participant brings them into that set. Focused video is enabled despite
