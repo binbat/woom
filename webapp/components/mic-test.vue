@@ -240,25 +240,33 @@ onUnmounted(() => {
           :class="isSegmentActive(segment) ? 'bg-emerald-400' : 'bg-control-hover'"
         />
       </div>
-      <button
-        v-if="state === 'recording'"
-        class="btn-secondary shrink-0 px-3 py-1 text-xs"
-        data-testid="mic-test-stop-recording"
-        @click="stopRecording"
-      >{{ t('stop') }}</button>
-      <button
-        v-else-if="state === 'playing'"
-        class="btn-secondary shrink-0 px-3 py-1 text-xs"
-        data-testid="mic-test-stop-playback"
-        @click="stopPlayback"
-      >{{ t('stop') }}</button>
-      <button
-        v-else
-        class="btn-secondary shrink-0 px-3 py-1 text-xs"
-        data-testid="mic-test-start"
-        :disabled="!audioTrack"
-        @click="start"
-      >{{ t(recordingUrl ? 'mic_test_again' : 'mic_test_action') }}</button>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          v-if="state === 'recording'"
+          class="btn-secondary shrink-0 px-3 py-1 text-xs"
+          data-testid="mic-test-stop-recording"
+          @click="stopRecording"
+        >{{ t('stop') }}</button>
+        <button
+          v-else-if="state === 'playing'"
+          class="btn-secondary shrink-0 px-3 py-1 text-xs"
+          data-testid="mic-test-stop-playback"
+          @click="stopPlayback"
+        >{{ t('stop') }}</button>
+        <button
+          v-else
+          class="btn-secondary shrink-0 px-3 py-1 text-xs"
+          data-testid="mic-test-start"
+          :disabled="!audioTrack"
+          @click="start"
+        >{{ t(recordingUrl ? 'mic_test_again' : 'mic_test_action') }}</button>
+        <button
+          v-if="state === 'ready' && recordingUrl"
+          class="btn-secondary shrink-0 px-3 py-1 text-xs"
+          data-testid="mic-test-replay"
+          @click="playRecording"
+        >{{ t('replay') }}</button>
+      </div>
     </div>
     <div
       v-if="failed || !audioTrack || state !== 'idle'"
@@ -269,12 +277,6 @@ onUnmounted(() => {
         :role="failed ? 'alert' : undefined"
         data-testid="mic-test-status"
       >{{ status }}</p>
-      <button
-        v-if="state === 'ready' && recordingUrl"
-        class="shrink-0 rounded px-2 py-1 font-medium text-accent transition-colors hover:bg-control"
-        data-testid="mic-test-replay"
-        @click="playRecording"
-      >{{ t('replay') }}</button>
     </div>
     <audio
       ref="playback"
