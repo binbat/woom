@@ -11,9 +11,9 @@ permissions:
   contents: read
 
 env:
-  # Pinned live777 main commit after v0.10.2. Keep compose.yml and
-  # crates/woom-usage/Cargo.toml in sync.
-  LIVE777_REF: 37ee4c511e17936cedce7404fa8b1cba4b39e067
+  # Pinned live777 PR #552 commit with independent audio/video recording.
+  # Keep compose.yml and crates/woom-usage/Cargo.toml in sync.
+  LIVE777_REF: 3912f06284b903aa5875eec67100d51a02e1bc33
 
 jobs:
   rust:

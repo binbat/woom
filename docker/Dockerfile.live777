@@ -1,6 +1,5 @@
-# Builds Live777 (liveion) from the pinned upstream commit with `usage` enabled
-# and the audio-only recorder patch applied. Pass the upstream source via the
-# `live777` named build context.
+# Builds Live777 (liveion) from the pinned upstream commit with `usage` enabled.
+# Pass the upstream source via the `live777` named build context.
 FROM node:trixie-slim AS builder-node
 ENV CI="true"
 RUN npm install -g pnpm
@@ -18,11 +17,6 @@ FROM rust:slim-trixie AS builder-rust
 WORKDIR /app
 
 COPY --from=live777 . .
-COPY live777-audio-recording.patch /tmp/live777-audio-recording.patch
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends patch \
-    && patch -p1 < /tmp/live777-audio-recording.patch \
-    && rm -rf /var/lib/apt/lists/* /tmp/live777-audio-recording.patch
 
 COPY --from=builder-node /app/assets/ assets
 

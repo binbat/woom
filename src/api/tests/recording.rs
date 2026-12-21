@@ -26,19 +26,12 @@ struct RecorderUpstream {
     index_writes: Arc<Mutex<Vec<String>>>,
     objects: Arc<Mutex<StoredObjects>>,
     recorder_available: Arc<AtomicBool>,
-    audio_only_available: Arc<AtomicBool>,
     next_id: Arc<AtomicUsize>,
 }
 
 impl RecorderUpstream {
     fn available(self) -> Self {
         self.recorder_available.store(true, Ordering::SeqCst);
-        self.audio_only_available.store(true, Ordering::SeqCst);
-        self
-    }
-
-    fn without_audio_only(self) -> Self {
-        self.audio_only_available.store(false, Ordering::SeqCst);
         self
     }
 }
@@ -75,9 +68,8 @@ async fn record_start(
     if !content_type.starts_with("application/json") {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
-    let supported = upstream.audio_only_available.load(Ordering::SeqCst);
-    let audio = body["audio"].as_bool().unwrap_or(false) && supported;
-    let video = body["video"].as_bool().unwrap_or(false) && supported;
+    let audio = body["audio"].as_bool().unwrap_or(false);
+    let video = body["video"].as_bool().unwrap_or(false);
     let audio_only = audio && !video;
     upstream.starts.lock().unwrap().push(stream.clone());
     upstream
@@ -94,14 +86,6 @@ async fn record_start(
         "video": video,
     }))
     .into_response()
-}
-
-async fn recorder_capabilities(State(upstream): State<RecorderUpstream>) -> Json<Value> {
-    let supported = upstream.audio_only_available.load(Ordering::SeqCst);
-    Json(json!({
-        "audio": supported,
-        "video": supported,
-    }))
 }
 
 async fn record_stop(
@@ -182,7 +166,6 @@ fn recorder_router(upstream: RecorderUpstream) -> Router {
         .route("/whip/{uuid}", any(whip_handshake))
         .route("/session/{*rest}", any(session_ok))
         .route("/api/playback", get(playback_probe))
-        .route("/api/record/capabilities", get(recorder_capabilities))
         .route(
             "/api/record/{stream}",
             axum::routing::post(record_start).delete(record_stop),
@@ -592,28 +575,6 @@ async fn recording_toggle_surfaces_a_missing_recorder_feature() {
             .await
             .is_null()
     );
-}
-
-#[tokio::test]
-async fn audio_recording_rejects_upstream_without_audio_only_support() {
-    let upstream_state = RecorderUpstream::default().available().without_audio_only();
-    let upstream = serve(recorder_router(upstream_state.clone())).await;
-    let (server, _state) = spawn_recording_app(&upstream.origin).await;
-    let client = reqwest::Client::new();
-    let owner = new_user(&client, &server).await;
-    let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
-    publish(&client, &server, &owner).await;
-
-    let response = set_audio_recording(&client, &server, &room_id, &owner, true).await;
-    assert_eq!(response.status(), ReqwestStatus::SERVICE_UNAVAILABLE);
-    assert!(
-        room_recording_field(&client, &server, &room_id, &owner, "audioRecordingAt")
-            .await
-            .is_null()
-    );
-    assert!(upstream_state.starts.lock().unwrap().is_empty());
-    assert!(upstream_state.stops.lock().unwrap().is_empty());
 }
 
 /// Seed an archived meeting with one recorded stream; returns the ids.

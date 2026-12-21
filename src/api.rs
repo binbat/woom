@@ -1259,17 +1259,11 @@ async fn set_room_recording(
             RecordingKind::Audio => meeting.audio_recording_at.is_some(),
             RecordingKind::Video => meeting.recording_at.is_some(),
         });
-    if on && !already {
-        let available = match kind {
-            RecordingKind::Audio => recorder::audio_recording_available(&state).await,
-            RecordingKind::Video => recorder::available(&state).await,
-        };
-        if !available {
-            return error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "recording unavailable on this server",
-            );
-        }
+    if on && !already && !recorder::available(&state).await {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "recording unavailable on this server",
+        );
     }
     let guard = state.write_gate.lock().await;
     let command = match kind {

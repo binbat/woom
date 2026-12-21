@@ -193,7 +193,7 @@ The admin API answers 404 while the variables are unset, and the credentials are
 
 ### Meeting recording
 
-WOOM records meetings through the Live777 recorder (the bundled `liveion:local` image has it compiled in, with WOOM's audio-only patch applied). The room owner has independent meeting-audio and meeting-video controls. Audio-only recording writes no video track and supplies the audio used for post-meeting transcription and AI minutes. Video recording includes audio and can also be transcribed. When both controls are on, one audio/video recording satisfies both; changing the active kind finalizes the current segment and starts a new one. Everyone in the meeting sees separate AUDIO and VIDEO indicators.
+WOOM records meetings through the Live777 recorder (the bundled `liveion:local` image has it compiled in, with independent audio/video track selection from binbat/live777#552). The room owner has independent meeting-audio and meeting-video controls. Audio-only recording writes no video track and supplies the audio used for post-meeting transcription and AI minutes. Video recording includes audio and can also be transcribed. When both controls are on, one audio/video recording satisfies both; changing the active kind finalizes the current segment and starts a new one. Everyone in the meeting sees separate AUDIO and VIDEO indicators.
 
 Every publishing participant's stream is recorded to Live777 storage as fragmented MP4 with a DASH manifest, and participants joining or publishing mid-recording are picked up automatically. Each recording kind stops independently when its owner control is toggled off; a publisher leaving or the meeting ending stops all of its recordings.
 

@@ -17,12 +17,6 @@ use crate::proxy::MediaSession;
 use crate::store::{now_millis, now_secs};
 
 #[derive(Default, Deserialize)]
-struct RecorderCapabilities {
-    #[serde(default)]
-    audio: bool,
-}
-
-#[derive(Default, Deserialize)]
 struct StartRecordResponse {
     record_dir: String,
     #[serde(default)]
@@ -49,23 +43,6 @@ pub(crate) async fn available(state: &AppState) -> bool {
         Ok(response) => response.status() != StatusCode::NOT_IMPLEMENTED,
         Err(error) => {
             tracing::warn!("Live777 recorder probe failed: {error}");
-            false
-        }
-    }
-}
-
-pub(crate) async fn audio_recording_available(state: &AppState) -> bool {
-    match live777(state, Method::GET, "/api/record/capabilities")
-        .send()
-        .await
-    {
-        Ok(response) if response.status().is_success() => response
-            .json::<RecorderCapabilities>()
-            .await
-            .is_ok_and(|capabilities| capabilities.audio),
-        Ok(_) => false,
-        Err(error) => {
-            tracing::warn!("Live777 audio recorder probe failed: {error}");
             false
         }
     }
