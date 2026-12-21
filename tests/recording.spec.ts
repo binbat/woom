@@ -1,3 +1,6 @@
+import { type ChildProcess, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer, type Server } from 'node:http'
 import { expect, type Page, test } from '@playwright/test'
 import { adminSignIn, createMeeting, getStreamId, joinRoom } from './helper'
 
@@ -90,4 +93,191 @@ test('owner records a meeting and plays the recording back', async ({
     `${process.env.E2E_LIVE777_URL || 'http://localhost:7777'}/api/record/object/${mpdPath}`
   )
   expect(object.ok()).toBe(false)
+})
+
+test('owner records audio without a video track and plays it back', async ({
+  page,
+}) => {
+  const roomId = await createMeeting(page)
+  await joinRoom(page, 'Audio recorder')
+  const streamId = await getStreamId(page)
+
+  await page.getByTestId('toggle-audio-record').click()
+  await expect(page.getByTestId('audio-recording-indicator')).toBeVisible()
+  await expect(page.getByTestId('recording-indicator')).toBeHidden()
+  await page.waitForTimeout(SEGMENT_WAIT_MS)
+  await page.getByTestId('toggle-audio-record').click()
+  await expect(page.getByTestId('audio-recording-indicator')).toBeHidden()
+  await page.getByTestId('hang-up').click()
+  const mpdPath = await waitForManifest(page, streamId)
+
+  const manifest = await page.request.get(
+    `${process.env.E2E_LIVE777_URL || 'http://localhost:7777'}/api/record/object/${mpdPath}`
+  )
+  expect(manifest.ok()).toBe(true)
+  const manifestText = await manifest.text()
+  expect(manifestText).toContain('contentType="audio"')
+  expect(manifestText).not.toContain('contentType="video"')
+
+  await page.goto(`/${roomId}`)
+  await page.getByTestId('record-expand').click()
+  await expect(page.getByTestId('record-recording-kind')).toHaveText('Audio')
+  await page.getByTestId('record-play').click()
+  const player = page.getByTestId('dash-player')
+  const audio = player.locator('audio')
+  await expect(audio).toBeVisible()
+  await expect(player.locator('video')).toHaveCount(0)
+  await expect
+    .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration ?? 0), {
+      timeout: 30_000,
+    })
+    .toBeGreaterThan(0)
+  await expect(page.getByTestId('dash-player-error')).toHaveCount(0)
+})
+
+const MINUTES_PORT = 4100
+const MINUTES_ORIGIN = `http://127.0.0.1:${MINUTES_PORT}`
+
+test.describe('AI minutes audio', () => {
+  test.use({ baseURL: MINUTES_ORIGIN })
+
+  let aiServer: Server
+  let woom: ChildProcess
+  let transcriptionRequests = 0
+
+  test.beforeAll(async () => {
+    aiServer = createServer((request, response) => {
+      if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
+        response.writeHead(404).end()
+        return
+      }
+      let body = ''
+      request.on('data', chunk => {
+        body += chunk
+      })
+      request.on('end', () => {
+        const payload = JSON.parse(body)
+        const audio = payload.messages?.[0]?.content?.[0]?.input_audio?.data
+        let content = 'E2E minutes from saved transcript'
+        if (audio) {
+          const encoded = String(audio).replace('data:audio/ogg;base64,', '')
+          if (
+            Buffer.from(encoded, 'base64').subarray(0, 4).toString() !== 'OggS'
+          ) {
+            response.writeHead(400).end()
+            return
+          }
+          transcriptionRequests += 1
+          content = 'E2E transcribed meeting audio'
+        }
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content } }],
+          })
+        )
+      })
+    })
+    aiServer.listen(0, '127.0.0.1')
+    await once(aiServer, 'listening')
+    const address = aiServer.address()
+    if (!address || typeof address === 'string') {
+      throw new Error('AI test server has no TCP port')
+    }
+    const aiUrl = `http://127.0.0.1:${address.port}/v1`
+    woom = spawn('./target/release/woom', {
+      env: {
+        ...process.env,
+        PORT: String(MINUTES_PORT),
+        LIVE777_URL: process.env.E2E_LIVE777_URL || 'http://localhost:7777',
+        SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        DATA_FILE: ':memory:',
+        QWEN_API_BASE_URL: aiUrl,
+        MINUTES_URL: aiUrl,
+        MINUTES_MODEL: 'e2e-minutes',
+      },
+      stdio: ['ignore', 'inherit', 'inherit'],
+    })
+    await expect
+      .poll(
+        async () => {
+          try {
+            return (await fetch(MINUTES_ORIGIN)).ok
+          } catch {
+            return false
+          }
+        },
+        { timeout: 30_000 }
+      )
+      .toBe(true)
+  })
+
+  test.afterAll(async () => {
+    if (woom?.exitCode === null && woom.signalCode === null) {
+      const exited = once(woom, 'exit')
+      woom.kill()
+      await exited
+    }
+    if (aiServer?.listening) {
+      aiServer.closeAllConnections()
+      await new Promise<void>(resolve => aiServer.close(() => resolve()))
+    }
+  })
+
+  test('deletes temporary audio after transcription and keeps minutes available', async ({
+    page,
+  }) => {
+    const roomId = await createMeeting(page)
+    await joinRoom(page, 'Minutes recorder')
+    const streamId = await getStreamId(page)
+
+    await page.getByTestId('toggle-minutes-record').click()
+    await expect(page.getByTestId('minutes-recording-indicator')).toBeVisible()
+    await expect(page.getByTestId('audio-recording-indicator')).toBeHidden()
+    await expect(page.getByTestId('recording-indicator')).toBeHidden()
+    await page.waitForTimeout(SEGMENT_WAIT_MS)
+    const live777 = process.env.E2E_LIVE777_URL || 'http://localhost:7777'
+    const playback = await page.request.get(
+      `${live777}/api/playback/${streamId}`
+    )
+    expect(playback.ok()).toBe(true)
+    const entries = (await playback.json()) as { mpd_path: string }[]
+    expect(entries.length).toBeGreaterThan(0)
+    const mpdPath = entries[0].mpd_path
+
+    await page.getByTestId('hang-up').click()
+    await page.goto(`/${roomId}`)
+    await page.getByTestId('record-expand').click()
+    await expect(page.getByTestId('record-audio-transcript')).toContainText(
+      'E2E transcribed meeting audio',
+      { timeout: 30_000 }
+    )
+    await expect(
+      page.getByTestId('record-transcription-audio-deleted')
+    ).toBeVisible()
+    await expect(page.getByTestId('record-recordings')).toHaveCount(0)
+    await expect(page.getByTestId('record-audio-transcription')).toHaveCount(0)
+    expect(transcriptionRequests).toBeGreaterThan(0)
+
+    await expect
+      .poll(
+        async () => {
+          const res = await page.request.get(
+            `${live777}/api/playback/${streamId}`
+          )
+          return res.ok() ? ((await res.json()) as unknown[]).length : -1
+        },
+        { timeout: 30_000 }
+      )
+      .toBe(0)
+    const deleted = await page.request.get(
+      `${live777}/api/record/object/${mpdPath}`
+    )
+    expect(deleted.ok()).toBe(false)
+
+    await page.getByTestId('record-minutes').click()
+    await expect(page.getByTestId('minutes-content')).toHaveText(
+      'E2E minutes from saved transcript'
+    )
+  })
 })

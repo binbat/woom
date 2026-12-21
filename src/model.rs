@@ -47,10 +47,16 @@ pub struct Meeting {
     pub asr_keywords: Vec<String>,
     #[serde(default)]
     pub generated_asr_keywords: Vec<String>,
-    /// When the owner last started recording; `None` means not recording.
-    /// Default keeps pre-recording data files loadable.
+    /// When the owner last started audio/video recording; `None` means off.
+    /// Defaults keep pre-recording data files loadable.
     #[serde(default)]
     pub recording_at: Option<i64>,
+    /// When the owner last started retained audio-only recording.
+    #[serde(default)]
+    pub audio_recording_at: Option<i64>,
+    /// When the owner last started temporary audio capture for AI minutes.
+    #[serde(default)]
+    pub minutes_recording_at: Option<i64>,
 }
 
 impl Meeting {
@@ -151,6 +157,21 @@ pub struct CaptionRoom {
     pub translation_languages: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingMode {
+    Audio,
+    Video,
+    Minutes,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordingKind {
+    Audio,
+    #[default]
+    Video,
+}
+
 /// One participant stream recorded during a meeting via the Live777
 /// recorder. `record_dir` is the Live777 storage path prefix holding the
 /// DASH manifest and segments.
@@ -158,6 +179,14 @@ pub struct CaptionRoom {
 #[serde(rename_all = "camelCase", default)]
 pub struct RecordingInfo {
     pub stream_id: String,
+    /// Audio-only or audio/video; old entries default to video.
+    pub kind: RecordingKind,
+    /// Include this entry in automatic post-meeting transcription.
+    #[serde(default)]
+    pub minutes: bool,
+    /// Temporary minutes audio is deleted after its transcript is persisted.
+    #[serde(default)]
+    pub transcription_only: bool,
     pub user_id: String,
     /// participant display name at recording start
     pub name: String,
@@ -201,6 +230,10 @@ pub struct Record {
     /// Streams recorded during this meeting; empty when never recording.
     #[serde(default)]
     pub recordings: Vec<RecordingInfo>,
+    /// Set once any temporary minutes audio has been deleted. The saved
+    /// transcript remains available, but regenerating it would lose speech.
+    #[serde(default)]
+    pub transcription_audio_deleted_at: Option<i64>,
     /// Cached LLM-generated minutes; empty means not yet generated.
     #[serde(default)]
     pub minutes: String,

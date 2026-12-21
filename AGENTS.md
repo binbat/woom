@@ -69,16 +69,31 @@ WOOM is a self-hosted meeting service built on the
   rejected. The console manages meeting records across all rooms
   (list/detail/delete, minutes/cleanup regeneration, timeline replay); record
   deletion is admin-only and persists without SSE events.
-- Meeting recording (`src/recorder.rs`): the owner toggles recording per
-  meeting; WOOM starts/stops the Live777 recorder per publishing WHIP stream
-  (hooks: proxy session registration, leave/kick/end revocation, sweep
-  reconcile). Entries persist in `data.recordings` and archive into
-  `Record.recordings`. Playback proxies Live777 `/api/record/object/*` behind
+- Meeting recording (`src/recorder.rs`): the owner independently toggles
+  retained audio-only recording (`/recording/audio`), audio/video recording
+  (`/recording`), and temporary AI-minutes audio (`/recording/minutes`).
+  Retained video or audio also supplies minutes; otherwise minutes-only
+  entries are marked `transcriptionOnly`. WOOM switches per-stream modes as
+  the switches change and starts/stops the Live777 recorder per publishing
+  WHIP stream (hooks: proxy session registration, leave/kick/end revocation,
+  sweep reconcile). Track selection uses Live777's `audio`/`video` flags
+  (#552); dev compose and CI pin the merged upstream commit through
+  `LIVE777_REF`. Entries carry `kind`, `minutes`, and `transcriptionOnly`,
+  persist in `data.recordings`, and archive into `Record.recordings`.
+  Meetings with minutes entries automatically transcribe after they end.
+  Only after the transcript is durably saved are temporary entries deleted
+  from Live777 and the record; retained media is never auto-deleted, and
+  failed transcription leaves temporary audio available for retry. Once any
+  temporary audio is deleted, the saved transcript can still generate
+  minutes, but force re-transcription is rejected because the complete
+  source no longer exists.
+  Playback proxies Live777 `/api/record/object/*` behind
   one-hour tickets (DASH players cannot send Authorization headers), streaming
   bodies and forwarding Range. Admin deletion also removes the Live777 index
   row and, on Live777 builds with the `delete_files` fix, the media files.
   Publishers prefer H264, then VP9, retaining all other supported codecs as
-  fallbacks, including H265 and AV1 (the recorder rejects VP8 at start).
+  fallbacks, including H265 and AV1 (video recording rejects VP8 at start;
+  audio-only recording can still use the stream's Opus track).
 - `src/events.rs` — Per-room broadcast channels. Subscribe before taking the
   initial snapshot, deduplicate by revision, and recover from lag with a full
   snapshot. All state-changing API operations publish in commit order.

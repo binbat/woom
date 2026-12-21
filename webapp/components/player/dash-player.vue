@@ -3,9 +3,9 @@ import type { MediaPlayerClass } from 'dashjs'
 import { onMounted, onUnmounted, ref } from 'vue'
 import { errorText } from '../../lib/i18n'
 
-const props = defineProps<{ src: string }>()
+const props = defineProps<{ src: string; audioOnly?: boolean }>()
 
-const videoEl = ref<HTMLVideoElement | null>(null)
+const videoEl = ref<HTMLMediaElement | null>(null)
 const playbackError = ref<unknown>('')
 
 let player: MediaPlayerClass | undefined
@@ -30,7 +30,9 @@ onUnmounted(() => {
 
 <template>
   <div class="flex flex-col gap-2" data-testid="dash-player">
+    <audio v-if="audioOnly" ref="videoEl" class="w-full" controls />
     <video
+      v-else
       ref="videoEl"
       class="w-full rounded-xl bg-black max-h-96"
       controls

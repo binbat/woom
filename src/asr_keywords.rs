@@ -120,6 +120,8 @@ mod tests {
             asr_keywords: vec!["WOOM".into()],
             generated_asr_keywords: vec!["WOOM".into(), "Live777".into()],
             recording_at: None,
+            audio_recording_at: None,
+            minutes_recording_at: None,
         };
         assert_eq!(hints(&meeting).keywords, vec!["WOOM", "Live777"]);
     }

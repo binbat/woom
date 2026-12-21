@@ -37,8 +37,12 @@ interface Meeting {
   maxConcurrent: number
   asrKeywords?: string[]
   generatedAsrKeywords?: string[]
-  /** set while the meeting is being recorded */
+  /** set while meeting audio/video is being recorded */
   recordingAt?: number | null
+  /** set while retained meeting audio is being recorded */
+  audioRecordingAt?: number | null
+  /** set while temporary audio is captured for AI minutes */
+  minutesRecordingAt?: number | null
 }
 
 interface Participant {
@@ -70,6 +74,9 @@ interface JoinResponse {
 /** One participant stream recorded during a meeting (Live777 DASH output) */
 interface RecordingInfo {
   streamId: string
+  kind?: 'audio' | 'video'
+  minutes?: boolean
+  transcriptionOnly?: boolean
   userId: string
   name: string
   /** Live777 storage path prefix holding manifest.mpd and the segments */
@@ -88,6 +95,7 @@ interface MeetingRecord {
   messages: Message[]
   captions: Caption[]
   recordings: RecordingInfo[]
+  transcriptionAudioDeletedAt?: number | null
   /** cached LLM artifacts; empty string = not generated yet */
   minutes: string
   polishedTranscript: string
@@ -170,6 +178,8 @@ interface RoomSnapshot {
   messages: Message[]
   muteAllAt: number
   recordingAt: number | null
+  audioRecordingAt?: number | null
+  minutesRecordingAt?: number | null
 }
 
 interface RoomMessageEvent {
@@ -290,6 +300,7 @@ async function leaveMeeting(id: string): Promise<void> {
   await fetch(`/room/${id}/leave`, {
     headers: authHeaders(),
     method: 'POST',
+    keepalive: true,
   })
 }
 
@@ -599,6 +610,38 @@ async function stopRecording(id: string): Promise<void> {
   if (!res.ok) throw new ApiError(res.status, await res.text())
 }
 
+async function startAudioRecording(id: string): Promise<void> {
+  const res = await fetch(`/room/${id}/recording/audio`, {
+    headers: authHeaders(),
+    method: 'POST',
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+}
+
+async function stopAudioRecording(id: string): Promise<void> {
+  const res = await fetch(`/room/${id}/recording/audio`, {
+    headers: authHeaders(),
+    method: 'DELETE',
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+}
+
+async function startMinutesRecording(id: string): Promise<void> {
+  const res = await fetch(`/room/${id}/recording/minutes`, {
+    headers: authHeaders(),
+    method: 'POST',
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+}
+
+async function stopMinutesRecording(id: string): Promise<void> {
+  const res = await fetch(`/room/${id}/recording/minutes`, {
+    headers: authHeaders(),
+    method: 'DELETE',
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+}
+
 interface PlaybackTicket {
   ticket: string
   expiresAt: number
@@ -711,8 +754,12 @@ export {
   setAsrKeywords,
   setCaptionTranslation,
   setPresence,
+  startAudioRecording,
   startAudioTranscription,
+  startMinutesRecording,
   startRecording,
+  stopAudioRecording,
+  stopMinutesRecording,
   stopRecording,
   token,
 }

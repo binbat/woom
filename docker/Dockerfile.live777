@@ -1,5 +1,4 @@
-# Builds Live777 (liveion) from the pinned upstream commit with the `usage`
-# feature enabled (upstream docker/Dockerfile.liveion currently omits `usage`).
+# Builds Live777 (liveion) from the pinned upstream commit with `usage` enabled.
 # Pass the upstream source via the `live777` named build context.
 FROM node:trixie-slim AS builder-node
 ENV CI="true"

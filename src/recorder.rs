@@ -1,24 +1,48 @@
-//! Live777 recorder integration. WOOM drives recording per meeting (owner
-//! toggle) by starting/stopping Live777's per-stream recorder for every
-//! publishing participant. Live777 `auto_streams` is not used because WOOM
-//! stream ids are per-user UUIDs that map to rooms only through WOOM state.
+//! Live777 recorder integration. WOOM drives retained audio/video recording
+//! and temporary minutes audio per meeting by starting/stopping Live777's recorder
+//! for every publishing participant. Live777 `auto_streams` is not used because
+//! WOOM stream ids are per-user UUIDs that map to rooms only through WOOM state.
 //!
 //! Stop signals follow media-session revocation: whoever revokes a WHIP
 //! session (leave, kick, meeting end, sweep) also stops its recording, and
 //! the periodic reconcile repairs drift (WOOM restart, crashed publishers).
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::StatusCode;
 use reqwest::{Method, RequestBuilder};
 use serde::Deserialize;
 
 use crate::api::AppState;
-use crate::model::RecordingInfo;
+use crate::model::{RecordingInfo, RecordingKind};
 use crate::proxy::MediaSession;
 use crate::store::now_secs;
+
+static LAST_RECORD_ID: AtomicU64 = AtomicU64::new(0);
+
+fn next_record_id() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64;
+    let mut last = LAST_RECORD_ID.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last.saturating_add(1));
+        match LAST_RECORD_ID.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => return next,
+            Err(current) => last = current,
+        }
+    }
+}
 
 #[derive(Default, Deserialize)]
 struct StartRecordResponse {
     record_dir: String,
+    #[serde(default)]
+    audio: bool,
+    #[serde(default)]
+    video: bool,
 }
 
 fn live777(state: &AppState, method: Method, path: &str) -> RequestBuilder {
@@ -53,11 +77,19 @@ async fn start_stream(
     stream_id: &str,
     user_id: &str,
     name: &str,
+    selection: (RecordingKind, bool, bool),
 ) -> Option<RecordingInfo> {
-    // Live777 expects a JSON body (StartRecordRequest), even an empty one.
+    let (kind, minutes, transcription_only) = selection;
+    // Live777 derives its index id from this numeric directory. Keep it unique
+    // across rapid mode changes so deleting one segment cannot affect another.
+    let request = serde_json::json!({
+        "base_dir": format!("{stream_id}/{}", next_record_id()),
+        "audio": true,
+        "video": kind == RecordingKind::Video,
+    });
     let response = match live777(state, Method::POST, &format!("/api/record/{stream_id}"))
         .header(axum::http::header::CONTENT_TYPE, "application/json")
-        .body("{}")
+        .body(request.to_string())
         .send()
         .await
     {
@@ -74,22 +106,29 @@ async fn start_stream(
         );
         return None;
     }
-    let record_dir = response
+    let body = response
         .text()
         .await
         .ok()
         .and_then(|body| serde_json::from_str::<StartRecordResponse>(&body).ok())
-        .map(|body| body.record_dir)
         .unwrap_or_default();
-    if record_dir.is_empty() {
+    if body.record_dir.is_empty() {
         tracing::warn!("Live777 record start for {stream_id} returned no record_dir");
+        return None;
+    }
+    if !body.audio || body.video != (kind == RecordingKind::Video) {
+        tracing::warn!("Live777 accepted a different recording track selection");
+        stop_stream(state, stream_id).await;
         return None;
     }
     let entry = RecordingInfo {
         stream_id: stream_id.to_string(),
+        kind,
+        minutes,
+        transcription_only,
         user_id: user_id.to_string(),
         name: name.to_string(),
-        record_dir,
+        record_dir: body.record_dir,
         started_at: now_secs(),
         ended_at: None,
     };
@@ -99,6 +138,7 @@ async fn start_stream(
         .await
     {
         tracing::error!("recording entry persist failed: {error}");
+        stop_stream(state, stream_id).await;
         return None;
     }
     Some(entry)
@@ -120,9 +160,8 @@ async fn stop_stream(state: &AppState, stream_id: &str) {
     }
 }
 
-/// Start recording for a freshly registered WHIP session when its meeting is
-/// flagged as recording. Called from the media proxy after a successful
-/// publish handshake.
+/// Reconcile a freshly registered WHIP session with its meeting's recording
+/// switches. Called from the media proxy after a successful publish handshake.
 pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) {
     if session.kind != "whip" {
         return;
@@ -133,17 +172,43 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
     let Some(meeting) = room.meeting.as_ref() else {
         return;
     };
-    if meeting.meeting_no != session.meeting_no || meeting.recording_at.is_none() {
+    if meeting.meeting_no != session.meeting_no {
         return;
     }
+    let minutes = meeting.minutes_recording_at.is_some();
+    let desired = if meeting.recording_at.is_some() {
+        Some((RecordingKind::Video, minutes, false))
+    } else if meeting.audio_recording_at.is_some() {
+        Some((RecordingKind::Audio, minutes, false))
+    } else if minutes {
+        Some((RecordingKind::Audio, true, true))
+    } else {
+        None
+    };
     let meeting_no = meeting.meeting_no.clone();
-    let open = state.store.meeting_recordings(&meeting_no).await;
+    let open: Vec<RecordingInfo> = state
+        .store
+        .meeting_recordings(&meeting_no)
+        .await
+        .into_iter()
+        .filter(|entry| entry.stream_id == session.stream_id && entry.ended_at.is_none())
+        .collect();
     if open
-        .iter()
-        .any(|entry| entry.stream_id == session.stream_id && entry.ended_at.is_none())
+        .first()
+        .is_some_and(|entry| Some((entry.kind, entry.minutes, entry.transcription_only)) == desired)
     {
         return;
     }
+    if !open.is_empty() {
+        stop_stream(state, &session.stream_id).await;
+        let _ = state
+            .store
+            .finish_recording_entry(&meeting_no, &session.stream_id, now_secs())
+            .await;
+    }
+    let Some((kind, minutes, transcription_only)) = desired else {
+        return;
+    };
     let name = room
         .participants
         .iter()
@@ -156,6 +221,7 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
         &session.stream_id,
         &session.user_id,
         &name,
+        (kind, minutes, transcription_only),
     )
     .await;
 }
@@ -190,9 +256,10 @@ pub(crate) async fn stop_for_sessions(state: &AppState, sessions: &[MediaSession
     }
 }
 
-/// Start recording every publishing stream of the meeting. Entries dedupe per
-/// stream, so re-entry is safe.
-pub(crate) async fn start_meeting(state: &AppState, room_id: &str, meeting_no: &str) {
+/// Reconcile every publishing stream with the meeting's recording switches.
+/// Retained video or audio also satisfies minutes capture; minutes-only audio
+/// is marked for deletion after transcription.
+pub(crate) async fn sync_meeting(state: &AppState, room_id: &str, meeting_no: &str) {
     let sessions: Vec<MediaSession> = state
         .media_sessions
         .lock()
@@ -203,26 +270,28 @@ pub(crate) async fn start_meeting(state: &AppState, room_id: &str, meeting_no: &
         })
         .cloned()
         .collect();
+    for entry in state.store.meeting_recordings(meeting_no).await {
+        if entry.ended_at.is_none()
+            && !sessions
+                .iter()
+                .any(|session| session.stream_id == entry.stream_id)
+        {
+            stop_stream(state, &entry.stream_id).await;
+            let _ = state
+                .store
+                .finish_recording_entry(meeting_no, &entry.stream_id, now_secs())
+                .await;
+        }
+    }
     for session in sessions {
         start_for_session(state, &session).await;
     }
 }
 
-/// Stop every open recording of an ongoing meeting (owner switched recording
-/// off). Meeting end is covered by per-session stops on the revoke path.
-pub(crate) async fn stop_meeting(state: &AppState, meeting_no: &str) {
-    for entry in state.store.meeting_recordings(meeting_no).await {
-        if entry.ended_at.is_none() {
-            stop_stream(state, &entry.stream_id).await;
-        }
-    }
-    let _ = state.store.finish_recordings(meeting_no, now_secs()).await;
-}
-
 /// Best-effort removal of a recording from Live777: ack the index row, then
-/// delete it with `delete_files` so the media files leave storage too. Older
-/// Live777 versions ignore the unknown field and only drop the index row.
-pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_id: &str) {
+/// delete it with `delete_files`. Returns whether deletion succeeded or the
+/// entry was already absent. Older versions may only drop the index row.
+pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_id: &str) -> bool {
     let ack = serde_json::json!({
         "records": [{ "stream": stream_id, "record": record_id }]
     });
@@ -232,6 +301,7 @@ pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_i
         // field and only drops the index row
         "delete_files": true,
     });
+    let mut deleted = false;
     for (method, body) in [(Method::PATCH, ack), (Method::DELETE, delete)] {
         match live777(state, method.clone(), "/api/recordings")
             .header(axum::http::header::CONTENT_TYPE, "application/json")
@@ -239,7 +309,12 @@ pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_i
             .send()
             .await
         {
-            Ok(response) if response.status().is_success() => {}
+            Ok(response)
+                if response.status().is_success()
+                    || (method == Method::DELETE && response.status() == StatusCode::NOT_FOUND) =>
+            {
+                deleted |= method == Method::DELETE;
+            }
             Ok(response) => tracing::warn!(
                 "Live777 recording index {method} for {stream_id}/{record_id} returned {}",
                 response.status()
@@ -251,40 +326,14 @@ pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_i
             }
         }
     }
+    deleted
 }
 
-/// Periodic drift repair driven by the API sweep: for meetings flagged as
-/// recording, start publishers that lack an open entry (WOOM restart, hook
-/// misses) and stop entries whose publisher session is gone.
+/// Periodic drift repair driven by the API sweep: reconcile recording kinds,
+/// start publishers that lack an open entry (WOOM restart, hook misses), and
+/// stop entries whose publisher session is gone.
 pub(crate) async fn reconcile(state: &AppState) {
     for (room_id, meeting_no) in state.store.recording_meetings().await {
-        let sessions: Vec<MediaSession> = state
-            .media_sessions
-            .lock()
-            .await
-            .values()
-            .filter(|session| {
-                session.kind == "whip"
-                    && session.room_id == room_id
-                    && session.meeting_no == meeting_no
-            })
-            .cloned()
-            .collect();
-        for entry in state.store.meeting_recordings(&meeting_no).await {
-            if entry.ended_at.is_none()
-                && !sessions
-                    .iter()
-                    .any(|session| session.stream_id == entry.stream_id)
-            {
-                stop_stream(state, &entry.stream_id).await;
-                let _ = state
-                    .store
-                    .finish_recording_entry(&meeting_no, &entry.stream_id, now_secs())
-                    .await;
-            }
-        }
-        for session in sessions {
-            start_for_session(state, &session).await;
-        }
+        sync_meeting(state, &room_id, &meeting_no).await;
     }
 }

@@ -113,8 +113,13 @@ const generate = async (kind: 'minutes' | 'cleanup', record: MeetingRecord) => {
 const generateMinutes = (record: MeetingRecord) => generate('minutes', record)
 const polishTranscript = (record: MeetingRecord) => generate('cleanup', record)
 
+const transcriptionPending = (record: MeetingRecord) =>
+  record.audioTranscriptionStatus === 'processing' ||
+  (record.audioTranscriptionStatus === 'idle' &&
+    record.recordings.some(recording => recording.minutes))
+
 const pollTranscription = async (record: MeetingRecord) => {
-  while (!disposed.value && record.audioTranscriptionStatus === 'processing') {
+  while (!disposed.value && transcriptionPending(record)) {
     await new Promise(resolve => window.setTimeout(resolve, 1500))
     if (disposed.value) return
     try {
@@ -122,6 +127,8 @@ const pollTranscription = async (record: MeetingRecord) => {
       const current = latest.find(item => item.meetingNo === record.meetingNo)
       if (!current) return
       record.audioTranscript = current.audioTranscript
+      record.recordings = current.recordings
+      record.transcriptionAudioDeletedAt = current.transcriptionAudioDeletedAt
       record.transcriptRevision = current.transcriptRevision
       record.minutes = current.minutes
       record.polishedTranscript = current.polishedTranscript
@@ -132,6 +139,9 @@ const pollTranscription = async (record: MeetingRecord) => {
     }
   }
 }
+
+const canTranscribe = (record: MeetingRecord) =>
+  record.recordings.length > 0 && !record.transcriptionAudioDeletedAt
 
 const transcribeAudio = async (record: MeetingRecord) => {
   transcriptionErrors.value[record.meetingNo] = ''
@@ -160,6 +170,7 @@ const transcribeAudio = async (record: MeetingRecord) => {
 /** at most one recording plays at a time, keyed by meetingNo + recordDir */
 const playbackKey = ref('')
 const playbackSrc = ref('')
+const playbackAudioOnly = ref(false)
 const playbackLoading = ref('')
 const playbackError = ref<unknown>('')
 
@@ -184,6 +195,7 @@ const playRecording = async (
       recording.recordDir,
       ticket.ticket
     )
+    playbackAudioOnly.value = recording.kind === 'audio'
     playbackKey.value = key
   } catch (e) {
     playbackError.value = e
@@ -209,7 +221,7 @@ onMounted(async () => {
     const list = await getRoomRecords(props.roomId)
     records.value = list.sort((a, b) => b.startedAt - a.startedAt)
     for (const record of records.value) {
-      if (record.audioTranscriptionStatus === 'processing') {
+      if (transcriptionPending(record)) {
         void pollTranscription(record)
       }
     }
@@ -270,6 +282,7 @@ onUnmounted(() => {
               data-testid="record-recording"
             >
               <span class="text-foreground">{{ recording.name || t('unknown') }}</span>
+              <span class="text-xs text-muted" data-testid="record-recording-kind">{{ recording.transcriptionOnly ? t('minutes_audio_temporary') : recording.kind === 'audio' ? t('audio_recording') : t('video_recording') }}</span>
               <span class="text-xs text-muted">{{ formatStart(recording.startedAt) }}</span>
               <button
                 class="btn-primary px-3 py-1 text-xs ml-auto"
@@ -281,13 +294,14 @@ onUnmounted(() => {
               </button>
             </div>
             <p v-if="playbackError" class="text-xs text-danger" data-testid="record-playback-error">{{ errorText(playbackError) }}</p>
-            <DashPlayer v-if="playbackSrc" :key="playbackKey" :src="playbackSrc" />
+            <DashPlayer v-if="playbackSrc" :key="playbackKey" :src="playbackSrc" :audio-only="playbackAudioOnly" />
           </div>
 
-          <RecordAiOptions v-model="recordModels[record.meetingNo]" :transcription="!!record.recordings.length" />
+          <p v-if="record.transcriptionAudioDeletedAt" class="text-xs text-muted" data-testid="record-transcription-audio-deleted">{{ t('minutes_audio_deleted') }}</p>
+          <RecordAiOptions v-model="recordModels[record.meetingNo]" :transcription="canTranscribe(record)" />
           <div class="flex flex-wrap gap-2">
             <button
-              v-if="record.recordings.length"
+              v-if="canTranscribe(record)"
               class="btn-primary px-3 py-1.5 text-sm"
               :disabled="record.audioTranscriptionStatus === 'processing'"
               data-testid="record-audio-transcription"

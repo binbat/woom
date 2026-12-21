@@ -27,7 +27,7 @@ use crate::{
     config::Config,
     events::{EventBus, RoomEvent},
     log::{ClientLogBatch, ClientLogFilter, ClientLogStore},
-    model::{Participant, Presence, Record, Room},
+    model::{Participant, Presence, Record, RecordingKind, RecordingMode, Room},
     proxy, recorder, spa,
     store::{
         Command, JoinResult, RoomPatch, RoomState, Store, StoreError, PARTICIPANT_TTL_SECS,
@@ -129,6 +129,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/room/{roomId}/recording",
             post(start_recording).delete(stop_recording),
+        )
+        .route(
+            "/room/{roomId}/recording/audio",
+            post(start_audio_recording).delete(stop_audio_recording),
+        )
+        .route(
+            "/room/{roomId}/recording/minutes",
+            post(start_minutes_recording).delete(stop_minutes_recording),
         )
         .route("/room/{roomId}/usage", get(crate::usage::meeting_usage))
         .route("/room/{roomId}/records", get(room_records))
@@ -272,6 +280,7 @@ async fn sweep_at(state: &AppState, now: i64, presence_ttl: u64, participant_ttl
     }
     let invalid = proxy::take_invalid_media_sessions(state).await;
     recorder::stop_for_sessions(state, &invalid).await;
+    transcribe_minutes_sessions(state, &invalid).await;
     proxy::revoke_media_sessions(state, invalid).await;
     recorder::reconcile(state).await;
 }
@@ -676,6 +685,7 @@ async fn leave_meeting(
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
+            transcribe_minutes_sessions(&state, &sessions).await;
             proxy::revoke_media_sessions(&state, sessions).await;
             StatusCode::NO_CONTENT.into_response()
         }
@@ -695,6 +705,7 @@ async fn end_meeting(
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
+            transcribe_minutes_sessions(&state, &sessions).await;
             proxy::revoke_media_sessions(&state, sessions).await;
             StatusCode::NO_CONTENT.into_response()
         }
@@ -729,6 +740,7 @@ async fn remove_participant(
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
+            transcribe_minutes_sessions(&state, &sessions).await;
             proxy::revoke_media_sessions(&state, sessions).await;
             StatusCode::NO_CONTENT.into_response()
         }
@@ -1053,71 +1065,76 @@ struct TranscriptionQuery {
     model_id: Option<String>,
 }
 
-async fn start_audio_transcription(
-    State(state): State<AppState>,
-    Path((room_id, meeting_no)): Path<(String, String)>,
-    Query(query): Query<TranscriptionQuery>,
-    axum::Extension(user): axum::Extension<UserId>,
-) -> Response {
-    if state.cfg.ai_url.is_none() && !state.cfg.ai.transcription_enabled() {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let record = match state
-        .store
-        .record_for_minutes(&room_id, &meeting_no, &user.0)
-        .await
-    {
-        Ok(record) => record,
-        Err(error) => return store_error(error),
+fn audio_transcription_enabled(state: &AppState) -> bool {
+    state.cfg.ai_url.is_some() || state.cfg.ai.transcription_enabled()
+}
+
+async fn cleanup_transcription_audio(state: &AppState, meeting_no: &str) {
+    let Ok(record) = state.store.record_by_meeting_no(meeting_no).await else {
+        return;
     };
-    if record.recordings.is_empty() {
-        return error(StatusCode::BAD_REQUEST, "no recordings");
+    if record.audio_transcription_status != "completed" {
+        return;
     }
-    if query.model_id.is_none()
-        && !query.force.unwrap_or(false)
-        && record.audio_transcription_status == "completed"
+    for entry in record
+        .recordings
+        .iter()
+        .filter(|entry| entry.transcription_only)
     {
-        return Json(json!({
-            "status": "completed",
-            "audioTranscript": record.audio_transcript,
-            "cached": true,
-        }))
-        .into_response();
-    }
-    let selected =
-        match record_ai(&state, &record, "transcription", query.model_id.as_deref()).await {
-            Ok(ai) => ai,
-            Err(e) => return *e,
+        let Some(record_id) = entry.record_dir.rsplit('/').next() else {
+            continue;
         };
+        if !recorder::drop_index_entry(state, &entry.stream_id, record_id).await {
+            continue;
+        }
+        if let Err(error) = state
+            .store
+            .delete_transcription_recording(meeting_no, &entry.record_dir, crate::store::now_secs())
+            .await
+        {
+            tracing::error!("could not remove temporary minutes audio metadata: {error}");
+        }
+    }
+}
+
+async fn queue_audio_transcription(
+    state: &AppState,
+    room_id: &str,
+    meeting_no: &str,
+    record: Record,
+    model_id: Option<&str>,
+) -> Result<(), Box<Response>> {
+    let selected = record_ai(state, &record, "transcription", model_id).await?;
     let task_key = format!("{}:{}", room_id, meeting_no);
     let mut tasks = state.transcription_tasks.lock().await;
     if tasks.contains(&task_key) {
-        return (
-            StatusCode::ACCEPTED,
-            Json(json!({ "status": "processing" })),
-        )
-            .into_response();
+        return Ok(());
     }
     if tasks.len() >= 2 {
-        return error(StatusCode::TOO_MANY_REQUESTS, "transcription queue is busy");
+        return Err(Box::new(error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "transcription queue is busy",
+        )));
     }
     if let Err(error) = state
         .store
-        .update_audio_transcription(&room_id, &meeting_no, "processing", None, None, None)
+        .update_audio_transcription(room_id, meeting_no, "processing", None, None, None)
         .await
     {
-        return store_error(error);
+        return Err(Box::new(store_error(error)));
     }
     tasks.insert(task_key.clone());
     drop(tasks);
 
     let mut worker_state = state.clone();
     worker_state.ai = selected;
+    let room_id = room_id.to_string();
+    let meeting_no = meeting_no.to_string();
     tokio::spawn(async move {
         let result = crate::transcription::transcribe_recordings(&worker_state, &record).await;
         match result {
             Ok((transcript, segments)) => {
-                if let Err(error) = worker_state
+                match worker_state
                     .store
                     .update_audio_transcription(
                         &room_id,
@@ -1129,7 +1146,10 @@ async fn start_audio_transcription(
                     )
                     .await
                 {
-                    tracing::error!("could not save post-meeting transcript: {error}");
+                    Ok(()) => cleanup_transcription_audio(&worker_state, &meeting_no).await,
+                    Err(error) => {
+                        tracing::error!("could not save post-meeting transcript: {error}")
+                    }
                 }
             }
             Err(message) => {
@@ -1153,12 +1173,99 @@ async fn start_audio_transcription(
             .await
             .remove(&task_key);
     });
+    Ok(())
+}
 
-    (
-        StatusCode::ACCEPTED,
-        Json(json!({ "status": "processing" })),
+async fn transcribe_minutes_recordings(state: &AppState, room_id: &str, meeting_no: &str) {
+    if !audio_transcription_enabled(state) {
+        return;
+    }
+    let Ok(record) = state.store.record_by_meeting_no(meeting_no).await else {
+        return;
+    };
+    if !record.recordings.iter().any(|entry| entry.minutes) {
+        return;
+    }
+    if record.audio_transcription_status == "completed" {
+        cleanup_transcription_audio(state, meeting_no).await;
+        return;
+    }
+    if record.audio_transcription_status == "processing" {
+        return;
+    }
+    if let Err(response) = queue_audio_transcription(state, room_id, meeting_no, record, None).await
+    {
+        tracing::warn!(
+            "could not queue temporary minutes audio transcription: {}",
+            response.status()
+        );
+    }
+}
+
+async fn transcribe_minutes_sessions(state: &AppState, sessions: &[proxy::MediaSession]) {
+    let meetings = sessions
+        .iter()
+        .map(|session| (session.room_id.clone(), session.meeting_no.clone()))
+        .collect::<std::collections::HashSet<_>>();
+    for (room_id, meeting_no) in meetings {
+        transcribe_minutes_recordings(state, &room_id, &meeting_no).await;
+    }
+}
+
+async fn start_audio_transcription(
+    State(state): State<AppState>,
+    Path((room_id, meeting_no)): Path<(String, String)>,
+    Query(query): Query<TranscriptionQuery>,
+    axum::Extension(user): axum::Extension<UserId>,
+) -> Response {
+    if !audio_transcription_enabled(&state) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let record = match state
+        .store
+        .record_for_minutes(&room_id, &meeting_no, &user.0)
+        .await
+    {
+        Ok(record) => record,
+        Err(error) => return store_error(error),
+    };
+    if query.model_id.is_none()
+        && !query.force.unwrap_or(false)
+        && record.audio_transcription_status == "completed"
+    {
+        cleanup_transcription_audio(&state, &meeting_no).await;
+        return Json(json!({
+            "status": "completed",
+            "audioTranscript": record.audio_transcript,
+            "cached": true,
+        }))
+        .into_response();
+    }
+    if record.transcription_audio_deleted_at.is_some() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "temporary minutes audio has been deleted; the saved transcript is still available",
+        );
+    }
+    if record.recordings.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "no recordings");
+    }
+    match queue_audio_transcription(
+        &state,
+        &room_id,
+        &meeting_no,
+        record,
+        query.model_id.as_deref(),
     )
-        .into_response()
+    .await
+    {
+        Ok(()) => (
+            StatusCode::ACCEPTED,
+            Json(json!({ "status": "processing" })),
+        )
+            .into_response(),
+        Err(response) => *response,
+    }
 }
 
 // ---------- presence ----------
@@ -1239,25 +1346,57 @@ async fn create_message(
 
 // ---------- recording & playback ----------
 
-async fn start_recording(
-    State(state): State<AppState>,
-    Path(room_id): Path<String>,
-    axum::Extension(user): axum::Extension<UserId>,
+async fn set_room_recording(
+    state: AppState,
+    room_id: String,
+    user_id: String,
+    mode: RecordingMode,
+    on: bool,
 ) -> Response {
     let already = state
         .store
         .room_state(&room_id)
         .await
         .and_then(|room| room.meeting)
-        .is_some_and(|meeting| meeting.recording_at.is_some());
-    if !already && !recorder::available(&state).await {
+        .is_some_and(|meeting| match mode {
+            RecordingMode::Audio => meeting.audio_recording_at.is_some(),
+            RecordingMode::Video => meeting.recording_at.is_some(),
+            RecordingMode::Minutes => meeting.minutes_recording_at.is_some(),
+        });
+    if on && !already && !recorder::available(&state).await {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             "recording unavailable on this server",
         );
     }
+    if on
+        && !already
+        && mode == RecordingMode::Minutes
+        && state.cfg.ai_url.is_none()
+        && !state.cfg.ai.transcription_enabled()
+    {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "audio transcription unavailable on this server",
+        );
+    }
     let guard = state.write_gate.lock().await;
-    let command = match state.store.set_recording(&room_id, &user.0, true).await {
+    let command = match mode {
+        RecordingMode::Audio => {
+            state
+                .store
+                .set_audio_recording(&room_id, &user_id, on)
+                .await
+        }
+        RecordingMode::Video => state.store.set_recording(&room_id, &user_id, on).await,
+        RecordingMode::Minutes => {
+            state
+                .store
+                .set_minutes_recording(&room_id, &user_id, on)
+                .await
+        }
+    };
+    let command = match command {
         Ok(command) => command,
         Err(error) => return store_error(error),
     };
@@ -1269,9 +1408,31 @@ async fn start_recording(
         .await
         .and_then(|room| room.meeting)
     {
-        recorder::start_meeting(&state, &room_id, &meeting.meeting_no).await;
+        recorder::sync_meeting(&state, &room_id, &meeting.meeting_no).await;
     }
-    Json(json!({ "recording": true })).into_response()
+    if on {
+        let (kind, transcription_only) = match mode {
+            RecordingMode::Audio => (RecordingKind::Audio, false),
+            RecordingMode::Video => (RecordingKind::Video, false),
+            RecordingMode::Minutes => (RecordingKind::Audio, true),
+        };
+        Json(json!({
+            "recording": true,
+            "kind": kind,
+            "transcriptionOnly": transcription_only,
+        }))
+        .into_response()
+    } else {
+        StatusCode::NO_CONTENT.into_response()
+    }
+}
+
+async fn start_recording(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+) -> Response {
+    set_room_recording(state, room_id, user.0, RecordingMode::Video, true).await
 }
 
 async fn stop_recording(
@@ -1279,22 +1440,39 @@ async fn stop_recording(
     Path(room_id): Path<String>,
     axum::Extension(user): axum::Extension<UserId>,
 ) -> Response {
-    let guard = state.write_gate.lock().await;
-    let command = match state.store.set_recording(&room_id, &user.0, false).await {
-        Ok(command) => command,
-        Err(error) => return store_error(error),
-    };
-    publish(&state, &command).await;
-    drop(guard);
-    if let Some(meeting) = state
-        .store
-        .room_state(&room_id)
-        .await
-        .and_then(|room| room.meeting)
-    {
-        recorder::stop_meeting(&state, &meeting.meeting_no).await;
-    }
-    StatusCode::NO_CONTENT.into_response()
+    set_room_recording(state, room_id, user.0, RecordingMode::Video, false).await
+}
+
+async fn start_audio_recording(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+) -> Response {
+    set_room_recording(state, room_id, user.0, RecordingMode::Audio, true).await
+}
+
+async fn stop_audio_recording(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+) -> Response {
+    set_room_recording(state, room_id, user.0, RecordingMode::Audio, false).await
+}
+
+async fn start_minutes_recording(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+) -> Response {
+    set_room_recording(state, room_id, user.0, RecordingMode::Minutes, true).await
+}
+
+async fn stop_minutes_recording(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+) -> Response {
+    set_room_recording(state, room_id, user.0, RecordingMode::Minutes, false).await
 }
 
 const PLAYBACK_TICKET_TTL_SECS: i64 = 3600;
@@ -1928,9 +2106,8 @@ async fn admin_record_playback(
     .await
 }
 
-/// Remove a recording entry from an archived record. The Live777 index row is
-/// cleaned up best-effort; the media files themselves stay in storage (no
-/// Live777 API deletes files) and are reclaimed by deployment-side retention.
+/// Remove a recording entry from an archived record. Live777 index and media
+/// deletion is best-effort; unsupported deletes rely on deployment retention.
 async fn admin_delete_recording(
     State(state): State<AppState>,
     Path((meeting_no, record_dir)): Path<(String, String)>,
