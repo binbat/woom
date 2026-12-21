@@ -76,9 +76,11 @@ test.describe('single user meeting', () => {
     const playback = page.getByTestId('mic-test-playback')
     await page.getByTestId('mic-test-start').click()
     await expect(micTest).toHaveAttribute('data-state', 'recording')
+    await expect(meter).toHaveAttribute('aria-label', 'Microphone')
     await expect(micTest).toHaveAttribute('data-state', 'playing', {
       timeout: 12_000,
     })
+    await expect(meter).toHaveAttribute('aria-label', 'Playing recording')
     await expect(playback).toHaveAttribute('src', /^blob:/)
     await expect
       .poll(() =>
@@ -88,9 +90,11 @@ test.describe('single user meeting', () => {
     await expect(micTest).toHaveAttribute('data-state', 'ready', {
       timeout: 12_000,
     })
+    await expect(meter).toHaveAttribute('aria-label', 'Microphone')
 
     await page.getByTestId('mic-test-replay').click()
     await expect(micTest).toHaveAttribute('data-state', 'playing')
+    await expect(meter).toHaveAttribute('aria-label', 'Playing recording')
     await page.getByTestId('mic-test-stop-playback').click()
     await expect(micTest).toHaveAttribute('data-state', 'ready')
     expect(

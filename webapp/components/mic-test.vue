@@ -3,6 +3,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { t } from '../lib/i18n'
 import { deviceSpeaker, speakerStatus } from '../store/atoms'
 import SvgAudio from './svg/audio.vue'
+import SvgSpeaker from './svg/speaker.vue'
 import VolumeExtractor from './use/volumeExtraction'
 
 const props = defineProps<{
@@ -21,6 +22,7 @@ const recordingUrl = ref('')
 const failed = ref(false)
 const playback = ref<HTMLAudioElement>()
 const volumeValue = ref(0)
+const playbackValue = ref(0)
 
 let recorder: MediaRecorder | undefined
 let chunks: Blob[] = []
@@ -29,11 +31,22 @@ let countdownTimer: number | undefined
 let generation = 0
 let extractor: VolumeExtractor | undefined
 let animationFrame = 0
+let recordingStartedAt = 0
+let recordedLevels: { at: number; value: number }[] = []
+let playbackLevelIndex = 0
 
 const audioTrack = computed(() =>
   props.audio ? props.stream.getAudioTracks()[0] : undefined
 )
-const level = computed(() => Math.min(100, Math.max(0, volumeValue.value)))
+const level = computed(() =>
+  Math.min(
+    100,
+    Math.max(
+      0,
+      state.value === 'playing' ? playbackValue.value : volumeValue.value
+    )
+  )
+)
 const status = computed(() => {
   if (!audioTrack.value) return t('mic_test_unavailable')
   if (failed.value) return t('mic_test_failed')
@@ -46,11 +59,25 @@ const status = computed(() => {
 const isSegmentActive = (segment: number) =>
   level.value > ((segment - 1) * 100) / METER_SEGMENTS
 
+const updatePlaybackLevel = () => {
+  const element = playback.value
+  if (!element || state.value !== 'playing') return
+  const elapsed = element.currentTime * 1000
+  while (
+    playbackLevelIndex + 1 < recordedLevels.length &&
+    recordedLevels[playbackLevelIndex + 1].at <= elapsed
+  ) {
+    playbackLevelIndex++
+  }
+  playbackValue.value = recordedLevels[playbackLevelIndex]?.value ?? 0
+}
+
 const stopMeter = () => {
   cancelAnimationFrame(animationFrame)
   extractor?.close()
   extractor = undefined
   volumeValue.value = 0
+  playbackValue.value = 0
 }
 
 const startMeter = (track?: MediaStreamTrack) => {
@@ -60,6 +87,13 @@ const startMeter = (track?: MediaStreamTrack) => {
   const updateVolume = () => {
     if (!extractor) return
     volumeValue.value = extractor.calculateVolume()
+    if (state.value === 'recording') {
+      recordedLevels.push({
+        at: Date.now() - recordingStartedAt,
+        value: volumeValue.value,
+      })
+    }
+    updatePlaybackLevel()
     animationFrame = requestAnimationFrame(updateVolume)
   }
   updateVolume()
@@ -97,6 +131,9 @@ const reset = () => {
   if (recordingUrl.value) URL.revokeObjectURL(recordingUrl.value)
   recordingUrl.value = ''
   chunks = []
+  recordedLevels = []
+  playbackLevelIndex = 0
+  playbackValue.value = 0
   secondsLeft.value = RECORDING_SECONDS
   state.value = 'idle'
   failed.value = false
@@ -115,6 +152,8 @@ const playRecording = async () => {
   const element = playback.value
   if (!element || !recordingUrl.value) return
 
+  playbackLevelIndex = 0
+  playbackValue.value = recordedLevels[0]?.value ?? 0
   state.value = 'playing'
   element.currentTime = 0
   if (
@@ -173,6 +212,7 @@ const start = () => {
     }
     current.onstop = () => void finishRecording(currentGeneration)
     current.start()
+    recordingStartedAt = Date.now()
     state.value = 'recording'
     const deadline = Date.now() + RECORDING_SECONDS * 1000
     countdownTimer = window.setInterval(() => {
@@ -219,7 +259,9 @@ onUnmounted(() => {
     :data-state="state"
   >
     <div class="flex items-center gap-3 rounded-xl bg-control/60 px-3 py-2 ring-1 ring-line">
+      <SvgSpeaker v-if="state === 'playing'" class="h-4 w-4 shrink-0 text-accent" />
       <SvgAudio
+        v-else
         class="h-4 w-4 shrink-0"
         :class="audioTrack ? 'text-accent' : 'text-subtle'"
       />
@@ -229,7 +271,7 @@ onUnmounted(() => {
         aria-valuemin="0"
         aria-valuemax="100"
         :aria-valuenow="level"
-        :aria-label="t('microphone')"
+        :aria-label="state === 'playing' ? t('mic_test_playing') : t('microphone')"
         :data-level="level"
         data-testid="mic-test-meter"
       >
