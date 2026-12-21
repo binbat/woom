@@ -50,12 +50,12 @@ test.describe('single user meeting', () => {
     await expect(page.getByTestId('mic-test-start')).toBeEnabled({
       timeout: 30_000,
     })
+    const meter = page.getByTestId('mic-test-meter')
+    await expect(meter).toBeVisible()
+    await expect(page.getByTestId('mic-indicator')).toHaveCount(0)
+    await expect(page.getByTestId('mic-test-status')).toHaveCount(0)
     await expect
-      .poll(() =>
-        page
-          .getByTestId('mic-level')
-          .evaluate(element => element.getBoundingClientRect().height)
-      )
+      .poll(async () => Number(await meter.getAttribute('data-level')))
       .toBeGreaterThan(0)
     const playedMedia = () =>
       page.evaluate(

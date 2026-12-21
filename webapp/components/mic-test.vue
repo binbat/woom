@@ -3,13 +3,15 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { t } from '../lib/i18n'
 import { deviceSpeaker, speakerStatus } from '../store/atoms'
 import SvgAudio from './svg/audio.vue'
+import VolumeExtractor from './use/volumeExtraction'
 
 const props = defineProps<{
   stream: MediaStream
   audio: boolean
 }>()
 
-const RECORDING_SECONDS = 6
+const RECORDING_SECONDS = 3
+const METER_SEGMENTS = 16
 
 type TestState = 'idle' | 'recording' | 'playing' | 'ready'
 
@@ -18,19 +20,20 @@ const secondsLeft = ref(RECORDING_SECONDS)
 const recordingUrl = ref('')
 const failed = ref(false)
 const playback = ref<HTMLAudioElement>()
+const volumeValue = ref(0)
 
 let recorder: MediaRecorder | undefined
 let chunks: Blob[] = []
 let recordingTimer: number | undefined
 let countdownTimer: number | undefined
 let generation = 0
+let extractor: VolumeExtractor | undefined
+let animationFrame = 0
 
 const audioTrack = computed(() =>
   props.audio ? props.stream.getAudioTracks()[0] : undefined
 )
-const progress = computed(
-  () => ((RECORDING_SECONDS - secondsLeft.value) / RECORDING_SECONDS) * 100
-)
+const level = computed(() => Math.min(100, Math.max(0, volumeValue.value)))
 const status = computed(() => {
   if (!audioTrack.value) return t('mic_test_unavailable')
   if (failed.value) return t('mic_test_failed')
@@ -38,8 +41,29 @@ const status = computed(() => {
     return t('mic_test_recording', { seconds: secondsLeft.value })
   if (state.value === 'playing') return t('mic_test_playing')
   if (state.value === 'ready') return t('mic_test_ready')
-  return t('mic_test_hint', { seconds: RECORDING_SECONDS })
+  return ''
 })
+const isSegmentActive = (segment: number) =>
+  level.value > ((segment - 1) * 100) / METER_SEGMENTS
+
+const stopMeter = () => {
+  cancelAnimationFrame(animationFrame)
+  extractor?.close()
+  extractor = undefined
+  volumeValue.value = 0
+}
+
+const startMeter = (track?: MediaStreamTrack) => {
+  stopMeter()
+  if (!track) return
+  extractor = new VolumeExtractor(new MediaStream([track]))
+  const updateVolume = () => {
+    if (!extractor) return
+    volumeValue.value = extractor.calculateVolume()
+    animationFrame = requestAnimationFrame(updateVolume)
+  }
+  updateVolume()
+}
 
 const clearTimers = () => {
   window.clearTimeout(recordingTimer)
@@ -166,59 +190,88 @@ const stopPlayback = () => {
   state.value = 'ready'
 }
 
-watch(audioTrack, reset)
+watch(
+  audioTrack,
+  track => {
+    reset()
+    startMeter(track)
+  },
+  { immediate: true }
+)
 watch(deviceSpeaker, device => {
   const element = playback.value
   if (element?.setSinkId && device && device !== 'none') {
     void element.setSinkId(device).catch(() => {})
   }
 })
-onUnmounted(reset)
+onUnmounted(() => {
+  reset()
+  stopMeter()
+})
 </script>
 
 <template>
-  <div
-    class="panel flex flex-col gap-3 p-4"
+  <section
+    class="flex flex-col gap-1"
     :style="{ width: 'min(360px, 92vw)' }"
+    :aria-label="t('mic_test')"
     data-testid="mic-test"
     :data-state="state"
   >
-    <div class="flex items-center gap-2 text-sm font-medium text-heading">
-      <SvgAudio class="h-4 w-4 text-accent" />
-      <span>{{ t('mic_test') }}</span>
-    </div>
-    <p
-      class="min-h-5 text-xs leading-5"
-      :class="failed ? 'text-danger' : 'text-muted'"
-      :role="failed ? 'alert' : undefined"
-      data-testid="mic-test-status"
-    >{{ status }}</p>
-    <div v-if="state === 'recording'" class="h-1.5 overflow-hidden rounded-full bg-control">
-      <div class="h-full rounded-full bg-indigo-500 transition-[width] duration-200" :style="{ width: `${progress}%` }" />
-    </div>
-    <div class="flex justify-end gap-2">
+    <div class="flex items-center gap-3 rounded-xl bg-control/60 px-3 py-2 ring-1 ring-line">
+      <SvgAudio
+        class="h-4 w-4 shrink-0"
+        :class="audioTrack ? 'text-accent' : 'text-subtle'"
+      />
+      <div
+        class="flex h-6 min-w-0 flex-1 items-center gap-1"
+        role="meter"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        :aria-valuenow="level"
+        :aria-label="t('microphone')"
+        :data-level="level"
+        data-testid="mic-test-meter"
+      >
+        <span
+          v-for="segment in METER_SEGMENTS"
+          :key="segment"
+          class="h-1.5 min-w-0 flex-1 rounded-full transition-colors duration-75"
+          :class="isSegmentActive(segment) ? 'bg-emerald-400' : 'bg-control-hover'"
+        />
+      </div>
       <button
         v-if="state === 'recording'"
-        class="btn-secondary px-3 py-1.5 text-xs"
+        class="btn-secondary shrink-0 px-3 py-1 text-xs"
         data-testid="mic-test-stop-recording"
         @click="stopRecording"
-      >{{ t('mic_test_stop_recording') }}</button>
+      >{{ t('stop') }}</button>
       <button
         v-else-if="state === 'playing'"
-        class="btn-secondary px-3 py-1.5 text-xs"
+        class="btn-secondary shrink-0 px-3 py-1 text-xs"
         data-testid="mic-test-stop-playback"
         @click="stopPlayback"
-      >{{ t('mic_test_stop_playback') }}</button>
+      >{{ t('stop') }}</button>
       <button
         v-else
-        class="btn-secondary px-3 py-1.5 text-xs"
+        class="btn-secondary shrink-0 px-3 py-1 text-xs"
         data-testid="mic-test-start"
         :disabled="!audioTrack"
         @click="start"
-      >{{ t(recordingUrl ? 'mic_test_again' : 'mic_test_start') }}</button>
+      >{{ t(recordingUrl ? 'mic_test_again' : 'mic_test_action') }}</button>
+    </div>
+    <div
+      v-if="failed || !audioTrack || state !== 'idle'"
+      class="flex min-h-6 items-center justify-between gap-3 px-1 text-xs"
+    >
+      <p
+        :class="failed ? 'text-danger' : 'text-muted'"
+        :role="failed ? 'alert' : undefined"
+        data-testid="mic-test-status"
+      >{{ status }}</p>
       <button
         v-if="state === 'ready' && recordingUrl"
-        class="btn-secondary px-3 py-1.5 text-xs"
+        class="shrink-0 rounded px-2 py-1 font-medium text-accent transition-colors hover:bg-control"
         data-testid="mic-test-replay"
         @click="playRecording"
       >{{ t('replay') }}</button>
@@ -230,5 +283,5 @@ onUnmounted(reset)
       data-testid="mic-test-playback"
       @ended="state = 'ready'"
     />
-  </div>
+  </section>
 </template>
