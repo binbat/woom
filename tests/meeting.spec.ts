@@ -26,6 +26,90 @@ test.describe('single user meeting', () => {
     await expect(page.getByTestId('join-room')).toBeVisible()
   })
 
+  test('prejoin preview is silent and microphone test records and replays', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const plays: { kind: string; source: string }[] = []
+      Object.assign(window, { __woomMediaPlays: plays })
+      const play = HTMLMediaElement.prototype.play
+      HTMLMediaElement.prototype.play = function () {
+        plays.push({
+          kind: this.tagName.toLowerCase(),
+          source: this.srcObject
+            ? 'stream'
+            : this.currentSrc || this.src
+              ? 'file'
+              : 'empty',
+        })
+        return play.call(this)
+      }
+    })
+    await createMeeting(page)
+
+    await expect(page.getByTestId('mic-test-start')).toBeEnabled({
+      timeout: 30_000,
+    })
+    const meter = page.getByTestId('mic-test-meter')
+    await expect(meter).toBeVisible()
+    await expect(page.getByTestId('mic-indicator')).toHaveCount(0)
+    await expect(page.getByTestId('mic-test-status')).toHaveCount(0)
+    await expect
+      .poll(async () => Number(await meter.getAttribute('data-level')))
+      .toBeGreaterThan(0)
+    const playedMedia = () =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __woomMediaPlays: { kind: string; source: string }[]
+            }
+          ).__woomMediaPlays
+      )
+    expect(
+      (await playedMedia()).filter(
+        media => media.kind === 'audio' && media.source === 'stream'
+      )
+    ).toEqual([])
+
+    const micTest = page.getByTestId('mic-test')
+    const playback = page.getByTestId('mic-test-playback')
+    await page.getByTestId('mic-test-start').click()
+    await expect(micTest).toHaveAttribute('data-state', 'recording')
+    await expect(meter).toHaveAttribute('aria-label', 'Microphone')
+    await expect(micTest).toHaveAttribute('data-state', 'playing', {
+      timeout: 12_000,
+    })
+    await expect(meter).toHaveAttribute('aria-label', 'Playing recording')
+    await expect(playback).toHaveAttribute('src', /^blob:/)
+    await expect
+      .poll(() =>
+        playback.evaluate((element: HTMLAudioElement) => element.currentTime)
+      )
+      .toBeGreaterThan(0)
+    await expect(micTest).toHaveAttribute('data-state', 'ready', {
+      timeout: 12_000,
+    })
+    await expect(meter).toHaveAttribute('aria-label', 'Microphone')
+
+    await page.getByTestId('mic-test-replay').click()
+    await expect(micTest).toHaveAttribute('data-state', 'playing')
+    await expect(meter).toHaveAttribute('aria-label', 'Playing recording')
+    await page.getByTestId('mic-test-stop-playback').click()
+    await expect(micTest).toHaveAttribute('data-state', 'ready')
+    expect(
+      await playback.evaluate((element: HTMLAudioElement) => element.paused)
+    ).toBe(true)
+    expect(
+      (await playedMedia()).filter(
+        media => media.kind === 'audio' && media.source === 'file'
+      ).length
+    ).toBeGreaterThanOrEqual(2)
+
+    await joinRoom(page, 'Alice')
+    await expect(micTest).toHaveCount(0)
+  })
+
   test('mirrors local camera previews but not screen sharing', async ({
     page,
   }) => {

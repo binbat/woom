@@ -34,6 +34,7 @@ const props = defineProps<{
   facingMode?: 'user' | 'environment'
   name?: string
   showAvatarName?: boolean
+  showMicIndicator?: boolean
   disabledTip?: string
 }>()
 const emit = defineEmits<{
@@ -258,7 +259,7 @@ https://webkit.org/blog/6784/new-video-policies-for-ios/ -->
       :muted="true"
       :style="videoStyle"
     />
-    <Mic :stream="stream" :audio="audio" :hidden="showControls" />
+    <Mic v-if="showMicIndicator !== false" :stream="stream" :audio="audio" :hidden="showControls" />
     <div
       ref="refControls"
       class="absolute bottom-0 left-0 right-0 z-20 px-3 py-2 flex justify-between items-center bg-gradient-to-t from-black/80 to-transparent transition-opacity duration-300"
