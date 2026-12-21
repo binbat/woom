@@ -149,4 +149,22 @@ test.describe('single user meeting', () => {
     await expect(page.getByTestId('meeting-id')).toHaveText(roomId)
     await expectVideoPlaying(page.getByTestId('video-self'))
   })
+
+  test('pre-fills participant name from URL', async ({ page }) => {
+    const roomId = await createMeeting(page)
+    const name = '集成 用户'
+    await page.evaluate(() => localStorage.setItem('name', '已保存的名字'))
+
+    await page.goto(`/${roomId}?name=${encodeURIComponent(name)}`)
+    await page.getByTestId('join-meeting').click()
+
+    await expect(page.getByTestId('name-input')).toHaveValue(name)
+    expect(new URL(page.url()).searchParams.get('name')).toBe(name)
+
+    await page.getByTestId('join-room').click()
+    await expect(page.getByTestId('hang-up')).toBeVisible()
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('name')))
+      .toBe(name)
+  })
 })

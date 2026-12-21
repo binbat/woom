@@ -69,7 +69,7 @@ const login = async () => {
 const enterMeeting = (id: string) => {
   setStorageMeeting(id)
   meetingId.value = id
-  history.pushState(null, '', `/${id}`)
+  history.pushState(null, '', `/${id}${window.location.search}`)
 }
 
 const newMeeting = async () => {

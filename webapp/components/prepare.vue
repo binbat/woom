@@ -68,7 +68,8 @@ const join = async () => {
 }
 
 onMounted(() => {
-  displayName.value = getStorageName() || ''
+  const urlName = new URLSearchParams(window.location.search).get('name')
+  displayName.value = urlName || getStorageName() || ''
 })
 
 onUnmounted(() => {
