@@ -24,8 +24,10 @@ pub struct Snapshot {
     pub participants: Vec<Participant>,
     pub messages: Vec<Message>,
     pub mute_all_at: i64,
-    /// Set while the owner is recording this meeting (drives REC indicators)
+    /// Set while the owner is recording meeting audio/video.
     pub recording_at: Option<i64>,
+    /// Set while the owner is recording meeting audio only.
+    pub audio_recording_at: Option<i64>,
 }
 
 impl Snapshot {
@@ -51,6 +53,7 @@ impl Snapshot {
             messages: Vec::new(),
             mute_all_at: 0,
             recording_at: None,
+            audio_recording_at: None,
         }
     }
 }

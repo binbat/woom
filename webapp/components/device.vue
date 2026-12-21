@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ApiError, startRecording, stopRecording } from '../lib/api'
+import {
+  ApiError,
+  startAudioRecording,
+  startRecording,
+  stopAudioRecording,
+  stopRecording,
+} from '../lib/api'
 import { Device, deviceNone, deviceScreen } from '../lib/device'
 import { errorText, t } from '../lib/i18n'
 import { isMobile, isScreenShareSupported } from '../lib/util'
 import {
+  audioRecordingAt,
   deviceSpeaker,
   meetingId,
   recordingAt,
@@ -62,16 +69,22 @@ const deviceVideo = ref<Device[]>([deviceNone])
 const isSetting = ref(false)
 const mobileActionsOpen = ref(false)
 
-const recordLoading = ref(false)
+const recordLoading = ref<'audio' | 'video' | null>(null)
 const isOwner = computed(() => roomInfo.value.owner === props.streamId)
 
-const toggleRecord = async () => {
+const toggleRecording = async (audio: boolean) => {
   if (recordLoading.value) return
-  recordLoading.value = true
+  recordLoading.value = audio ? 'audio' : 'video'
   deviceError.value = ''
   try {
-    if (recordingAt.value) await stopRecording(meetingId.value)
-    else await startRecording(meetingId.value)
+    const active = audio ? audioRecordingAt.value : recordingAt.value
+    if (active) {
+      if (audio) await stopAudioRecording(meetingId.value)
+      else await stopRecording(meetingId.value)
+    } else {
+      if (audio) await startAudioRecording(meetingId.value)
+      else await startRecording(meetingId.value)
+    }
   } catch (e) {
     deviceError.value =
       e instanceof ApiError && e.status === 503
@@ -80,9 +93,12 @@ const toggleRecord = async () => {
           ? e.message
           : String(e)
   } finally {
-    recordLoading.value = false
+    recordLoading.value = null
   }
 }
+
+const toggleRecord = () => toggleRecording(false)
+const toggleAudioRecord = () => toggleRecording(true)
 
 const permissionsQuery = async () =>
   (
@@ -471,14 +487,26 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     <div v-if="isOwner" class="control-group max-md:hidden">
       <button
         class="icon-btn"
+        :class="audioRecordingAt ? 'text-rose-400' : ''"
+        :aria-label="t('toggle_audio_recording')"
+        data-testid="toggle-audio-record"
+        :data-active="audioRecordingAt ? 'true' : 'false'"
+        :disabled="recordLoading !== null"
+        @click="toggleAudioRecord"
+      >
+        <Loading v-if="recordLoading === 'audio'" />
+        <SvgAudio v-else />
+      </button>
+      <button
+        class="icon-btn"
         :class="recordingAt ? 'text-rose-400' : ''"
         :aria-label="t('toggle_recording')"
         data-testid="toggle-record"
         :data-active="recordingAt ? 'true' : 'false'"
-        :disabled="recordLoading"
+        :disabled="recordLoading !== null"
         @click="toggleRecord"
       >
-        <Loading v-if="recordLoading" />
+        <Loading v-if="recordLoading === 'video'" />
         <svg v-else class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8" /></svg>
       </button>
     </div>
@@ -524,8 +552,13 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           <SvgPresentToAll v-else />
           <span class="flex-1">{{ whip.userStatus.screen ? t('stop_sharing') : t('share_screen') }}</span>
         </button>
-        <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-record" :data-active="recordingAt ? 'true' : 'false'" :disabled="recordLoading" @click="toggleRecord(); mobileActionsOpen = false">
-          <Loading v-if="recordLoading" />
+        <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-audio-record" :data-active="audioRecordingAt ? 'true' : 'false'" :disabled="recordLoading !== null" @click="toggleAudioRecord()">
+          <Loading v-if="recordLoading === 'audio'" />
+          <SvgAudio v-else :class="audioRecordingAt ? 'text-rose-400' : ''" />
+          <span class="flex-1">{{ audioRecordingAt ? t('stop_audio_recording') : t('record_audio') }}</span>
+        </button>
+        <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-record" :data-active="recordingAt ? 'true' : 'false'" :disabled="recordLoading !== null" @click="toggleRecord(); mobileActionsOpen = false">
+          <Loading v-if="recordLoading === 'video'" />
           <svg v-else class="h-5 w-5" :class="recordingAt ? 'text-rose-400' : ''" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8" /></svg>
           <span class="flex-1">{{ recordingAt ? t('stop_recording') : t('record') }}</span>
         </button>

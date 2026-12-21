@@ -37,8 +37,10 @@ interface Meeting {
   maxConcurrent: number
   asrKeywords?: string[]
   generatedAsrKeywords?: string[]
-  /** set while the meeting is being recorded */
+  /** set while meeting audio/video is being recorded */
   recordingAt?: number | null
+  /** set while meeting audio only is being recorded */
+  audioRecordingAt?: number | null
 }
 
 interface Participant {
@@ -70,6 +72,7 @@ interface JoinResponse {
 /** One participant stream recorded during a meeting (Live777 DASH output) */
 interface RecordingInfo {
   streamId: string
+  kind?: 'audio' | 'video'
   userId: string
   name: string
   /** Live777 storage path prefix holding manifest.mpd and the segments */
@@ -170,6 +173,7 @@ interface RoomSnapshot {
   messages: Message[]
   muteAllAt: number
   recordingAt: number | null
+  audioRecordingAt?: number | null
 }
 
 interface RoomMessageEvent {
@@ -599,6 +603,22 @@ async function stopRecording(id: string): Promise<void> {
   if (!res.ok) throw new ApiError(res.status, await res.text())
 }
 
+async function startAudioRecording(id: string): Promise<void> {
+  const res = await fetch(`/room/${id}/recording/audio`, {
+    headers: authHeaders(),
+    method: 'POST',
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+}
+
+async function stopAudioRecording(id: string): Promise<void> {
+  const res = await fetch(`/room/${id}/recording/audio`, {
+    headers: authHeaders(),
+    method: 'DELETE',
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+}
+
 interface PlaybackTicket {
   ticket: string
   expiresAt: number
@@ -711,8 +731,10 @@ export {
   setAsrKeywords,
   setCaptionTranslation,
   setPresence,
+  startAudioRecording,
   startAudioTranscription,
   startRecording,
+  stopAudioRecording,
   stopRecording,
   token,
 }

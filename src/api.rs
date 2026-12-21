@@ -27,7 +27,7 @@ use crate::{
     config::Config,
     events::{EventBus, RoomEvent},
     log::{ClientLogBatch, ClientLogFilter, ClientLogStore},
-    model::{Participant, Presence, Record, Room},
+    model::{Participant, Presence, Record, RecordingKind, Room},
     proxy, recorder, spa,
     store::{
         Command, JoinResult, RoomPatch, RoomState, Store, StoreError, PARTICIPANT_TTL_SECS,
@@ -129,6 +129,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/room/{roomId}/recording",
             post(start_recording).delete(stop_recording),
+        )
+        .route(
+            "/room/{roomId}/recording/audio",
+            post(start_audio_recording).delete(stop_audio_recording),
         )
         .route("/room/{roomId}/usage", get(crate::usage::meeting_usage))
         .route("/room/{roomId}/records", get(room_records))
@@ -1239,25 +1243,45 @@ async fn create_message(
 
 // ---------- recording & playback ----------
 
-async fn start_recording(
-    State(state): State<AppState>,
-    Path(room_id): Path<String>,
-    axum::Extension(user): axum::Extension<UserId>,
+async fn set_room_recording(
+    state: AppState,
+    room_id: String,
+    user_id: String,
+    kind: RecordingKind,
+    on: bool,
 ) -> Response {
     let already = state
         .store
         .room_state(&room_id)
         .await
         .and_then(|room| room.meeting)
-        .is_some_and(|meeting| meeting.recording_at.is_some());
-    if !already && !recorder::available(&state).await {
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "recording unavailable on this server",
-        );
+        .is_some_and(|meeting| match kind {
+            RecordingKind::Audio => meeting.audio_recording_at.is_some(),
+            RecordingKind::Video => meeting.recording_at.is_some(),
+        });
+    if on && !already {
+        let available = match kind {
+            RecordingKind::Audio => recorder::audio_only_available(&state).await,
+            RecordingKind::Video => recorder::available(&state).await,
+        };
+        if !available {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "recording unavailable on this server",
+            );
+        }
     }
     let guard = state.write_gate.lock().await;
-    let command = match state.store.set_recording(&room_id, &user.0, true).await {
+    let command = match kind {
+        RecordingKind::Audio => {
+            state
+                .store
+                .set_audio_recording(&room_id, &user_id, on)
+                .await
+        }
+        RecordingKind::Video => state.store.set_recording(&room_id, &user_id, on).await,
+    };
+    let command = match command {
         Ok(command) => command,
         Err(error) => return store_error(error),
     };
@@ -1269,9 +1293,21 @@ async fn start_recording(
         .await
         .and_then(|room| room.meeting)
     {
-        recorder::start_meeting(&state, &room_id, &meeting.meeting_no).await;
+        recorder::sync_meeting(&state, &room_id, &meeting.meeting_no).await;
     }
-    Json(json!({ "recording": true })).into_response()
+    if on {
+        Json(json!({ "recording": true, "kind": kind })).into_response()
+    } else {
+        StatusCode::NO_CONTENT.into_response()
+    }
+}
+
+async fn start_recording(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+) -> Response {
+    set_room_recording(state, room_id, user.0, RecordingKind::Video, true).await
 }
 
 async fn stop_recording(
@@ -1279,22 +1315,23 @@ async fn stop_recording(
     Path(room_id): Path<String>,
     axum::Extension(user): axum::Extension<UserId>,
 ) -> Response {
-    let guard = state.write_gate.lock().await;
-    let command = match state.store.set_recording(&room_id, &user.0, false).await {
-        Ok(command) => command,
-        Err(error) => return store_error(error),
-    };
-    publish(&state, &command).await;
-    drop(guard);
-    if let Some(meeting) = state
-        .store
-        .room_state(&room_id)
-        .await
-        .and_then(|room| room.meeting)
-    {
-        recorder::stop_meeting(&state, &meeting.meeting_no).await;
-    }
-    StatusCode::NO_CONTENT.into_response()
+    set_room_recording(state, room_id, user.0, RecordingKind::Video, false).await
+}
+
+async fn start_audio_recording(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+) -> Response {
+    set_room_recording(state, room_id, user.0, RecordingKind::Audio, true).await
+}
+
+async fn stop_audio_recording(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+) -> Response {
+    set_room_recording(state, room_id, user.0, RecordingKind::Audio, false).await
 }
 
 const PLAYBACK_TICKET_TTL_SECS: i64 = 3600;

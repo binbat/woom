@@ -30,8 +30,10 @@ const joinedMeetingNo = ref('')
 const joinPassword = ref('')
 /** true when the app was opened on the /admin console path */
 const adminMode = ref(false)
-/** non-null while the current meeting is being recorded (server snapshot) */
+/** non-null while meeting audio/video is being recorded (server snapshot) */
 const recordingAt = ref<number | null>(null)
+/** non-null while meeting audio only is being recorded (server snapshot) */
+const audioRecordingAt = ref<number | null>(null)
 
 // Streams currently sharing their screen register here; the presentation
 // slot is derived from the registry instead of players pushing/clearing a
@@ -84,6 +86,7 @@ const roomParticipants = ref<Participant[]>([])
 export type { UserStatus, UserStream }
 export {
   adminMode,
+  audioRecordingAt,
   deviceSpeaker,
   enabledPresentation,
   joinedMeetingNo,

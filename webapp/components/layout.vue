@@ -20,6 +20,7 @@ import { t } from '../lib/i18n'
 import { log, setLogMeeting } from '../lib/log'
 import { getStorageStream } from '../lib/storage'
 import {
+  audioRecordingAt,
   enabledPresentation,
   joinedMeetingNo,
   joinPassword,
@@ -380,6 +381,7 @@ const applySnapshot = (data: RoomSnapshot) => {
   if (data.ai) meetingAi.value = data.ai
   if (data.aiVersion !== undefined) meetingAiVersion.value = data.aiVersion
   recordingAt.value = data.recordingAt
+  audioRecordingAt.value = data.audioRecordingAt ?? null
   roomParticipants.value = data.participants
   // heal unread for messages missed as live events (e.g. fired while the
   // events transport was connecting): unseen, post-join, not mine. Messages
@@ -636,6 +638,7 @@ onMounted(async () => {
 onUnmounted(() => {
   invalidate()
   recordingAt.value = null
+  audioRecordingAt.value = null
   whip.value.setSyncUserStatus(() => {})
   void whip.value.stop()
 })
@@ -703,13 +706,18 @@ onUnmounted(() => {
           </div>
           <Captions :captions="captions" />
           <div
-            v-if="recordingAt"
-            class="chip absolute left-4 z-10 text-rose-300"
+            v-if="recordingAt || audioRecordingAt"
+            class="absolute left-4 z-10 flex gap-2"
             :style="{ top: 'max(1rem, env(safe-area-inset-top, 0px))' }"
-            data-testid="recording-indicator"
           >
-            <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
-            {{ t('recording_badge') }}
+            <div v-if="recordingAt" class="chip text-rose-300" data-testid="recording-indicator">
+              <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
+              {{ t('recording_badge') }}
+            </div>
+            <div v-if="audioRecordingAt" class="chip text-rose-300" data-testid="audio-recording-indicator">
+              <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
+              {{ t('audio_recording_badge') }}
+            </div>
           </div>
         </div>
       </div>

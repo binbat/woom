@@ -21,16 +21,24 @@ type StoredObjects = HashMap<String, (String, Vec<u8>)>;
 #[derive(Clone, Default)]
 struct RecorderUpstream {
     starts: Arc<Mutex<Vec<String>>>,
+    start_modes: Arc<Mutex<Vec<(String, bool)>>>,
     stops: Arc<Mutex<Vec<String>>>,
     index_writes: Arc<Mutex<Vec<String>>>,
     objects: Arc<Mutex<StoredObjects>>,
     recorder_available: Arc<AtomicBool>,
+    audio_only_available: Arc<AtomicBool>,
     next_id: Arc<AtomicUsize>,
 }
 
 impl RecorderUpstream {
     fn available(self) -> Self {
         self.recorder_available.store(true, Ordering::SeqCst);
+        self.audio_only_available.store(true, Ordering::SeqCst);
+        self
+    }
+
+    fn without_audio_only(self) -> Self {
+        self.audio_only_available.store(false, Ordering::SeqCst);
         self
     }
 }
@@ -57,6 +65,7 @@ async fn record_start(
     State(upstream): State<RecorderUpstream>,
     Path(stream): Path<String>,
     headers: HeaderMap,
+    Json(body): Json<Value>,
 ) -> Response {
     // Live777 parses a JSON StartRecordRequest and rejects other content types
     let content_type = headers
@@ -66,14 +75,28 @@ async fn record_start(
     if !content_type.starts_with("application/json") {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
+    let audio_only = body["audio_only"].as_bool().unwrap_or(false)
+        && upstream.audio_only_available.load(Ordering::SeqCst);
     upstream.starts.lock().unwrap().push(stream.clone());
+    upstream
+        .start_modes
+        .lock()
+        .unwrap()
+        .push((stream.clone(), audio_only));
     Json(json!({
         "id": stream,
         "record_id": "1762842203",
         "record_dir": format!("{stream}/1762842203"),
         "mpd_path": format!("{stream}/1762842203/manifest.mpd"),
+        "audio_only": audio_only,
     }))
     .into_response()
+}
+
+async fn recorder_capabilities(State(upstream): State<RecorderUpstream>) -> Json<Value> {
+    Json(json!({
+        "audio_only": upstream.audio_only_available.load(Ordering::SeqCst),
+    }))
 }
 
 async fn record_stop(
@@ -154,6 +177,7 @@ fn recorder_router(upstream: RecorderUpstream) -> Router {
         .route("/whip/{uuid}", any(whip_handshake))
         .route("/session/{*rest}", any(session_ok))
         .route("/api/playback", get(playback_probe))
+        .route("/api/record/capabilities", get(recorder_capabilities))
         .route(
             "/api/record/{stream}",
             axum::routing::post(record_start).delete(record_stop),
@@ -230,11 +254,28 @@ async fn start_recording(
     .unwrap()
 }
 
-async fn room_recording_at(
+async fn set_audio_recording(
     client: &reqwest::Client,
     server: &TestServer,
     room_id: &str,
     user: &TestUser,
+    on: bool,
+) -> reqwest::Response {
+    let url = format!("{}/room/{room_id}/recording/audio", server.origin);
+    let request = if on {
+        client.post(url)
+    } else {
+        client.delete(url)
+    };
+    bearer(request, user).send().await.unwrap()
+}
+
+async fn room_recording_field(
+    client: &reqwest::Client,
+    server: &TestServer,
+    room_id: &str,
+    user: &TestUser,
+    field: &str,
 ) -> Value {
     bearer(
         client.get(format!("{}/room/{room_id}", server.origin)),
@@ -245,8 +286,17 @@ async fn room_recording_at(
     .unwrap()
     .json::<Value>()
     .await
-    .unwrap()["meeting"]["recordingAt"]
+    .unwrap()["meeting"][field]
         .clone()
+}
+
+async fn room_recording_at(
+    client: &reqwest::Client,
+    server: &TestServer,
+    room_id: &str,
+    user: &TestUser,
+) -> Value {
+    room_recording_field(client, server, room_id, user, "recordingAt").await
 }
 
 #[tokio::test]
@@ -400,6 +450,122 @@ async fn recording_starts_for_late_publishers() {
 }
 
 #[tokio::test]
+async fn audio_and_video_recording_switches_are_independent() {
+    let upstream_state = RecorderUpstream::default().available();
+    let upstream = serve(recorder_router(upstream_state.clone())).await;
+    let (server, _state) = spawn_recording_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room_id, &owner).await;
+    publish(&client, &server, &owner).await;
+
+    let started = set_audio_recording(&client, &server, &room_id, &owner, true).await;
+    assert_eq!(started.status(), ReqwestStatus::OK);
+    assert!(room_recording_at(&client, &server, &room_id, &owner)
+        .await
+        .is_null());
+    assert!(
+        room_recording_field(&client, &server, &room_id, &owner, "audioRecordingAt")
+            .await
+            .is_number()
+    );
+    assert_eq!(
+        upstream_state.start_modes.lock().unwrap().as_slice(),
+        &[(owner.stream_id.clone(), true)]
+    );
+
+    let started = start_recording(&client, &server, &room_id, &owner).await;
+    assert_eq!(started.status(), ReqwestStatus::OK);
+    assert!(room_recording_at(&client, &server, &room_id, &owner)
+        .await
+        .is_number());
+    assert!(
+        room_recording_field(&client, &server, &room_id, &owner, "audioRecordingAt")
+            .await
+            .is_number()
+    );
+    assert_eq!(
+        upstream_state.start_modes.lock().unwrap().as_slice(),
+        &[
+            (owner.stream_id.clone(), true),
+            (owner.stream_id.clone(), false)
+        ]
+    );
+    assert_eq!(upstream_state.stops.lock().unwrap().len(), 1);
+
+    let stopped = set_audio_recording(&client, &server, &room_id, &owner, false).await;
+    assert_eq!(stopped.status(), ReqwestStatus::NO_CONTENT);
+    assert!(
+        room_recording_field(&client, &server, &room_id, &owner, "audioRecordingAt")
+            .await
+            .is_null()
+    );
+    assert!(room_recording_at(&client, &server, &room_id, &owner)
+        .await
+        .is_number());
+    assert_eq!(upstream_state.start_modes.lock().unwrap().len(), 2);
+    assert_eq!(upstream_state.stops.lock().unwrap().len(), 1);
+
+    let started = set_audio_recording(&client, &server, &room_id, &owner, true).await;
+    assert_eq!(started.status(), ReqwestStatus::OK);
+    assert_eq!(upstream_state.start_modes.lock().unwrap().len(), 2);
+    assert_eq!(upstream_state.stops.lock().unwrap().len(), 1);
+
+    let stopped = bearer(
+        client.delete(format!("{}/room/{room_id}/recording", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(stopped.status(), ReqwestStatus::NO_CONTENT);
+    assert!(room_recording_at(&client, &server, &room_id, &owner)
+        .await
+        .is_null());
+    assert!(
+        room_recording_field(&client, &server, &room_id, &owner, "audioRecordingAt")
+            .await
+            .is_number()
+    );
+    assert_eq!(upstream_state.start_modes.lock().unwrap().len(), 3);
+    assert_eq!(
+        upstream_state.start_modes.lock().unwrap()[2],
+        (owner.stream_id.clone(), true)
+    );
+    assert_eq!(upstream_state.stops.lock().unwrap().len(), 2);
+
+    let stopped = set_audio_recording(&client, &server, &room_id, &owner, false).await;
+    assert_eq!(stopped.status(), ReqwestStatus::NO_CONTENT);
+    assert_eq!(upstream_state.stops.lock().unwrap().len(), 3);
+
+    let ended = bearer(
+        client.post(format!("{}/room/{room_id}/end", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(ended.status(), ReqwestStatus::NO_CONTENT);
+    let records = bearer(
+        client.get(format!("{}/room/{room_id}/records", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap()
+    .json::<Value>()
+    .await
+    .unwrap();
+    let recordings = records[0]["recordings"].as_array().unwrap();
+    assert_eq!(recordings.len(), 3);
+    assert_eq!(recordings[0]["kind"], "audio");
+    assert_eq!(recordings[1]["kind"], "video");
+    assert_eq!(recordings[2]["kind"], "audio");
+    assert!(recordings.iter().all(|entry| entry["endedAt"].is_number()));
+}
+
+#[tokio::test]
 async fn recording_toggle_surfaces_a_missing_recorder_feature() {
     // Upstream without the recorder feature: /api/playback answers 501.
     let upstream = serve(recorder_router(RecorderUpstream::default())).await;
@@ -414,6 +580,35 @@ async fn recording_toggle_surfaces_a_missing_recorder_feature() {
     assert!(room_recording_at(&client, &server, &room_id, &owner)
         .await
         .is_null());
+    let audio = set_audio_recording(&client, &server, &room_id, &owner, true).await;
+    assert_eq!(audio.status(), ReqwestStatus::SERVICE_UNAVAILABLE);
+    assert!(
+        room_recording_field(&client, &server, &room_id, &owner, "audioRecordingAt")
+            .await
+            .is_null()
+    );
+}
+
+#[tokio::test]
+async fn audio_recording_rejects_upstream_without_audio_only_support() {
+    let upstream_state = RecorderUpstream::default().available().without_audio_only();
+    let upstream = serve(recorder_router(upstream_state.clone())).await;
+    let (server, _state) = spawn_recording_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room_id, &owner).await;
+    publish(&client, &server, &owner).await;
+
+    let response = set_audio_recording(&client, &server, &room_id, &owner, true).await;
+    assert_eq!(response.status(), ReqwestStatus::SERVICE_UNAVAILABLE);
+    assert!(
+        room_recording_field(&client, &server, &room_id, &owner, "audioRecordingAt")
+            .await
+            .is_null()
+    );
+    assert!(upstream_state.starts.lock().unwrap().is_empty());
+    assert!(upstream_state.stops.lock().unwrap().is_empty());
 }
 
 /// Seed an archived meeting with one recorded stream; returns the ids.

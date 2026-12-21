@@ -47,10 +47,13 @@ pub struct Meeting {
     pub asr_keywords: Vec<String>,
     #[serde(default)]
     pub generated_asr_keywords: Vec<String>,
-    /// When the owner last started recording; `None` means not recording.
-    /// Default keeps pre-recording data files loadable.
+    /// When the owner last started audio/video recording; `None` means off.
+    /// Defaults keep pre-recording data files loadable.
     #[serde(default)]
     pub recording_at: Option<i64>,
+    /// When the owner last started audio-only recording; `None` means off.
+    #[serde(default)]
+    pub audio_recording_at: Option<i64>,
 }
 
 impl Meeting {
@@ -151,6 +154,14 @@ pub struct CaptionRoom {
     pub translation_languages: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordingKind {
+    Audio,
+    #[default]
+    Video,
+}
+
 /// One participant stream recorded during a meeting via the Live777
 /// recorder. `record_dir` is the Live777 storage path prefix holding the
 /// DASH manifest and segments.
@@ -158,6 +169,8 @@ pub struct CaptionRoom {
 #[serde(rename_all = "camelCase", default)]
 pub struct RecordingInfo {
     pub stream_id: String,
+    /// Audio-only or audio/video; old entries default to video.
+    pub kind: RecordingKind,
     pub user_id: String,
     /// participant display name at recording start
     pub name: String,

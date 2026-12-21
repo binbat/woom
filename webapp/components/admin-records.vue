@@ -115,6 +115,7 @@ const toggle = async (meetingNo: string) => {
 /** at most one DASH player at a time, keyed by the recording's recordDir */
 const playbackKey = ref('')
 const playbackSrc = ref('')
+const playbackAudioOnly = ref(false)
 const playbackLoading = ref('')
 const playbackError = ref<unknown>('')
 const confirmDeleteRecording = ref('')
@@ -138,6 +139,7 @@ const playRecording = async (recording: RecordingInfo) => {
       recording.recordDir,
       ticket.ticket
     )
+    playbackAudioOnly.value = recording.kind === 'audio'
     playbackKey.value = recording.recordDir
   } catch (e) {
     if (handleAuth(e)) return
@@ -433,6 +435,7 @@ onMounted(load)
                   data-testid="admin-recording-item"
                 >
                   <span class="text-foreground">{{ recording.name || t('unknown') }}</span>
+                  <span class="text-xs text-muted" data-testid="admin-recording-kind">{{ recording.kind === 'audio' ? t('audio_recording') : t('video_recording') }}</span>
                   <span class="text-xs text-muted font-mono">{{ recording.userId.slice(0, 8) }}</span>
                   <span class="text-xs text-muted">{{ formatStart(recording.startedAt) }}</span>
                   <span class="ml-auto flex gap-2">
@@ -456,7 +459,7 @@ onMounted(load)
                   </span>
                 </div>
                 <p v-if="playbackError" class="text-xs text-danger" data-testid="admin-playback-error">{{ errorText(playbackError) }}</p>
-                <DashPlayer v-if="playbackSrc" :key="playbackKey" :src="playbackSrc" />
+                <DashPlayer v-if="playbackSrc" :key="playbackKey" :src="playbackSrc" :audio-only="playbackAudioOnly" />
               </template>
               <p v-else class="text-sm text-muted">{{ t('no_recordings') }}</p>
             </div>

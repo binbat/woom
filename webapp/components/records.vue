@@ -160,6 +160,7 @@ const transcribeAudio = async (record: MeetingRecord) => {
 /** at most one recording plays at a time, keyed by meetingNo + recordDir */
 const playbackKey = ref('')
 const playbackSrc = ref('')
+const playbackAudioOnly = ref(false)
 const playbackLoading = ref('')
 const playbackError = ref<unknown>('')
 
@@ -184,6 +185,7 @@ const playRecording = async (
       recording.recordDir,
       ticket.ticket
     )
+    playbackAudioOnly.value = recording.kind === 'audio'
     playbackKey.value = key
   } catch (e) {
     playbackError.value = e
@@ -270,6 +272,7 @@ onUnmounted(() => {
               data-testid="record-recording"
             >
               <span class="text-foreground">{{ recording.name || t('unknown') }}</span>
+              <span class="text-xs text-muted" data-testid="record-recording-kind">{{ recording.kind === 'audio' ? t('audio_recording') : t('video_recording') }}</span>
               <span class="text-xs text-muted">{{ formatStart(recording.startedAt) }}</span>
               <button
                 class="btn-primary px-3 py-1 text-xs ml-auto"
@@ -281,7 +284,7 @@ onUnmounted(() => {
               </button>
             </div>
             <p v-if="playbackError" class="text-xs text-danger" data-testid="record-playback-error">{{ errorText(playbackError) }}</p>
-            <DashPlayer v-if="playbackSrc" :key="playbackKey" :src="playbackSrc" />
+            <DashPlayer v-if="playbackSrc" :key="playbackKey" :src="playbackSrc" :audio-only="playbackAudioOnly" />
           </div>
 
           <RecordAiOptions v-model="recordModels[record.meetingNo]" :transcription="!!record.recordings.length" />

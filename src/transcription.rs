@@ -372,6 +372,7 @@ mod tests {
         let state = test_state(&format!("http://{address}/v1"));
         let recording = RecordingInfo {
             stream_id: "speaker".into(),
+            kind: crate::model::RecordingKind::Audio,
             user_id: "speaker".into(),
             name: "Speaker".into(),
             record_dir: "speaker/1".into(),
@@ -476,6 +477,7 @@ mod tests {
                 .into_iter()
                 .map(|(id, start)| RecordingInfo {
                     stream_id: id.into(),
+                    kind: crate::model::RecordingKind::Audio,
                     user_id: id.into(),
                     name: id.into(),
                     record_dir: format!("{id}/1"),

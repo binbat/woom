@@ -91,3 +91,43 @@ test('owner records a meeting and plays the recording back', async ({
   )
   expect(object.ok()).toBe(false)
 })
+
+test('owner records audio without a video track and plays it back', async ({
+  page,
+}) => {
+  const roomId = await createMeeting(page)
+  await joinRoom(page, 'Audio recorder')
+  const streamId = await getStreamId(page)
+
+  await page.getByTestId('toggle-audio-record').click()
+  await expect(page.getByTestId('audio-recording-indicator')).toBeVisible()
+  await expect(page.getByTestId('recording-indicator')).toBeHidden()
+  await page.waitForTimeout(SEGMENT_WAIT_MS)
+  await page.getByTestId('toggle-audio-record').click()
+  await expect(page.getByTestId('audio-recording-indicator')).toBeHidden()
+  await page.getByTestId('hang-up').click()
+  const mpdPath = await waitForManifest(page, streamId)
+
+  const manifest = await page.request.get(
+    `${process.env.E2E_LIVE777_URL || 'http://localhost:7777'}/api/record/object/${mpdPath}`
+  )
+  expect(manifest.ok()).toBe(true)
+  const manifestText = await manifest.text()
+  expect(manifestText).toContain('contentType="audio"')
+  expect(manifestText).not.toContain('contentType="video"')
+
+  await page.goto(`/${roomId}`)
+  await page.getByTestId('record-expand').click()
+  await expect(page.getByTestId('record-recording-kind')).toHaveText('Audio')
+  await page.getByTestId('record-play').click()
+  const player = page.getByTestId('dash-player')
+  const audio = player.locator('audio')
+  await expect(audio).toBeVisible()
+  await expect(player.locator('video')).toHaveCount(0)
+  await expect
+    .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration ?? 0), {
+      timeout: 30_000,
+    })
+    .toBeGreaterThan(0)
+  await expect(page.getByTestId('dash-player-error')).toHaveCount(0)
+})
