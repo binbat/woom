@@ -27,6 +27,7 @@ import {
   meetingAi,
   meetingAiVersion,
   meetingJoined,
+  minutesRecordingAt,
   presentationStream,
   recordingAt,
   roomInfo,
@@ -382,6 +383,7 @@ const applySnapshot = (data: RoomSnapshot) => {
   if (data.aiVersion !== undefined) meetingAiVersion.value = data.aiVersion
   recordingAt.value = data.recordingAt
   audioRecordingAt.value = data.audioRecordingAt ?? null
+  minutesRecordingAt.value = data.minutesRecordingAt ?? null
   roomParticipants.value = data.participants
   // heal unread for messages missed as live events (e.g. fired while the
   // events transport was connecting): unseen, post-join, not mine. Messages
@@ -639,6 +641,7 @@ onUnmounted(() => {
   invalidate()
   recordingAt.value = null
   audioRecordingAt.value = null
+  minutesRecordingAt.value = null
   whip.value.setSyncUserStatus(() => {})
   void whip.value.stop()
 })
@@ -706,13 +709,17 @@ onUnmounted(() => {
           </div>
           <Captions :captions="captions" />
           <div
-            v-if="recordingAt || audioRecordingAt"
+            v-if="recordingAt || audioRecordingAt || minutesRecordingAt"
             class="absolute left-4 z-10 flex gap-2"
             :style="{ top: 'max(1rem, env(safe-area-inset-top, 0px))' }"
           >
             <div v-if="recordingAt" class="chip text-rose-300" data-testid="recording-indicator">
               <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
               {{ t('recording_badge') }}
+            </div>
+            <div v-if="minutesRecordingAt" class="chip text-rose-300" data-testid="minutes-recording-indicator">
+              <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
+              {{ t('minutes_recording_badge') }}
             </div>
             <div v-if="audioRecordingAt" class="chip text-rose-300" data-testid="audio-recording-indicator">
               <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>

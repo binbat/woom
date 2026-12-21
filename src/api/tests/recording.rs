@@ -21,9 +21,13 @@ type StoredObjects = HashMap<String, (String, Vec<u8>)>;
 #[derive(Clone, Default)]
 struct RecorderUpstream {
     starts: Arc<Mutex<Vec<String>>>,
-    start_modes: Arc<Mutex<Vec<(String, bool)>>>,
+    start_modes: Arc<Mutex<Vec<(String, bool, bool)>>>,
+    record_dirs: Arc<Mutex<Vec<String>>>,
+    unique_record_dirs: Arc<AtomicBool>,
     stops: Arc<Mutex<Vec<String>>>,
     index_writes: Arc<Mutex<Vec<String>>>,
+    transcription_requests: Arc<AtomicUsize>,
+    fail_transcription: Arc<AtomicBool>,
     objects: Arc<Mutex<StoredObjects>>,
     recorder_available: Arc<AtomicBool>,
     next_id: Arc<AtomicUsize>,
@@ -70,18 +74,27 @@ async fn record_start(
     }
     let audio = body["audio"].as_bool().unwrap_or(false);
     let video = body["video"].as_bool().unwrap_or(false);
-    let audio_only = audio && !video;
     upstream.starts.lock().unwrap().push(stream.clone());
     upstream
         .start_modes
         .lock()
         .unwrap()
-        .push((stream.clone(), audio_only));
+        .push((stream.clone(), audio, video));
+    let record_dir = if upstream.unique_record_dirs.load(Ordering::SeqCst) {
+        body["base_dir"].as_str().unwrap().to_string()
+    } else {
+        format!("{stream}/1762842203")
+    };
+    upstream
+        .record_dirs
+        .lock()
+        .unwrap()
+        .push(record_dir.clone());
     Json(json!({
         "id": stream,
         "record_id": "1762842203",
-        "record_dir": format!("{stream}/1762842203"),
-        "mpd_path": format!("{stream}/1762842203/manifest.mpd"),
+        "record_dir": record_dir,
+        "mpd_path": format!("{record_dir}/manifest.mpd"),
         "audio": audio,
         "video": video,
     }))
@@ -94,6 +107,29 @@ async fn record_stop(
 ) -> StatusCode {
     upstream.stops.lock().unwrap().push(stream);
     StatusCode::OK
+}
+
+async fn ai_completion(
+    State(upstream): State<RecorderUpstream>,
+    Json(body): Json<Value>,
+) -> Response {
+    if body["messages"][0]["content"][0]["input_audio"].is_object() {
+        upstream
+            .transcription_requests
+            .fetch_add(1, Ordering::SeqCst);
+        if upstream.fail_transcription.load(Ordering::SeqCst) {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    }
+    let content = if body["messages"][0]["content"][0]["input_audio"].is_object() {
+        "transcribed temporary audio"
+    } else {
+        "minutes from saved transcript"
+    };
+    Json(json!({
+        "choices": [{ "message": { "role": "assistant", "content": content } }]
+    }))
+    .into_response()
 }
 
 async fn playback_probe(State(upstream): State<RecorderUpstream>) -> Response {
@@ -166,6 +202,7 @@ fn recorder_router(upstream: RecorderUpstream) -> Router {
         .route("/whip/{uuid}", any(whip_handshake))
         .route("/session/{*rest}", any(session_ok))
         .route("/api/playback", get(playback_probe))
+        .route("/v1/chat/completions", axum::routing::post(ai_completion))
         .route(
             "/api/record/{stream}",
             axum::routing::post(record_start).delete(record_stop),
@@ -187,8 +224,9 @@ async fn spawn_recording_app(upstream_url: &str) -> (TestServer, AppState) {
         log_read_token: None,
         caption_token: None,
         ai: woom_ai::Config {
-            minutes_url: None,
-            minutes_model: None,
+            qwen_url: Some(format!("{upstream_url}/v1")),
+            minutes_url: Some(format!("{upstream_url}/v1")),
+            minutes_model: Some("minutes-test".to_string()),
             minutes_api_key: None,
             asr_model: "qwen3-asr-flash".to_string(),
             minutes_fallback_url: None,
@@ -213,6 +251,53 @@ async fn spawn_recording_app(upstream_url: &str) -> (TestServer, AppState) {
     let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
     let server = serve(router(state.clone())).await;
     (server, state)
+}
+
+fn seed_recorded_audio(upstream: &RecorderUpstream, record_dir: &str) {
+    let files = [
+        (
+            "manifest.mpd",
+            &include_bytes!("../../../tests/fixtures/audio/manifest.mpd")[..],
+        ),
+        (
+            "init.mp4",
+            &include_bytes!("../../../tests/fixtures/audio/init.mp4")[..],
+        ),
+        (
+            "segment-1.m4s",
+            &include_bytes!("../../../tests/fixtures/audio/segment-1.m4s")[..],
+        ),
+        (
+            "segment-2.m4s",
+            &include_bytes!("../../../tests/fixtures/audio/segment-2.m4s")[..],
+        ),
+        (
+            "segment-3.m4s",
+            &include_bytes!("../../../tests/fixtures/audio/segment-3.m4s")[..],
+        ),
+    ];
+    let mut objects = upstream.objects.lock().unwrap();
+    for (name, bytes) in files {
+        objects.insert(
+            format!("{record_dir}/{name}"),
+            ("audio/mp4".to_string(), bytes.to_vec()),
+        );
+    }
+}
+
+async fn wait_for_record(
+    state: &AppState,
+    meeting_no: &str,
+    predicate: impl Fn(&Record) -> bool,
+) -> Record {
+    for _ in 0..100 {
+        let record = state.store.record_by_meeting_no(meeting_no).await.unwrap();
+        if predicate(&record) {
+            return record;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for archived recording state");
 }
 
 async fn publish(client: &reqwest::Client, server: &TestServer, user: &TestUser) {
@@ -250,6 +335,22 @@ async fn set_audio_recording(
     on: bool,
 ) -> reqwest::Response {
     let url = format!("{}/room/{room_id}/recording/audio", server.origin);
+    let request = if on {
+        client.post(url)
+    } else {
+        client.delete(url)
+    };
+    bearer(request, user).send().await.unwrap()
+}
+
+async fn set_minutes_recording(
+    client: &reqwest::Client,
+    server: &TestServer,
+    room_id: &str,
+    user: &TestUser,
+    on: bool,
+) -> reqwest::Response {
+    let url = format!("{}/room/{room_id}/recording/minutes", server.origin);
     let request = if on {
         client.post(url)
     } else {
@@ -460,7 +561,7 @@ async fn audio_and_video_recording_switches_are_independent() {
     );
     assert_eq!(
         upstream_state.start_modes.lock().unwrap().as_slice(),
-        &[(owner.stream_id.clone(), true)]
+        &[(owner.stream_id.clone(), true, false)]
     );
 
     let started = start_recording(&client, &server, &room_id, &owner).await;
@@ -476,8 +577,8 @@ async fn audio_and_video_recording_switches_are_independent() {
     assert_eq!(
         upstream_state.start_modes.lock().unwrap().as_slice(),
         &[
-            (owner.stream_id.clone(), true),
-            (owner.stream_id.clone(), false)
+            (owner.stream_id.clone(), true, false),
+            (owner.stream_id.clone(), true, true)
         ]
     );
     assert_eq!(upstream_state.stops.lock().unwrap().len(), 1);
@@ -519,7 +620,7 @@ async fn audio_and_video_recording_switches_are_independent() {
     assert_eq!(upstream_state.start_modes.lock().unwrap().len(), 3);
     assert_eq!(
         upstream_state.start_modes.lock().unwrap()[2],
-        (owner.stream_id.clone(), true)
+        (owner.stream_id.clone(), true, false)
     );
     assert_eq!(upstream_state.stops.lock().unwrap().len(), 2);
 
@@ -551,6 +652,256 @@ async fn audio_and_video_recording_switches_are_independent() {
     assert_eq!(recordings[1]["kind"], "video");
     assert_eq!(recordings[2]["kind"], "audio");
     assert!(recordings.iter().all(|entry| entry["endedAt"].is_number()));
+}
+
+#[tokio::test]
+async fn temporary_minutes_audio_is_deleted_only_after_transcription() {
+    let upstream_state = RecorderUpstream::default().available();
+    upstream_state
+        .unique_record_dirs
+        .store(true, Ordering::SeqCst);
+    let upstream = serve(recorder_router(upstream_state.clone())).await;
+    let (server, state) = spawn_recording_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room_id, &owner).await;
+    publish(&client, &server, &owner).await;
+
+    let started = set_minutes_recording(&client, &server, &room_id, &owner, true).await;
+    assert_eq!(started.status(), ReqwestStatus::OK);
+    assert!(room_recording_at(&client, &server, &room_id, &owner)
+        .await
+        .is_null());
+    assert!(
+        room_recording_field(&client, &server, &room_id, &owner, "minutesRecordingAt")
+            .await
+            .is_number()
+    );
+    assert_eq!(
+        upstream_state.start_modes.lock().unwrap().as_slice(),
+        &[(owner.stream_id.clone(), true, false)]
+    );
+    let record_dir = upstream_state.record_dirs.lock().unwrap()[0].clone();
+    seed_recorded_audio(&upstream_state, &record_dir);
+    let meeting_no = state
+        .store
+        .room_state(&room_id)
+        .await
+        .unwrap()
+        .meeting
+        .unwrap()
+        .meeting_no;
+
+    let ended = bearer(
+        client.post(format!("{}/room/{room_id}/end", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(ended.status(), ReqwestStatus::NO_CONTENT);
+    let record = wait_for_record(&state, &meeting_no, |record| {
+        record.audio_transcription_status == "completed" && record.recordings.is_empty()
+    })
+    .await;
+    assert!(record
+        .audio_transcript
+        .contains("transcribed temporary audio"));
+    assert!(record.transcription_audio_deleted_at.is_some());
+    assert!(upstream_state
+        .index_writes
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|write| write.starts_with("DELETE") && write.contains("delete_files")));
+    let transcription_requests = upstream_state.transcription_requests.load(Ordering::SeqCst);
+
+    let minutes = bearer(
+        client.post(format!(
+            "{}/room/{room_id}/records/{meeting_no}/minutes",
+            server.origin
+        )),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(minutes.status(), ReqwestStatus::OK);
+    assert_eq!(
+        minutes.json::<Value>().await.unwrap()["minutes"],
+        "minutes from saved transcript"
+    );
+
+    let cached = bearer(
+        client.post(format!(
+            "{}/room/{room_id}/records/{meeting_no}/transcription",
+            server.origin
+        )),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(cached.status(), ReqwestStatus::OK);
+    assert_eq!(cached.json::<Value>().await.unwrap()["cached"], true);
+    let forced = bearer(
+        client.post(format!(
+            "{}/room/{room_id}/records/{meeting_no}/transcription?force=true",
+            server.origin
+        )),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(forced.status(), ReqwestStatus::BAD_REQUEST);
+    assert_eq!(
+        upstream_state.transcription_requests.load(Ordering::SeqCst),
+        transcription_requests
+    );
+}
+
+#[tokio::test]
+async fn failed_minutes_transcription_retains_audio_for_retry() {
+    let upstream_state = RecorderUpstream::default().available();
+    upstream_state
+        .unique_record_dirs
+        .store(true, Ordering::SeqCst);
+    upstream_state
+        .fail_transcription
+        .store(true, Ordering::SeqCst);
+    let upstream = serve(recorder_router(upstream_state.clone())).await;
+    let (server, state) = spawn_recording_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room_id, &owner).await;
+    publish(&client, &server, &owner).await;
+    let started = set_minutes_recording(&client, &server, &room_id, &owner, true).await;
+    assert_eq!(started.status(), ReqwestStatus::OK);
+    let record_dir = upstream_state.record_dirs.lock().unwrap()[0].clone();
+    seed_recorded_audio(&upstream_state, &record_dir);
+    let meeting_no = state
+        .store
+        .room_state(&room_id)
+        .await
+        .unwrap()
+        .meeting
+        .unwrap()
+        .meeting_no;
+
+    let left = bearer(
+        client.post(format!("{}/room/{room_id}/leave", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(left.status(), ReqwestStatus::NO_CONTENT);
+    let failed = wait_for_record(&state, &meeting_no, |record| {
+        record.audio_transcription_status == "failed"
+    })
+    .await;
+    assert_eq!(failed.recordings.len(), 1);
+    assert!(failed.recordings[0].transcription_only);
+    assert!(failed.transcription_audio_deleted_at.is_none());
+    assert!(upstream_state.index_writes.lock().unwrap().is_empty());
+    for _ in 0..100 {
+        if !state
+            .transcription_tasks
+            .lock()
+            .await
+            .contains(&format!("{room_id}:{meeting_no}"))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    upstream_state
+        .fail_transcription
+        .store(false, Ordering::SeqCst);
+    let retry = bearer(
+        client.post(format!(
+            "{}/room/{room_id}/records/{meeting_no}/transcription",
+            server.origin
+        )),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(retry.status(), ReqwestStatus::ACCEPTED);
+    let completed = wait_for_record(&state, &meeting_no, |record| {
+        record.audio_transcription_status == "completed" && record.recordings.is_empty()
+    })
+    .await;
+    assert!(completed.transcription_audio_deleted_at.is_some());
+}
+
+#[tokio::test]
+async fn minutes_cleanup_preserves_retained_audio_segments() {
+    let upstream_state = RecorderUpstream::default().available();
+    upstream_state
+        .unique_record_dirs
+        .store(true, Ordering::SeqCst);
+    let upstream = serve(recorder_router(upstream_state.clone())).await;
+    let (server, state) = spawn_recording_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room_id, &owner).await;
+    publish(&client, &server, &owner).await;
+    assert_eq!(
+        set_minutes_recording(&client, &server, &room_id, &owner, true)
+            .await
+            .status(),
+        ReqwestStatus::OK
+    );
+    assert_eq!(
+        set_audio_recording(&client, &server, &room_id, &owner, true)
+            .await
+            .status(),
+        ReqwestStatus::OK
+    );
+    let record_dirs = upstream_state.record_dirs.lock().unwrap().clone();
+    assert_eq!(record_dirs.len(), 2);
+    for record_dir in &record_dirs {
+        seed_recorded_audio(&upstream_state, record_dir);
+    }
+    let meeting_no = state
+        .store
+        .room_state(&room_id)
+        .await
+        .unwrap()
+        .meeting
+        .unwrap()
+        .meeting_no;
+
+    let ended = bearer(
+        client.post(format!("{}/room/{room_id}/end", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(ended.status(), ReqwestStatus::NO_CONTENT);
+    let record = wait_for_record(&state, &meeting_no, |record| {
+        record.audio_transcription_status == "completed" && record.recordings.len() == 1
+    })
+    .await;
+    assert_eq!(record.recordings[0].record_dir, record_dirs[1]);
+    assert!(record.recordings[0].minutes);
+    assert!(!record.recordings[0].transcription_only);
+    assert!(record.transcription_audio_deleted_at.is_some());
+    let writes = upstream_state.index_writes.lock().unwrap();
+    assert!(writes
+        .iter()
+        .any(|write| write.contains(record_dirs[0].rsplit('/').next().unwrap())));
+    assert!(!writes
+        .iter()
+        .any(|write| write.contains(record_dirs[1].rsplit('/').next().unwrap())));
 }
 
 #[tokio::test]

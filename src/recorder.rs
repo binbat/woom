@@ -1,11 +1,13 @@
-//! Live777 recorder integration. WOOM drives independent audio and video
-//! recording per meeting by starting/stopping Live777's per-stream recorder
+//! Live777 recorder integration. WOOM drives retained audio/video recording
+//! and temporary minutes audio per meeting by starting/stopping Live777's recorder
 //! for every publishing participant. Live777 `auto_streams` is not used because
 //! WOOM stream ids are per-user UUIDs that map to rooms only through WOOM state.
 //!
 //! Stop signals follow media-session revocation: whoever revokes a WHIP
 //! session (leave, kick, meeting end, sweep) also stops its recording, and
 //! the periodic reconcile repairs drift (WOOM restart, crashed publishers).
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::StatusCode;
 use reqwest::{Method, RequestBuilder};
@@ -14,7 +16,25 @@ use serde::Deserialize;
 use crate::api::AppState;
 use crate::model::{RecordingInfo, RecordingKind};
 use crate::proxy::MediaSession;
-use crate::store::{now_millis, now_secs};
+use crate::store::now_secs;
+
+static LAST_RECORD_ID: AtomicU64 = AtomicU64::new(0);
+
+fn next_record_id() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64;
+    let mut last = LAST_RECORD_ID.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last.saturating_add(1));
+        match LAST_RECORD_ID.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => return next,
+            Err(current) => last = current,
+        }
+    }
+}
 
 #[derive(Default, Deserialize)]
 struct StartRecordResponse {
@@ -57,12 +77,13 @@ async fn start_stream(
     stream_id: &str,
     user_id: &str,
     name: &str,
-    kind: RecordingKind,
+    selection: (RecordingKind, bool, bool),
 ) -> Option<RecordingInfo> {
-    // A millisecond numeric directory keeps rapid mode changes in distinct
-    // Live777 index entries instead of reusing the same second-level path.
+    let (kind, minutes, transcription_only) = selection;
+    // Live777 derives its index id from this numeric directory. Keep it unique
+    // across rapid mode changes so deleting one segment cannot affect another.
     let request = serde_json::json!({
-        "base_dir": format!("{stream_id}/{}", now_millis()),
+        "base_dir": format!("{stream_id}/{}", next_record_id()),
         "audio": true,
         "video": kind == RecordingKind::Video,
     });
@@ -95,16 +116,16 @@ async fn start_stream(
         tracing::warn!("Live777 record start for {stream_id} returned no record_dir");
         return None;
     }
-    if kind == RecordingKind::Audio && (!body.audio || body.video) {
-        // Older Live777 versions ignore track selection. Never leave them
-        // recording video after the owner explicitly requested audio only.
-        tracing::warn!("Live777 does not support independent track recording");
+    if !body.audio || body.video != (kind == RecordingKind::Video) {
+        tracing::warn!("Live777 accepted a different recording track selection");
         stop_stream(state, stream_id).await;
         return None;
     }
     let entry = RecordingInfo {
         stream_id: stream_id.to_string(),
         kind,
+        minutes,
+        transcription_only,
         user_id: user_id.to_string(),
         name: name.to_string(),
         record_dir: body.record_dir,
@@ -154,10 +175,13 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
     if meeting.meeting_no != session.meeting_no {
         return;
     }
+    let minutes = meeting.minutes_recording_at.is_some();
     let desired = if meeting.recording_at.is_some() {
-        Some(RecordingKind::Video)
+        Some((RecordingKind::Video, minutes, false))
     } else if meeting.audio_recording_at.is_some() {
-        Some(RecordingKind::Audio)
+        Some((RecordingKind::Audio, minutes, false))
+    } else if minutes {
+        Some((RecordingKind::Audio, true, true))
     } else {
         None
     };
@@ -171,7 +195,7 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
         .collect();
     if open
         .first()
-        .is_some_and(|entry| Some(entry.kind) == desired)
+        .is_some_and(|entry| Some((entry.kind, entry.minutes, entry.transcription_only)) == desired)
     {
         return;
     }
@@ -182,7 +206,7 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
             .finish_recording_entry(&meeting_no, &session.stream_id, now_secs())
             .await;
     }
-    let Some(kind) = desired else {
+    let Some((kind, minutes, transcription_only)) = desired else {
         return;
     };
     let name = room
@@ -197,7 +221,7 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
         &session.stream_id,
         &session.user_id,
         &name,
-        kind,
+        (kind, minutes, transcription_only),
     )
     .await;
 }
@@ -232,8 +256,9 @@ pub(crate) async fn stop_for_sessions(state: &AppState, sessions: &[MediaSession
     }
 }
 
-/// Reconcile every publishing stream with the meeting's independent audio and
-/// video switches. Video satisfies both switches; audio-only is used alone.
+/// Reconcile every publishing stream with the meeting's recording switches.
+/// Retained video or audio also satisfies minutes capture; minutes-only audio
+/// is marked for deletion after transcription.
 pub(crate) async fn sync_meeting(state: &AppState, room_id: &str, meeting_no: &str) {
     let sessions: Vec<MediaSession> = state
         .media_sessions
@@ -264,9 +289,9 @@ pub(crate) async fn sync_meeting(state: &AppState, room_id: &str, meeting_no: &s
 }
 
 /// Best-effort removal of a recording from Live777: ack the index row, then
-/// delete it with `delete_files` so the media files leave storage too. Older
-/// Live777 versions ignore the unknown field and only drop the index row.
-pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_id: &str) {
+/// delete it with `delete_files`. Returns whether deletion succeeded or the
+/// entry was already absent. Older versions may only drop the index row.
+pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_id: &str) -> bool {
     let ack = serde_json::json!({
         "records": [{ "stream": stream_id, "record": record_id }]
     });
@@ -276,6 +301,7 @@ pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_i
         // field and only drops the index row
         "delete_files": true,
     });
+    let mut deleted = false;
     for (method, body) in [(Method::PATCH, ack), (Method::DELETE, delete)] {
         match live777(state, method.clone(), "/api/recordings")
             .header(axum::http::header::CONTENT_TYPE, "application/json")
@@ -283,7 +309,12 @@ pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_i
             .send()
             .await
         {
-            Ok(response) if response.status().is_success() => {}
+            Ok(response)
+                if response.status().is_success()
+                    || (method == Method::DELETE && response.status() == StatusCode::NOT_FOUND) =>
+            {
+                deleted |= method == Method::DELETE;
+            }
             Ok(response) => tracing::warn!(
                 "Live777 recording index {method} for {stream_id}/{record_id} returned {}",
                 response.status()
@@ -295,6 +326,7 @@ pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_i
             }
         }
     }
+    deleted
 }
 
 /// Periodic drift repair driven by the API sweep: reconcile recording kinds,

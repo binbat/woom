@@ -26,8 +26,10 @@ pub struct Snapshot {
     pub mute_all_at: i64,
     /// Set while the owner is recording meeting audio/video.
     pub recording_at: Option<i64>,
-    /// Set while the owner is recording meeting audio only.
+    /// Set while the owner is retaining an audio-only recording.
     pub audio_recording_at: Option<i64>,
+    /// Set while temporary audio is being captured for AI minutes.
+    pub minutes_recording_at: Option<i64>,
 }
 
 impl Snapshot {
@@ -54,6 +56,7 @@ impl Snapshot {
             mute_all_at: 0,
             recording_at: None,
             audio_recording_at: None,
+            minutes_recording_at: None,
         }
     }
 }

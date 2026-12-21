@@ -8,9 +8,11 @@ use tokio::sync::RwLock;
 
 use crate::events::{RoomEvent, Snapshot, SNAPSHOT_MESSAGE_LIMIT};
 use crate::helper;
+#[cfg(test)]
+use crate::model::RecordingKind;
 use crate::model::{
     Caption, CaptionRoom, CaptionSpeaker, Meeting, Message, Participant, Presence, Record,
-    RecordingInfo, RecordingKind, Role, Room,
+    RecordingInfo, RecordingMode, Role, Room,
 };
 
 pub const PRESENCE_TTL_SECS: u64 = 45;
@@ -291,7 +293,13 @@ impl Inner {
                 .meeting
                 .as_ref()
                 .and_then(|meeting| meeting.recording_at),
-            audio_recording_at: state.meeting.and_then(|meeting| meeting.audio_recording_at),
+            audio_recording_at: state
+                .meeting
+                .as_ref()
+                .and_then(|meeting| meeting.audio_recording_at),
+            minutes_recording_at: state
+                .meeting
+                .and_then(|meeting| meeting.minutes_recording_at),
         })
     }
 
@@ -364,6 +372,7 @@ impl Inner {
                 .unwrap_or_default(),
             captions,
             recordings,
+            transcription_audio_deleted_at: None,
             minutes: String::new(),
             polished_transcript: String::new(),
             audio_transcript: String::new(),
@@ -718,6 +727,7 @@ impl Store {
                         generated_asr_keywords: Vec::new(),
                         recording_at: None,
                         audio_recording_at: None,
+                        minutes_recording_at: None,
                     };
                     inner
                         .data
@@ -1582,15 +1592,15 @@ impl Store {
         Ok(())
     }
 
-    /// Switch meeting audio/video recording on or off. Owner-only and requires
-    /// an ongoing meeting. A snapshot is published even for an idempotent toggle.
+    /// Switch a recording mode on or off. Owner-only and requires an ongoing
+    /// meeting. A snapshot is published even for an idempotent toggle.
     pub async fn set_recording(
         &self,
         room_id: &str,
         owner_id: &str,
         on: bool,
     ) -> Result<Command<bool>, StoreError> {
-        self.set_recording_kind(room_id, owner_id, RecordingKind::Video, on)
+        self.set_recording_mode(room_id, owner_id, RecordingMode::Video, on)
             .await
     }
 
@@ -1600,15 +1610,25 @@ impl Store {
         owner_id: &str,
         on: bool,
     ) -> Result<Command<bool>, StoreError> {
-        self.set_recording_kind(room_id, owner_id, RecordingKind::Audio, on)
+        self.set_recording_mode(room_id, owner_id, RecordingMode::Audio, on)
             .await
     }
 
-    async fn set_recording_kind(
+    pub async fn set_minutes_recording(
         &self,
         room_id: &str,
         owner_id: &str,
-        kind: RecordingKind,
+        on: bool,
+    ) -> Result<Command<bool>, StoreError> {
+        self.set_recording_mode(room_id, owner_id, RecordingMode::Minutes, on)
+            .await
+    }
+
+    async fn set_recording_mode(
+        &self,
+        room_id: &str,
+        owner_id: &str,
+        mode: RecordingMode,
         on: bool,
     ) -> Result<Command<bool>, StoreError> {
         self.persistent_command(|inner| {
@@ -1627,9 +1647,10 @@ impl Store {
                 .meetings
                 .get_mut(&meeting_no)
                 .ok_or(StoreError::NoMeeting)?;
-            let recording_at = match kind {
-                RecordingKind::Audio => &mut meeting.audio_recording_at,
-                RecordingKind::Video => &mut meeting.recording_at,
+            let recording_at = match mode {
+                RecordingMode::Audio => &mut meeting.audio_recording_at,
+                RecordingMode::Video => &mut meeting.recording_at,
+                RecordingMode::Minutes => &mut meeting.minutes_recording_at,
             };
             let changed = on != recording_at.is_some();
             if changed {
@@ -1666,7 +1687,9 @@ impl Store {
                     .meetings
                     .get(meeting_no)
                     .filter(|meeting| {
-                        meeting.recording_at.is_some() || meeting.audio_recording_at.is_some()
+                        meeting.recording_at.is_some()
+                            || meeting.audio_recording_at.is_some()
+                            || meeting.minutes_recording_at.is_some()
                     })
                     .map(|_| (room_id.clone(), meeting_no.clone()))
             })
@@ -1708,6 +1731,8 @@ impl Store {
             let already_open = entries.iter().any(|open| {
                 open.stream_id == entry.stream_id
                     && open.kind == entry.kind
+                    && open.minutes == entry.minutes
+                    && open.transcription_only == entry.transcription_only
                     && open.ended_at.is_none()
             });
             if !already_open {
@@ -1740,6 +1765,36 @@ impl Store {
         })
         .await?;
         Ok(())
+    }
+
+    pub async fn delete_transcription_recording(
+        &self,
+        meeting_no: &str,
+        record_dir: &str,
+        deleted_at: i64,
+    ) -> Result<bool, StoreError> {
+        self.persistent_command(|inner| {
+            let record = inner
+                .data
+                .records
+                .iter_mut()
+                .find(|record| record.meeting_no == meeting_no)
+                .ok_or(StoreError::NotFound)?;
+            if record.audio_transcription_status != "completed" {
+                return Ok((false, Change::None));
+            }
+            let before = record.recordings.len();
+            record
+                .recordings
+                .retain(|entry| entry.record_dir != record_dir || !entry.transcription_only);
+            if record.recordings.len() == before {
+                return Ok((false, Change::None));
+            }
+            record.transcription_audio_deleted_at = Some(deleted_at);
+            Ok((true, Change::Persist))
+        })
+        .await
+        .map(|command| command.value)
     }
 
     /// Remove one recording entry from an archived record (admin). Only the
@@ -2680,6 +2735,8 @@ mod tests {
         let entry = |stream: &str| RecordingInfo {
             stream_id: stream.to_string(),
             kind: RecordingKind::Video,
+            minutes: false,
+            transcription_only: false,
             user_id: "owner".to_string(),
             name: "owner".to_string(),
             record_dir: format!("{stream}/1762842203"),

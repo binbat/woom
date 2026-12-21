@@ -32,8 +32,10 @@ const joinPassword = ref('')
 const adminMode = ref(false)
 /** non-null while meeting audio/video is being recorded (server snapshot) */
 const recordingAt = ref<number | null>(null)
-/** non-null while meeting audio only is being recorded (server snapshot) */
+/** non-null while retained meeting audio is being recorded (server snapshot) */
 const audioRecordingAt = ref<number | null>(null)
+/** non-null while temporary audio is captured for AI minutes */
+const minutesRecordingAt = ref<number | null>(null)
 
 // Streams currently sharing their screen register here; the presentation
 // slot is derived from the registry instead of players pushing/clearing a
@@ -95,6 +97,7 @@ export {
   meetingAiVersion,
   meetingId,
   meetingJoined,
+  minutesRecordingAt,
   presentationStream,
   recordingAt,
   registerPresentation,

@@ -373,6 +373,8 @@ mod tests {
         let recording = RecordingInfo {
             stream_id: "speaker".into(),
             kind: crate::model::RecordingKind::Audio,
+            minutes: false,
+            transcription_only: false,
             user_id: "speaker".into(),
             name: "Speaker".into(),
             record_dir: "speaker/1".into(),
@@ -478,6 +480,8 @@ mod tests {
                 .map(|(id, start)| RecordingInfo {
                     stream_id: id.into(),
                     kind: crate::model::RecordingKind::Audio,
+                    minutes: false,
+                    transcription_only: false,
                     user_id: id.into(),
                     name: id.into(),
                     record_dir: format!("{id}/1"),

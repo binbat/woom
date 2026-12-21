@@ -435,7 +435,7 @@ onMounted(load)
                   data-testid="admin-recording-item"
                 >
                   <span class="text-foreground">{{ recording.name || t('unknown') }}</span>
-                  <span class="text-xs text-muted" data-testid="admin-recording-kind">{{ recording.kind === 'audio' ? t('audio_recording') : t('video_recording') }}</span>
+                  <span class="text-xs text-muted" data-testid="admin-recording-kind">{{ recording.transcriptionOnly ? t('minutes_audio_temporary') : recording.kind === 'audio' ? t('audio_recording') : t('video_recording') }}</span>
                   <span class="text-xs text-muted font-mono">{{ recording.userId.slice(0, 8) }}</span>
                   <span class="text-xs text-muted">{{ formatStart(recording.startedAt) }}</span>
                   <span class="ml-auto flex gap-2">

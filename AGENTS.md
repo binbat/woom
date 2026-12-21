@@ -70,16 +70,23 @@ WOOM is a self-hosted meeting service built on the
   (list/detail/delete, minutes/cleanup regeneration, timeline replay); record
   deletion is admin-only and persists without SSE events.
 - Meeting recording (`src/recorder.rs`): the owner independently toggles
-  audio-only recording (`/recording/audio`) and audio/video meeting recording
-  (`/recording`) per meeting. Video recording also supplies audio for minutes;
-  when both switches are on, one video recording satisfies both. WOOM switches
-  per-stream recording kinds as the switches change and starts/stops the
-  Live777 recorder per publishing WHIP stream (hooks: proxy session
-  registration, leave/kick/end revocation, sweep reconcile). Audio-only mode
-  uses Live777's independent `audio`/`video` track selection (#552); dev
-  compose and CI pin the exact upstream commit through `LIVE777_REF`.
-  Entries carry
-  `kind`, persist in `data.recordings`, and archive into `Record.recordings`.
+  retained audio-only recording (`/recording/audio`), audio/video recording
+  (`/recording`), and temporary AI-minutes audio (`/recording/minutes`).
+  Retained video or audio also supplies minutes; otherwise minutes-only
+  entries are marked `transcriptionOnly`. WOOM switches per-stream modes as
+  the switches change and starts/stops the Live777 recorder per publishing
+  WHIP stream (hooks: proxy session registration, leave/kick/end revocation,
+  sweep reconcile). Track selection uses Live777's `audio`/`video` flags
+  (#552); dev compose and CI pin the merged upstream commit through
+  `LIVE777_REF`. Entries carry `kind`, `minutes`, and `transcriptionOnly`,
+  persist in `data.recordings`, and archive into `Record.recordings`.
+  Meetings with minutes entries automatically transcribe after they end.
+  Only after the transcript is durably saved are temporary entries deleted
+  from Live777 and the record; retained media is never auto-deleted, and
+  failed transcription leaves temporary audio available for retry. Once any
+  temporary audio is deleted, the saved transcript can still generate
+  minutes, but force re-transcription is rejected because the complete
+  source no longer exists.
   Playback proxies Live777 `/api/record/object/*` behind
   one-hour tickets (DASH players cannot send Authorization headers), streaming
   bodies and forwarding Range. Admin deletion also removes the Live777 index
