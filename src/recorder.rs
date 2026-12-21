@@ -19,14 +19,16 @@ use crate::store::{now_millis, now_secs};
 #[derive(Default, Deserialize)]
 struct RecorderCapabilities {
     #[serde(default)]
-    audio_only: bool,
+    audio: bool,
 }
 
 #[derive(Default, Deserialize)]
 struct StartRecordResponse {
     record_dir: String,
     #[serde(default)]
-    audio_only: bool,
+    audio: bool,
+    #[serde(default)]
+    video: bool,
 }
 
 fn live777(state: &AppState, method: Method, path: &str) -> RequestBuilder {
@@ -52,7 +54,7 @@ pub(crate) async fn available(state: &AppState) -> bool {
     }
 }
 
-pub(crate) async fn audio_only_available(state: &AppState) -> bool {
+pub(crate) async fn audio_recording_available(state: &AppState) -> bool {
     match live777(state, Method::GET, "/api/record/capabilities")
         .send()
         .await
@@ -60,7 +62,7 @@ pub(crate) async fn audio_only_available(state: &AppState) -> bool {
         Ok(response) if response.status().is_success() => response
             .json::<RecorderCapabilities>()
             .await
-            .is_ok_and(|capabilities| capabilities.audio_only),
+            .is_ok_and(|capabilities| capabilities.audio),
         Ok(_) => false,
         Err(error) => {
             tracing::warn!("Live777 audio recorder probe failed: {error}");
@@ -84,7 +86,8 @@ async fn start_stream(
     // Live777 index entries instead of reusing the same second-level path.
     let request = serde_json::json!({
         "base_dir": format!("{stream_id}/{}", now_millis()),
-        "audio_only": kind == RecordingKind::Audio,
+        "audio": true,
+        "video": kind == RecordingKind::Video,
     });
     let response = match live777(state, Method::POST, &format!("/api/record/{stream_id}"))
         .header(axum::http::header::CONTENT_TYPE, "application/json")
@@ -115,10 +118,10 @@ async fn start_stream(
         tracing::warn!("Live777 record start for {stream_id} returned no record_dir");
         return None;
     }
-    if kind == RecordingKind::Audio && !body.audio_only {
-        // Older Live777 versions ignore audio_only. Never leave them recording
-        // video after the owner explicitly requested audio only.
-        tracing::warn!("Live777 does not support audio-only recording");
+    if kind == RecordingKind::Audio && (!body.audio || body.video) {
+        // Older Live777 versions ignore track selection. Never leave them
+        // recording video after the owner explicitly requested audio only.
+        tracing::warn!("Live777 does not support independent track recording");
         stop_stream(state, stream_id).await;
         return None;
     }

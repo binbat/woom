@@ -1261,7 +1261,7 @@ async fn set_room_recording(
         });
     if on && !already {
         let available = match kind {
-            RecordingKind::Audio => recorder::audio_only_available(&state).await,
+            RecordingKind::Audio => recorder::audio_recording_available(&state).await,
             RecordingKind::Video => recorder::available(&state).await,
         };
         if !available {

@@ -78,7 +78,8 @@ WOOM is a self-hosted meeting service built on the
   registration, leave/kick/end revocation, sweep reconcile). Audio-only mode
   requires the pinned Live777 plus `docker/live777-audio-recording.patch`,
   applied by `docker/Dockerfile.live777` in dev compose and CI; WOOM probes
-  `audio_only` support before enabling audio recording. Entries carry
+  independent `audio`/`video` track selection before enabling audio recording.
+  Entries carry
   `kind`, persist in `data.recordings`, and archive into `Record.recordings`.
   Playback proxies Live777 `/api/record/object/*` behind
   one-hour tickets (DASH players cannot send Authorization headers), streaming

@@ -75,8 +75,10 @@ async fn record_start(
     if !content_type.starts_with("application/json") {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
-    let audio_only = body["audio_only"].as_bool().unwrap_or(false)
-        && upstream.audio_only_available.load(Ordering::SeqCst);
+    let supported = upstream.audio_only_available.load(Ordering::SeqCst);
+    let audio = body["audio"].as_bool().unwrap_or(false) && supported;
+    let video = body["video"].as_bool().unwrap_or(false) && supported;
+    let audio_only = audio && !video;
     upstream.starts.lock().unwrap().push(stream.clone());
     upstream
         .start_modes
@@ -88,14 +90,17 @@ async fn record_start(
         "record_id": "1762842203",
         "record_dir": format!("{stream}/1762842203"),
         "mpd_path": format!("{stream}/1762842203/manifest.mpd"),
-        "audio_only": audio_only,
+        "audio": audio,
+        "video": video,
     }))
     .into_response()
 }
 
 async fn recorder_capabilities(State(upstream): State<RecorderUpstream>) -> Json<Value> {
+    let supported = upstream.audio_only_available.load(Ordering::SeqCst);
     Json(json!({
-        "audio_only": upstream.audio_only_available.load(Ordering::SeqCst),
+        "audio": supported,
+        "video": supported,
     }))
 }
 
