@@ -55,6 +55,7 @@ onUnmounted(stop)
     <div
       class="absolute inset-x-0 bottom-0 bg-emerald-500/80 transition-[height] duration-75"
       :style="{ height: `${level}%` }"
+      data-testid="mic-level"
     />
     <SvgMic class="relative z-10 h-3.5 w-3.5" />
   </div>

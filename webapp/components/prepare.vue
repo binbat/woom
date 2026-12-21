@@ -10,6 +10,7 @@ import {
 } from '../lib/storage'
 import { joinedMeetingNo, joinPassword, meetingJoined } from '../store/atoms'
 import DeviceBar from './device.vue'
+import MicTest from './mic-test.vue'
 import Player from './player/player.vue'
 import Loading from './svg/loading.vue'
 import useWhipClient from './use/whip'
@@ -77,7 +78,7 @@ onUnmounted(() => {
 
 <template>
   <div class="flex flex-col items-center gap-6 py-8 px-4">
-    <Player :stream="whip.stream" :muted="false" width="min(360px, 92vw)" :audio="whip.userStatus.audio" :video="whip.userStatus.video" :self="true" :screen="whip.userStatus.screen" :facing-mode="whip.cameraFacingMode" :name="displayName" />
+    <Player :stream="whip.stream" :muted="true" width="min(360px, 92vw)" :audio="whip.userStatus.audio" :video="whip.userStatus.video" :self="true" :screen="whip.userStatus.screen" :facing-mode="whip.cameraFacingMode" :name="displayName" />
 
     <label class="flex items-center gap-3 text-foreground">
       <span class="text-sm font-medium whitespace-nowrap">{{ t('your_name') }}</span>
@@ -103,6 +104,8 @@ onUnmounted(() => {
     <div class="panel flex items-center justify-center px-3 py-2">
       <DeviceBar :stream-id="localStreamId" />
     </div>
+
+    <MicTest :stream="whip.stream" :audio="whip.userStatus.audio" />
 
     <button class="btn-primary min-w-44 text-lg" data-testid="join-room" :disabled="loading" @click="join()">
       <Loading v-if="loading" />
