@@ -168,7 +168,6 @@ async function joinPublisher(
     { token, streamId, name }
   )
   await page.goto(new URL(`/${roomId}`, baseURL).href)
-  await page.getByTestId('join-meeting').click()
   await page.getByTestId('name-input').fill(name)
   await page.getByTestId('join-room').click()
   await page.getByTestId('hang-up').waitFor({ timeout: 30_000 })

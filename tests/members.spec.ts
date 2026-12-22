@@ -1,8 +1,13 @@
 import { expect, test } from '@playwright/test'
-import { createMeeting, joinMeetingFromWelcome, joinRoom } from './helper'
+import {
+  createMeeting,
+  joinMeetingFromWelcome,
+  joinRoom,
+  openSettings,
+} from './helper'
 
 // Member list panel and host management: the panel shows all participants
-// with their media state; the owner can mute everyone and remove someone.
+// with their media state; owner-only meeting settings live in Settings -> Meeting.
 test.describe('members panel and host controls', () => {
   test('panel lists participants with roles and media state', async ({
     browser,
@@ -24,6 +29,12 @@ test.describe('members panel and host controls', () => {
       await expect(alice.getByTestId('members-list')).toContainText('Bob')
       await expect(alice.getByTestId('member-owner-badge')).toHaveCount(1)
       await expect(alice.getByTestId('members-count')).toHaveText('2')
+      await expect(alice.getByTestId('asr-keywords-input')).toHaveCount(0)
+      await expect(alice.getByTestId('recording-controls')).toHaveCount(0)
+      await alice.getByTestId('members-close').click()
+
+      await openSettings(alice)
+      await alice.getByTestId('settings-tab-meeting').click()
       await expect(alice.getByTestId('asr-keywords-input')).toBeEnabled()
       await alice.getByTestId('asr-keywords-input').fill('WOOM, Live777, WOOM')
       const saved = alice.waitForResponse(
@@ -34,16 +45,24 @@ test.describe('members panel and host controls', () => {
       await alice.getByTestId('asr-keywords-save').click()
       expect((await saved).status()).toBe(204)
       await expect(alice.getByTestId('asr-keywords-save')).toBeEnabled()
-      await alice.getByTestId('members-close').click()
-      await alice.getByTestId('members-toggle').click()
+      await alice.getByTestId('settings-close').click()
+      await openSettings(alice)
+      await alice.getByTestId('settings-tab-meeting').click()
       await expect(alice.getByTestId('asr-keywords-input')).toHaveValue(
         'WOOM, Live777'
       )
+      await alice.getByTestId('settings-close').click()
+
+      await openSettings(bob)
+      await expect(bob.getByTestId('settings-tab-meeting')).toHaveCount(0)
+      await bob.getByTestId('settings-close').click()
       await bob.getByTestId('members-toggle').click()
       await expect(bob.getByTestId('asr-keywords-input')).toHaveCount(0)
+      await expect(bob.getByTestId('recording-controls')).toHaveCount(0)
 
       // both published media by default: mic-on icons appear (may take a
       // moment until presence snapshots arrive)
+      await alice.getByTestId('members-toggle').click()
       await expect(alice.getByTestId('member-mic-on').first()).toBeVisible({
         timeout: 15_000,
       })

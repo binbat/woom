@@ -46,11 +46,11 @@ const formatTime = (secs: number) => formatDate(secs, true)
 </script>
 
 <template>
-  <div class="flex flex-col w-full h-full bg-surface border border-line rounded-2xl overflow-hidden max-md:border-0 max-md:rounded-none" data-testid="chat-dialog">
-    <div class="flex items-center justify-between px-4 py-2 border-b border-line md:py-3">
+  <div class="flex flex-col w-full h-full bg-surface border border-line rounded-2xl overflow-hidden max-lg:border-0 max-lg:rounded-none" data-testid="chat-dialog">
+    <div class="flex items-center justify-between px-4 py-2 border-b border-line lg:py-3">
       <h3 class="text-sm font-semibold text-foreground">{{ t('chat') }}</h3>
       <button
-        class="inline-grid place-items-center w-11 h-11 rounded-lg bg-transparent text-muted transition-colors hover:bg-control-hover hover:text-heading md:w-8 md:h-8"
+        class="inline-grid place-items-center w-11 h-11 rounded-lg bg-transparent text-muted transition-colors hover:bg-control-hover hover:text-heading lg:w-8 lg:h-8"
         :aria-label="t('close_chat')"
         data-testid="chat-close"
         @click="emit('close')"

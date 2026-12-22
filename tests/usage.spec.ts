@@ -11,7 +11,7 @@ test('meeting owner sees model consumption units in completed history, outside t
     headers: { Authorization: `Bearer ${await getApiToken(page)}` },
   })
   expect(ended.ok()).toBe(true)
-  await page.goto(`/${roomId}`)
+  await page.goto(`/${roomId}/records`)
   await expect(page.getByTestId('record-item')).toHaveCount(1)
   await page.getByTestId('record-expand').click()
   await page.route(`**/room/${roomId}/usage?*`, route =>

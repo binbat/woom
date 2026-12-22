@@ -20,11 +20,9 @@ export async function createMeeting(page: Page): Promise<string> {
   return roomId
 }
 
-// Join from the welcome page with the meeting id pre-filled from the URL
+// Join directly via the meeting URL (lands on the pre-join screen)
 export async function joinMeetingFromWelcome(page: Page, roomId: string) {
   await page.goto(`/${roomId}`)
-  await expect(page.getByTestId('meeting-id-input')).toHaveValue(roomId)
-  await page.getByTestId('join-meeting').click()
   await expect(page.getByTestId('join-room')).toBeVisible()
 }
 

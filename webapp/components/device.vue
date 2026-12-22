@@ -1,24 +1,13 @@
 <script setup lang="ts">
+import copy from 'copy-to-clipboard'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import {
-  ApiError,
-  startAudioRecording,
-  startMinutesRecording,
-  startRecording,
-  stopAudioRecording,
-  stopMinutesRecording,
-  stopRecording,
-} from '../lib/api'
 import { Device, deviceNone, deviceScreen } from '../lib/device'
 import { errorText, t } from '../lib/i18n'
 import { getStorageUserId } from '../lib/storage'
 import { isMobile, isScreenShareSupported } from '../lib/util'
 import {
-  audioRecordingAt,
   deviceSpeaker,
   meetingId,
-  minutesRecordingAt,
-  recordingAt,
   roomInfo,
   speakerStatus,
 } from '../store/atoms'
@@ -29,8 +18,9 @@ import SvgAudio from './svg/audio.vue'
 import SvgBackground from './svg/background.vue'
 import SvgBackgroundCancel from './svg/background-cancel.vue'
 import SvgClose from './svg/close.vue'
+import SvgCopy from './svg/copy.vue'
+import SvgDone from './svg/done.vue'
 import Loading from './svg/loading.vue'
-import SvgMinutes from './svg/minutes.vue'
 import SvgMore from './svg/more.vue'
 import SvgPresentToAll from './svg/present.vue'
 import SvgPresentCancel from './svg/present-cancel.vue'
@@ -40,7 +30,49 @@ import SvgSwitchCamera from './svg/switch-camera.vue'
 import SvgVideo from './svg/video.vue'
 import useWhipClient from './use/whip'
 
-const props = defineProps<{ streamId: string }>()
+const props = defineProps<{
+  streamId: string
+  prejoin?: boolean
+}>()
+
+const emit = defineEmits<{
+  mediaState: [
+    state: {
+      initializing: boolean
+      videoDenied: boolean
+      audioDenied: boolean
+    },
+  ]
+}>()
+
+const mediaInitializing = ref(true)
+const videoDenied = ref(false)
+const audioDenied = ref(false)
+const copiedLink = ref(false)
+let copyTimer: number | undefined
+
+const isNotAllowed = (e: unknown) =>
+  e instanceof DOMException && e.name === 'NotAllowedError'
+
+const onCopyMeetingLink = () => {
+  copy(`${location.origin}/${meetingId.value}`)
+  copiedLink.value = true
+  if (copyTimer !== undefined) window.clearTimeout(copyTimer)
+  copyTimer = window.setTimeout(() => {
+    copyTimer = undefined
+    copiedLink.value = false
+  }, 1500)
+}
+
+const compactMedia = window.matchMedia(
+  props.prejoin
+    ? '(max-width: 767px), (max-width: 1023px) and (max-height: 700px)'
+    : '(max-width: 1023px)'
+)
+const compact = ref(compactMedia.matches)
+const updateCompact = () => {
+  compact.value = compactMedia.matches
+}
 
 function toDevice(info: MediaDeviceInfo): Device {
   const deviceId = info.deviceId
@@ -95,46 +127,6 @@ const mobileActionsOpen = ref(false)
 const moreErrorHost = ref<HTMLElement | null>(null)
 
 const localUserId = getStorageUserId()
-const recordLoading = ref<'audio' | 'video' | 'minutes' | null>(null)
-const isOwner = computed(() => roomInfo.value.owner === localUserId)
-
-const toggleRecording = async (mode: 'audio' | 'video' | 'minutes') => {
-  if (recordLoading.value) return
-  recordLoading.value = mode
-  deviceError.value = ''
-  try {
-    const active =
-      mode === 'audio'
-        ? audioRecordingAt.value
-        : mode === 'minutes'
-          ? minutesRecordingAt.value
-          : recordingAt.value
-    if (active) {
-      if (mode === 'audio') await stopAudioRecording(meetingId.value)
-      else if (mode === 'minutes') await stopMinutesRecording(meetingId.value)
-      else await stopRecording(meetingId.value)
-    } else {
-      if (mode === 'audio') await startAudioRecording(meetingId.value)
-      else if (mode === 'minutes') await startMinutesRecording(meetingId.value)
-      else await startRecording(meetingId.value)
-    }
-  } catch (e) {
-    deviceError.value =
-      e instanceof ApiError && e.status === 503
-        ? t(
-            mode === 'minutes' ? 'minutes_unavailable' : 'recording_unavailable'
-          )
-        : e instanceof Error
-          ? e.message
-          : String(e)
-  } finally {
-    recordLoading.value = null
-  }
-}
-
-const toggleRecord = () => toggleRecording('video')
-const toggleAudioRecord = () => toggleRecording('audio')
-const toggleMinutesRecord = () => toggleRecording('minutes')
 
 const permissionsQuery = async () =>
   (
@@ -151,9 +143,13 @@ const permissionsQuery = async () =>
     // Safari: microphone, camera
     if (status.name === 'audio_capture' || status.name === 'microphone') {
       permissionAudio.value = status.state
+      if (status.state === 'denied') audioDenied.value = true
+      else if (status.state === 'granted') audioDenied.value = false
     }
     if (status.name === 'video_capture' || status.name === 'camera') {
       permissionVideo.value = status.state
+      if (status.state === 'denied') videoDenied.value = true
+      else if (status.state === 'granted') videoDenied.value = false
     }
   })
 
@@ -168,20 +164,26 @@ const probeMedia = async (constraints: MediaStreamConstraints) => {
   })
 }
 
-const updateDeviceList = async () => {
+const updateDeviceList = async (skipProbe = false) => {
   try {
-    try {
-      await probeMedia({ audio: true, video: true })
-    } catch {
+    if (!skipProbe) {
       try {
-        await probeMedia({ audio: true })
+        await probeMedia({ audio: true, video: true })
+        audioDenied.value = false
+        videoDenied.value = false
       } catch {
-        /* permission denied */
-      }
-      try {
-        await probeMedia({ video: true })
-      } catch {
-        /* permission denied */
+        try {
+          await probeMedia({ audio: true })
+          audioDenied.value = false
+        } catch (e) {
+          if (isNotAllowed(e)) audioDenied.value = true
+        }
+        try {
+          await probeMedia({ video: true })
+          videoDenied.value = false
+        } catch (e) {
+          if (isNotAllowed(e)) videoDenied.value = true
+        }
       }
     }
 
@@ -221,35 +223,74 @@ const updateDeviceList = async () => {
   }
 }
 
-const init = async () => {
-  try {
-    await probeMedia({ video: true, audio: true })
-    await permissionsQuery()
-  } catch {
-    try {
-      await probeMedia({ audio: true })
-      await permissionsQuery()
-    } catch {
-      /* permission denied */
-    }
-    try {
-      await probeMedia({ video: true })
-      await permissionsQuery()
-    } catch {
-      /* permission denied */
-    }
-  }
-  await updateDeviceList()
+const handleDeviceChange = () => {
+  void updateDeviceList()
 }
 
+const init = async () => {
+  mediaInitializing.value = true
+  try {
+    try {
+      await probeMedia({ video: true, audio: true })
+      audioDenied.value = false
+      videoDenied.value = false
+      await permissionsQuery()
+    } catch {
+      try {
+        await probeMedia({ audio: true })
+        audioDenied.value = false
+        await permissionsQuery()
+      } catch (e) {
+        if (isNotAllowed(e)) audioDenied.value = true
+      }
+      try {
+        await probeMedia({ video: true })
+        videoDenied.value = false
+        await permissionsQuery()
+      } catch (e) {
+        if (isNotAllowed(e)) videoDenied.value = true
+      }
+    }
+    await updateDeviceList(true)
+  } finally {
+    mediaInitializing.value = false
+  }
+}
+
+watch(
+  [
+    mediaInitializing,
+    videoDenied,
+    audioDenied,
+    permissionVideo,
+    permissionAudio,
+  ],
+  () => {
+    emit('mediaState', {
+      initializing: mediaInitializing.value,
+      videoDenied: videoDenied.value || permissionVideo.value === 'denied',
+      audioDenied: audioDenied.value || permissionAudio.value === 'denied',
+    })
+  },
+  { immediate: true }
+)
+
+defineExpose({
+  retryPermissions: init,
+})
+
 onMounted(() => {
+  updateCompact()
+  compactMedia.addEventListener('change', updateCompact)
   void init()
-  navigator.mediaDevices.addEventListener('devicechange', updateDeviceList)
+  navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange)
 })
 
 onUnmounted(() => {
+  compactMedia.removeEventListener('change', updateCompact)
   clearDeviceErrorTimer()
-  navigator.mediaDevices.removeEventListener('devicechange', updateDeviceList)
+  if (copyTimer !== undefined) window.clearTimeout(copyTimer)
+  navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange)
 })
 
 const onChangedDeviceSpeaker = async (current: string) => {
@@ -266,7 +307,9 @@ const onChangedDeviceAudio = async (current: string) => {
   deviceError.value = ''
   try {
     await whip.value.setCurrentDeviceAudio(current)
+    audioDenied.value = false
   } catch (e) {
+    if (isNotAllowed(e)) audioDenied.value = true
     reportDeviceError(e)
   } finally {
     loadingAudio.value = false
@@ -281,7 +324,9 @@ const onChangedDeviceVideo = async (
   deviceError.value = ''
   try {
     await whip.value.setCurrentDeviceVideo(current, constraints)
+    videoDenied.value = false
   } catch (e) {
+    if (isNotAllowed(e)) videoDenied.value = true
     reportDeviceError(e)
   } finally {
     loadingVideo.value = false
@@ -380,7 +425,9 @@ const onToggleAudio = async () => {
   deviceError.value = ''
   try {
     await whip.value.toggleEnableAudio()
+    if (whip.value.userStatus.audio) audioDenied.value = false
   } catch (e) {
+    if (isNotAllowed(e)) audioDenied.value = true
     reportDeviceError(e)
   } finally {
     loadingAudio.value = false
@@ -392,7 +439,9 @@ const onToggleVideo = async () => {
   deviceError.value = ''
   try {
     await whip.value.toggleEnableVideo()
+    if (whip.value.userStatus.video) videoDenied.value = false
   } catch (e) {
+    if (isNotAllowed(e)) videoDenied.value = true
     reportDeviceError(e)
   } finally {
     loadingVideo.value = false
@@ -415,8 +464,8 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center justify-center gap-2 max-md:contents">
-    <div class="control-group max-md:hidden">
+  <div :class="compact ? 'contents' : 'flex flex-nowrap items-center justify-center gap-2'">
+    <div class="control-group" :class="{ hidden: compact }">
       <button class="icon-btn" :aria-label="t('toggle_speaker')" data-testid="toggle-speaker" :disabled="loadingSpeaker" @click="onToggleSpeaker">
         <Loading v-if="loadingSpeaker" />
         <SvgSpeaker v-else />
@@ -424,7 +473,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
       <div class="relative w-0 h-10 pointer-events-none">
         <div v-if="!speakerStatus" class="absolute -left-9 top-1/2 w-8 h-0.5 bg-rose-500 rounded-full rotate-45"></div>
       </div>
-      <div class="relative grid place-items-center w-4 h-10 max-md:hidden">
+      <div class="relative grid place-items-center w-4 h-10" :class="{ hidden: compact }">
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="deviceSpeaker"
@@ -438,7 +487,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
       </div>
     </div>
 
-    <div class="control-group max-md:border-0 max-md:bg-transparent max-md:p-0">
+    <div class="control-group" :class="{ 'border-0 bg-transparent p-0': compact }">
       <button class="icon-btn" :aria-label="t('toggle_microphone')" data-testid="toggle-audio" :disabled="loadingAudio" @click="onToggleAudio">
         <Loading v-if="loadingAudio" />
         <SvgAudio v-else />
@@ -447,7 +496,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         <div v-if="permissionAudio !== 'granted'" class="absolute -left-4 top-0.5 w-1.5 h-1.5 bg-orange-500 rounded-full"></div>
         <div v-if="!whip.userStatus.audio" class="absolute -left-9 top-1/2 w-8 h-0.5 bg-rose-500 rounded-full rotate-45"></div>
       </div>
-      <div class="relative grid place-items-center w-4 h-10 max-md:hidden">
+      <div class="relative grid place-items-center w-4 h-10" :class="{ hidden: compact }">
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="whip.currentDeviceAudio"
@@ -461,7 +510,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
       </div>
     </div>
 
-    <div class="control-group max-md:border-0 max-md:bg-transparent max-md:p-0">
+    <div class="control-group" :class="{ 'border-0 bg-transparent p-0': compact }">
       <button class="icon-btn" :aria-label="t('toggle_camera')" data-testid="toggle-video" :data-active="whip.userStatus.video ? 'true' : 'false'" :disabled="loadingVideo || whip.videoUnavailable" @click="onToggleVideo">
         <Loading v-if="loadingVideo" />
         <SvgVideo v-else />
@@ -470,7 +519,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         <div v-if="permissionVideo !== 'granted'" class="absolute -left-4 top-0.5 w-1.5 h-1.5 bg-orange-500 rounded-full"></div>
         <div v-if="!whip.userStatus.video" class="absolute -left-9 top-1/2 w-8 h-0.5 bg-rose-500 rounded-full rotate-45"></div>
       </div>
-      <div class="relative grid place-items-center w-4 h-10 max-md:hidden">
+      <div class="relative grid place-items-center w-4 h-10" :class="{ hidden: compact }">
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="whip.currentDeviceVideo"
@@ -482,12 +531,12 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         </select>
         <span class="pointer-events-none text-muted text-xs">&#9662;</span>
       </div>
-      <button v-if="showCameraSwitch" class="icon-btn max-md:hidden" :aria-label="t('switch_camera')" data-testid="switch-camera" :disabled="loadingVideo" @click="onSwitchCamera">
+      <button v-if="showCameraSwitch" class="icon-btn" :class="{ hidden: compact }" :aria-label="t('switch_camera')" data-testid="switch-camera" :disabled="loadingVideo" @click="onSwitchCamera">
         <SvgSwitchCamera />
       </button>
     </div>
 
-    <div class="control-group max-md:hidden">
+    <div class="control-group" :class="{ hidden: compact }">
       <button class="icon-btn" :aria-label="t('toggle_virtual_background')" :aria-pressed="virtualBackgroundEnabled" data-testid="toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video || whip.userStatus.screen" @click="onToggleBackground">
         <Loading v-if="loadingBackground" />
         <SvgBackgroundCancel v-else-if="virtualBackgroundEnabled" />
@@ -495,7 +544,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
       </button>
     </div>
 
-    <div v-if="!setting.screenShareButtonShowed" class="control-group max-md:hidden">
+    <div v-if="!setting.screenShareButtonShowed" class="control-group" :class="{ hidden: compact }">
       <button
         class="icon-btn"
         data-testid="toggle-screen"
@@ -507,7 +556,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         <SvgPresentCancel v-else-if="whip.userStatus.screen" />
         <SvgPresentToAll v-else />
       </button>
-      <div class="relative grid place-items-center w-4 h-10 max-md:hidden">
+      <div class="relative grid place-items-center w-4 h-10" :class="{ hidden: compact }">
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="setting.screenShareResolution"
@@ -521,52 +570,13 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
       </div>
     </div>
 
-    <div v-if="isOwner" class="control-group max-md:hidden">
-      <button
-        class="icon-btn"
-        :class="minutesRecordingAt ? 'text-rose-400' : ''"
-        :aria-label="t('toggle_minutes_recording')"
-        data-testid="toggle-minutes-record"
-        :data-active="minutesRecordingAt ? 'true' : 'false'"
-        :disabled="recordLoading !== null"
-        @click="toggleMinutesRecord"
-      >
-        <Loading v-if="recordLoading === 'minutes'" />
-        <SvgMinutes v-else />
-      </button>
-      <button
-        class="icon-btn"
-        :class="audioRecordingAt ? 'text-rose-400' : ''"
-        :aria-label="t('toggle_audio_recording')"
-        data-testid="toggle-audio-record"
-        :data-active="audioRecordingAt ? 'true' : 'false'"
-        :disabled="recordLoading !== null"
-        @click="toggleAudioRecord"
-      >
-        <Loading v-if="recordLoading === 'audio'" />
-        <SvgAudio v-else />
-      </button>
-      <button
-        class="icon-btn"
-        :class="recordingAt ? 'text-rose-400' : ''"
-        :aria-label="t('toggle_recording')"
-        data-testid="toggle-record"
-        :data-active="recordingAt ? 'true' : 'false'"
-        :disabled="recordLoading !== null"
-        @click="toggleRecord"
-      >
-        <Loading v-if="recordLoading === 'video'" />
-        <svg v-else class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8" /></svg>
-      </button>
-    </div>
-
-    <div class="control-group max-md:hidden">
+    <div class="control-group" :class="{ hidden: compact }">
       <button class="icon-btn" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true">
         <SvgSetting />
       </button>
     </div>
 
-    <button class="icon-btn max-md:order-5 md:hidden" :aria-label="t('more_options')" data-testid="more-toggle" @click="mobileActionsOpen = true">
+    <button class="icon-btn" :class="compact ? 'order-5' : 'hidden'" :aria-label="t('more_options')" data-testid="more-toggle" @click="mobileActionsOpen = true">
       <SvgMore />
     </button>
 
@@ -578,6 +588,12 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         </button>
       </div>
       <div class="grid gap-1 overflow-y-auto p-3">
+        <button v-if="!props.prejoin && meetingId" class="meeting-menu-item" data-testid="mobile-copy-meeting-link" @click="onCopyMeetingLink">
+          <SvgDone v-if="copiedLink" class="text-success" />
+          <SvgCopy v-else />
+          <span class="flex-1">{{ t('copy_meeting_link') }}</span>
+          <code class="font-mono text-xs text-muted">{{ copiedLink ? t('copied') : meetingId }}</code>
+        </button>
         <button class="meeting-menu-item" data-testid="mobile-toggle-speaker" :disabled="loadingSpeaker" @click="onToggleSpeaker">
           <Loading v-if="loadingSpeaker" />
           <SvgSpeaker v-else />
@@ -601,21 +617,6 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           <SvgPresentToAll v-else />
           <span class="flex-1">{{ whip.userStatus.screen ? t('stop_sharing') : t('share_screen') }}</span>
         </button>
-        <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-minutes-record" :data-active="minutesRecordingAt ? 'true' : 'false'" :disabled="recordLoading !== null" @click="toggleMinutesRecord()">
-          <Loading v-if="recordLoading === 'minutes'" />
-          <SvgMinutes v-else :class="minutesRecordingAt ? 'text-rose-400' : ''" />
-          <span class="flex-1">{{ minutesRecordingAt ? t('stop_minutes_recording') : t('record_minutes') }}</span>
-        </button>
-        <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-audio-record" :data-active="audioRecordingAt ? 'true' : 'false'" :disabled="recordLoading !== null" @click="toggleAudioRecord()">
-          <Loading v-if="recordLoading === 'audio'" />
-          <SvgAudio v-else :class="audioRecordingAt ? 'text-rose-400' : ''" />
-          <span class="flex-1">{{ audioRecordingAt ? t('stop_audio_recording') : t('record_audio') }}</span>
-        </button>
-        <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-record" :data-active="recordingAt ? 'true' : 'false'" :disabled="recordLoading !== null" @click="toggleRecord()">
-          <Loading v-if="recordLoading === 'video'" />
-          <svg v-else class="h-5 w-5" :class="recordingAt ? 'text-rose-400' : ''" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8" /></svg>
-          <span class="flex-1">{{ recordingAt ? t('stop_recording') : t('record') }}</span>
-        </button>
         <button class="meeting-menu-item" data-testid="mobile-settings-toggle" @click="mobileActionsOpen = false; isSetting = true">
           <SvgSetting />
           <span class="flex-1">{{ t('settings') }}</span>
@@ -638,7 +639,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           <span class="min-w-0 leading-snug">{{ errorText(deviceError) }}</span>
           <button
             type="button"
-            class="inline-grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-transparent text-muted transition-colors hover:bg-control-hover hover:text-heading md:h-7 md:w-7"
+            class="inline-grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-transparent text-muted transition-colors hover:bg-control-hover hover:text-heading lg:h-7 lg:w-7"
             :aria-label="t('close_error')"
             data-testid="device-error-dismiss"
             @click="deviceError = ''"

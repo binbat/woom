@@ -2,7 +2,13 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer, type Server } from 'node:http'
 import { expect, type Page, test } from '@playwright/test'
-import { adminSignIn, createMeeting, getStreamId, joinRoom } from './helper'
+import {
+  adminSignIn,
+  createMeeting,
+  getStreamId,
+  joinRoom,
+  openSettings,
+} from './helper'
 
 // The DASH segmenter targets 10s segments; crossing one boundary guarantees
 // at least one complete segment in the finalized manifest.
@@ -29,12 +35,19 @@ async function waitForManifest(page: Page, streamId: string): Promise<string> {
   return mpdPath
 }
 
+async function openRecordingControls(page: Page) {
+  await openSettings(page)
+  await page.getByTestId('settings-tab-meeting').click()
+  await expect(page.getByTestId('recording-controls')).toBeVisible()
+}
+
 test('owner records a meeting and plays the recording back', async ({
   page,
 }) => {
   const roomId = await createMeeting(page)
   await joinRoom(page, 'Recorder')
   const streamId = await getStreamId(page)
+  await openRecordingControls(page)
 
   // owner-only toggle; REC indicator visible while recording
   await page.getByTestId('toggle-record').click()
@@ -42,12 +55,13 @@ test('owner records a meeting and plays the recording back', async ({
   await page.waitForTimeout(SEGMENT_WAIT_MS)
   await page.getByTestId('toggle-record').click()
   await expect(page.getByTestId('recording-indicator')).toBeHidden()
+  await page.getByTestId('settings-close').click()
 
   // leaving (last participant) archives the meeting with its recordings
   await page.getByTestId('hang-up').click()
   const mpdPath = await waitForManifest(page, streamId)
 
-  await page.goto(`/${roomId}`)
+  await page.goto(`/${roomId}/records`)
   await expect(page.getByTestId('record-item')).toHaveCount(1)
   await page.getByTestId('record-expand').click()
   const recordings = page.getByTestId('record-recordings')
@@ -101,6 +115,7 @@ test('owner records audio without a video track and plays it back', async ({
   const roomId = await createMeeting(page)
   await joinRoom(page, 'Audio recorder')
   const streamId = await getStreamId(page)
+  await openRecordingControls(page)
 
   await page.getByTestId('toggle-audio-record').click()
   await expect(page.getByTestId('audio-recording-indicator')).toBeVisible()
@@ -108,6 +123,7 @@ test('owner records audio without a video track and plays it back', async ({
   await page.waitForTimeout(SEGMENT_WAIT_MS)
   await page.getByTestId('toggle-audio-record').click()
   await expect(page.getByTestId('audio-recording-indicator')).toBeHidden()
+  await page.getByTestId('settings-close').click()
   await page.getByTestId('hang-up').click()
   const mpdPath = await waitForManifest(page, streamId)
 
@@ -119,7 +135,7 @@ test('owner records audio without a video track and plays it back', async ({
   expect(manifestText).toContain('contentType="audio"')
   expect(manifestText).not.toContain('contentType="video"')
 
-  await page.goto(`/${roomId}`)
+  await page.goto(`/${roomId}/records`)
   await page.getByTestId('record-expand').click()
   await expect(page.getByTestId('record-recording-kind')).toHaveText('Audio')
   await page.getByTestId('record-play').click()
@@ -230,6 +246,7 @@ test.describe('AI minutes audio', () => {
     const roomId = await createMeeting(page)
     await joinRoom(page, 'Minutes recorder')
     const streamId = await getStreamId(page)
+    await openRecordingControls(page)
 
     await page.getByTestId('toggle-minutes-record').click()
     await expect(page.getByTestId('minutes-recording-indicator')).toBeVisible()
@@ -245,8 +262,9 @@ test.describe('AI minutes audio', () => {
     expect(entries.length).toBeGreaterThan(0)
     const mpdPath = entries[0].mpd_path
 
+    await page.getByTestId('settings-close').click()
     await page.getByTestId('hang-up').click()
-    await page.goto(`/${roomId}`)
+    await page.goto(`/${roomId}/records`)
     await page.getByTestId('record-expand').click()
     await expect(page.getByTestId('record-audio-transcript')).toContainText(
       'E2E transcribed meeting audio',

@@ -1,4 +1,5 @@
 :root {
+  font-size: 16px;
   color-scheme: dark;
   --page-background: #0a0f1e;
   --page-glow-primary: rgba(67, 56, 202, 0.28);
@@ -17,6 +18,18 @@
   --color-danger: #fda4af;
   --color-success: #34d399;
   --color-warning: #fbbf24;
+}
+
+@media (min-width: 1920px) {
+  :root {
+    font-size: calc(4px + 0.625vw);
+  }
+}
+
+@media (min-width: 2560px) {
+  :root {
+    font-size: clamp(20px, calc(12px + 0.3125vw), 24px);
+  }
 }
 
 :root[data-theme="light"] {

@@ -51,7 +51,7 @@ test.describe('meeting records', () => {
     const ended = await request.post(`/room/${roomId}/end`, { headers })
     expect(ended.ok()).toBe(true)
 
-    await page.goto(`/${roomId}`)
+    await page.goto(`/${roomId}/records`)
     await expect(page.getByTestId('records-section')).toBeVisible()
     await expect(page.getByTestId('record-item')).toHaveCount(1)
 
@@ -114,8 +114,8 @@ test.describe('meeting records', () => {
       const ended = await request.post(`/room/${roomId}/end`, { headers })
       expect(ended.ok()).toBe(true)
 
-      // Bob revisits the room with his own credentials: no fetch, no section
-      await bob.reload({ waitUntil: 'networkidle' })
+      // Bob revisits the room records with his own credentials: no fetch, no section
+      await bob.goto(`/${roomId}/records`, { waitUntil: 'networkidle' })
       await expect(bob.getByTestId('records-section')).toHaveCount(0)
       expect(recordsRequests).toBe(0)
     } finally {
