@@ -61,6 +61,9 @@ interface PublishSession {
   client: WHIPClient
   pc: RTCPeerConnection
   onStateChange: () => void
+  aborted: boolean
+  abort: () => void
+  abortedPromise: Promise<never>
   publish?: Promise<void>
   cleanup?: Promise<void>
   rtpLogged?: boolean
@@ -360,12 +363,25 @@ class WHIPContext extends Context {
 
   private createSession(generation: number, mode: PublishMode): PublishSession {
     const pc = new RTCPeerConnection()
+    let rejectAborted: ((reason?: unknown) => void) | undefined
+    const abortedPromise = new Promise<never>((_resolve, reject) => {
+      rejectAborted = reject
+    })
+    // Prevent unhandled rejection when a session is retired before any wrapper awaits it.
+    abortedPromise.catch(() => {})
     const session: PublishSession = {
       generation,
       mode,
       client: new WHIPClient(),
       pc,
       onStateChange: () => {},
+      aborted: false,
+      abort: () => {
+        if (session.aborted) return
+        session.aborted = true
+        rejectAborted?.(new DOMException('Publish aborted', 'AbortError'))
+      },
+      abortedPromise,
     }
     session.onStateChange = () => {
       if (
@@ -391,6 +407,7 @@ class WHIPContext extends Context {
     if (session.cleanup) return session.cleanup
     session.cleanup = (async () => {
       const { client, pc } = session
+      session.abort()
       pc.removeEventListener('connectionstatechange', session.onStateChange)
       pc.onconnectionstatechange = null
       pc.onicecandidate = null
@@ -443,13 +460,29 @@ class WHIPContext extends Context {
       }
       // whip-whep applies the offer after the POST provides ICE servers. Mark
       // failures at the browser API call so signaling errors can still retry.
+      // Chromium can leave createOffer/SDP promises pending forever if pc.close()
+      // runs while they are in flight; racing with session.abortedPromise keeps
+      // retireSession() from deadlocking when a video track triggers restart().
+      const raceWithAbort = <T>(promise: Promise<T>): Promise<T> => {
+        if (session.aborted) {
+          promise.catch(() => {})
+          return Promise.reject(
+            new DOMException('Publish aborted', 'AbortError')
+          )
+        }
+        promise.catch(() => {})
+        return Promise.race([promise, session.abortedPromise])
+      }
       const createOffer = pc.createOffer.bind(pc)
       const setLocalDescription = pc.setLocalDescription.bind(pc)
       const setRemoteDescription = pc.setRemoteDescription.bind(pc)
       Object.assign(pc, {
         async createOffer(options?: RTCOfferOptions) {
           phase.value = 'createOffer'
-          const offer = await createOffer(options)
+          const offer = await raceWithAbort(createOffer(options))
+          if (session.aborted) {
+            throw new DOMException('Publish aborted', 'AbortError')
+          }
           offerSdp = offer.sdp
           phase.value = 'whip_request'
           return offer
@@ -458,12 +491,12 @@ class WHIPContext extends Context {
           description?: RTCLocalSessionDescriptionInit
         ) {
           phase.value = 'setLocalDescription'
-          await setLocalDescription(description)
+          await raceWithAbort(setLocalDescription(description))
           phase.value = 'whip_response_processing'
         },
         async setRemoteDescription(description: RTCSessionDescriptionInit) {
           phase.value = 'setRemoteDescription'
-          await setRemoteDescription(description)
+          await raceWithAbort(setRemoteDescription(description))
           phase.value = undefined
         },
       })
