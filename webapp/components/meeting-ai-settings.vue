@@ -9,7 +9,7 @@ import {
   setMeetingAi,
 } from '../lib/api'
 import { errorText, t } from '../lib/i18n'
-import { getStorageStream } from '../lib/storage'
+import { getStorageUserId } from '../lib/storage'
 import {
   joinedMeetingNo,
   meetingAi,
@@ -26,7 +26,7 @@ const baseline = ref(JSON.stringify(defaultAiSelection()))
 const busy = ref(false)
 const error = ref<unknown>('')
 const saved = ref(false)
-const owner = computed(() => roomInfo.value.owner === getStorageStream())
+const owner = computed(() => roomInfo.value.owner === getStorageUserId())
 const dirty = computed(() => JSON.stringify(draft.value) !== baseline.value)
 // meetingAi/meetingAiVersion are maintained by the room snapshot stream
 // (layout.vue); this panel only reads them. The authoritative refresh path

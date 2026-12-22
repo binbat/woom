@@ -14,10 +14,45 @@ use crate::{
 pub(crate) struct MediaSession {
     pub user_id: String,
     pub stream_id: String,
+    pub owner_stream_id: String,
     pub kind: String,
     pub room_id: String,
     pub meeting_no: String,
     pub resource: String,
+}
+
+fn strip_client_query(uri: &axum::http::Uri) -> (String, Option<String>) {
+    let raw = uri.path_and_query().map(|v| v.as_str()).unwrap_or("/");
+    if uri.query().is_none() {
+        return (raw.to_string(), None);
+    }
+    let Ok(url) = reqwest::Url::parse(&format!("http://woom.local{raw}")) else {
+        return (raw.to_string(), None);
+    };
+    let mut client = None;
+    let mut kept = Vec::new();
+    for (key, value) in url.query_pairs() {
+        if key == "client" && !value.is_empty() {
+            client = Some(value.into_owned());
+        } else {
+            kept.push((key.into_owned(), value.into_owned()));
+        }
+    }
+    let mut resource = url.path().to_string();
+    if !kept.is_empty() {
+        let mut serializer = reqwest::Url::parse("http://woom.local/").unwrap();
+        {
+            let mut pairs = serializer.query_pairs_mut();
+            for (key, value) in kept {
+                pairs.append_pair(&key, &value);
+            }
+        }
+        if let Some(query) = serializer.query() {
+            resource.push('?');
+            resource.push_str(query);
+        }
+    }
+    (resource, client)
 }
 
 #[derive(Debug)]
@@ -156,6 +191,19 @@ async fn register_media_session(
     {
         return Err(Box::new(session));
     }
+    if !session.owner_stream_id.is_empty()
+        && !state
+            .store
+            .owns_stream(
+                &session.room_id,
+                &session.meeting_no,
+                &session.user_id,
+                &session.owner_stream_id,
+            )
+            .await
+    {
+        return Err(Box::new(session));
+    }
 
     let mut replaced = Vec::new();
     let mut sessions = state.media_sessions.lock().await;
@@ -164,6 +212,7 @@ async fn register_media_session(
             && existing.room_id == session.room_id
             && existing.user_id == session.user_id
             && existing.stream_id == session.stream_id
+            && existing.owner_stream_id == session.owner_stream_id
             && existing.kind == session.kind;
         if replace {
             replaced.push(existing.clone());
@@ -178,11 +227,13 @@ pub(crate) async fn take_media_sessions(
     state: &AppState,
     room_id: &str,
     user_id: Option<&str>,
+    owner_stream_id: Option<&str>,
 ) -> Vec<MediaSession> {
     let mut removed = Vec::new();
     state.media_sessions.lock().await.retain(|_, session| {
-        let matches =
-            session.room_id == room_id && user_id.is_none_or(|user_id| session.user_id == user_id);
+        let matches = session.room_id == room_id
+            && user_id.is_none_or(|user_id| session.user_id == user_id)
+            && owner_stream_id.is_none_or(|sid| session.owner_stream_id == sid);
         if matches {
             removed.push(session.clone());
         }
@@ -203,10 +254,23 @@ pub(crate) async fn take_invalid_media_sessions(state: &AppState) -> Vec<MediaSe
     let mut removed = Vec::new();
     for (path, session) in existing {
         let grant = authorize(state, &session.kind, &session.user_id, &session.stream_id).await;
-        if grant
+        let valid_grant = grant
             .as_ref()
-            .is_some_and(|grant| same_grant(&session, grant))
-        {
+            .is_some_and(|grant| same_grant(&session, grant));
+        let valid_owner = if valid_grant && !session.owner_stream_id.is_empty() {
+            state
+                .store
+                .owns_stream(
+                    &session.room_id,
+                    &session.meeting_no,
+                    &session.user_id,
+                    &session.owner_stream_id,
+                )
+                .await
+        } else {
+            valid_grant
+        };
+        if valid_grant && valid_owner {
             continue;
         }
         let mut sessions = state.media_sessions.lock().await;
@@ -254,10 +318,7 @@ pub async fn forward(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let resource = uri
-        .path_and_query()
-        .map(|value| value.as_str())
-        .unwrap_or("/");
+    let (upstream_resource, client_stream_id) = strip_client_query(&uri);
     let mut segments = uri.path().split('/').filter(|segment| !segment.is_empty());
     let Some(route_kind) = segments.next() else {
         return StatusCode::NOT_FOUND.into_response();
@@ -297,6 +358,35 @@ pub async fn forward(
     {
         return (StatusCode::FORBIDDEN, "media stream is not authorized").into_response();
     }
+    let owner_stream_id = if let Some(session) = existing_session.as_ref() {
+        if !session.owner_stream_id.is_empty()
+            && !state
+                .store
+                .owns_stream(
+                    &grant.room_id,
+                    &grant.meeting_no,
+                    &user.0,
+                    &session.owner_stream_id,
+                )
+                .await
+        {
+            return (StatusCode::FORBIDDEN, "media stream is not authorized").into_response();
+        }
+        session.owner_stream_id.clone()
+    } else if kind == "whip" {
+        stream_id.clone()
+    } else if let Some(client) = client_stream_id {
+        if !state
+            .store
+            .owns_stream(&grant.room_id, &grant.meeting_no, &user.0, &client)
+            .await
+        {
+            return (StatusCode::FORBIDDEN, "media stream is not authorized").into_response();
+        }
+        client
+    } else {
+        String::new()
+    };
     // Only events streams need this; user media streams auto-create on WHIP.
     if kind == "whep"
         && method == Method::POST
@@ -308,7 +398,7 @@ pub async fn forward(
     let url = format!(
         "{}{}",
         state.cfg.live777_url.trim_end_matches('/'),
-        resource
+        upstream_resource
     );
     let connection = connection_headers(&headers);
     let is_delete = method == Method::DELETE;
@@ -351,6 +441,7 @@ pub async fn forward(
                             MediaSession {
                                 user_id: user.0.clone(),
                                 stream_id: stream_id.clone(),
+                                owner_stream_id: owner_stream_id.clone(),
                                 kind: kind.clone(),
                                 room_id: grant.room_id.clone(),
                                 meeting_no: grant.meeting_no.clone(),
@@ -385,6 +476,8 @@ pub async fn forward(
                         session.user_id != user.0
                             || session.stream_id != stream_id
                             || session.kind != kind
+                            || (!owner_stream_id.is_empty()
+                                && session.owner_stream_id != owner_stream_id)
                     });
                 }
             }
@@ -459,6 +552,30 @@ mod tests {
         ));
         assert!(!stripped(&header::IF_MATCH, &connection, true));
         assert!(!stripped(&header::AUTHORIZATION, &connection, false));
+    }
+
+    #[test]
+    fn strip_client_query_removes_only_client_param() {
+        let uri: axum::http::Uri = "/whep/abc?client=tab-1".parse().unwrap();
+        assert_eq!(
+            strip_client_query(&uri),
+            ("/whep/abc".to_string(), Some("tab-1".to_string()))
+        );
+        let uri: axum::http::Uri = "/whep/abc?foo=1&client=tab-2&bar=x%20y".parse().unwrap();
+        assert_eq!(
+            strip_client_query(&uri),
+            (
+                "/whep/abc?foo=1&bar=x+y".to_string(),
+                Some("tab-2".to_string())
+            )
+        );
+        let uri: axum::http::Uri = "/whep/abc?foo=1".parse().unwrap();
+        assert_eq!(
+            strip_client_query(&uri),
+            ("/whep/abc?foo=1".to_string(), None)
+        );
+        let uri: axum::http::Uri = "/whip/abc".parse().unwrap();
+        assert_eq!(strip_client_query(&uri), ("/whip/abc".to_string(), None));
     }
 
     #[test]

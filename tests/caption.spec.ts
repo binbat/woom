@@ -1,5 +1,5 @@
 import { type APIRequestContext, expect, test } from '@playwright/test'
-import { createMeeting, getStreamId, joinRoom } from './helper'
+import { createMeeting, getUserId, joinRoom } from './helper'
 
 const CAPTION_TOKEN = 'e2e-caption-9f6c2a84d17b43e0a5c98f21e6d04b7a'
 
@@ -40,7 +40,7 @@ test.describe('live captions', () => {
     try {
       const roomId = await createMeeting(alice)
       await joinRoom(alice, 'Alice')
-      const aliceUserId = await getStreamId(alice)
+      const aliceUserId = await getUserId(alice)
       await alice.getByTestId('settings-toggle').click()
       await expect(
         alice.getByTestId('caption-auto-translate-toggle')
@@ -111,7 +111,7 @@ test.describe('live captions', () => {
   }) => {
     const roomId = await createMeeting(page)
     await joinRoom(page, 'Alice')
-    const userId = await getStreamId(page)
+    const userId = await getUserId(page)
     await page.getByTestId('settings-toggle').click()
     await page.getByTestId('caption-auto-translate-toggle').check()
     await page.getByTestId('caption-language-select').selectOption('en')
@@ -164,7 +164,7 @@ test.describe('live captions', () => {
   }) => {
     const roomId = await createMeeting(page)
     await joinRoom(page, 'Alice')
-    const userId = await getStreamId(page)
+    const userId = await getUserId(page)
     const start = Date.now() - 2000
     // Wait for actual delivery over either SSE or the cable before sending
     // the earlier sentence, so this always exercises reverse arrival order.
@@ -212,7 +212,7 @@ test.describe('live captions', () => {
     try {
       const roomId = await createMeeting(alice)
       await joinRoom(alice, 'Alice')
-      const userId = await getStreamId(alice)
+      const userId = await getUserId(alice)
 
       await expect(alice.getByTestId('caption-overlay')).toHaveCount(0)
 
@@ -295,7 +295,7 @@ test.describe('live captions', () => {
     try {
       const roomId = await createMeeting(alice)
       await joinRoom(alice, 'Alice')
-      const userId = await getStreamId(alice)
+      const userId = await getUserId(alice)
 
       // wrong bearer token
       let res = await postCaption(

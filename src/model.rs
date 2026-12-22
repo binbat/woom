@@ -87,13 +87,17 @@ pub struct Participant {
     pub role: Role,
     pub join_at: i64,
     pub leave_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub streams: Vec<String>,
 }
 
-/// Ephemeral per-user media state. This is signaling data with a TTL, not
+/// Ephemeral per-stream media state. This is signaling data with a TTL, not
 /// part of the durable room state.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Presence {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user_id: String,
     pub name: String,
     pub state: String,
     pub audio: bool,
@@ -141,6 +145,7 @@ pub struct Caption {
 #[serde(rename_all = "camelCase")]
 pub struct CaptionSpeaker {
     pub user_id: String,
+    pub stream_id: String,
     pub name: String,
 }
 

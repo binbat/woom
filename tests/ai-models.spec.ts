@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import {
   createMeeting,
   getApiToken,
-  getStreamId,
+  getUserId,
   joinMeetingFromWelcome,
   joinRoom,
   openSettings,
@@ -70,7 +70,7 @@ test('meeting records send the chosen generation model', async ({ page }) => {
     headers: { Authorization: `Bearer ${CAPTION_TOKEN}` },
     data: {
       id: 'model-selection-caption',
-      userId: await getStreamId(page),
+      userId: await getUserId(page),
       text: 'Discuss models',
       isFinal: true,
     },
@@ -131,6 +131,6 @@ test('opening AI options while creating a meeting keeps one owner identity', asy
   const response = await page.request.get(`/room/${room}`, {
     headers: { Authorization: `Bearer ${await getApiToken(page)}` },
   })
-  expect((await response.json()).owner).toBe(await getStreamId(page))
+  expect((await response.json()).owner).toBe(await getUserId(page))
   expect(logins).toBe(1)
 })

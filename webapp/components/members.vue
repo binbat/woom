@@ -9,7 +9,7 @@ import {
   setAsrKeywords,
 } from '../lib/api'
 import { errorText, t } from '../lib/i18n'
-import { getStorageStream } from '../lib/storage'
+import { getStorageUserId } from '../lib/storage'
 import { joinedMeetingNo, roomInfo, roomParticipants } from '../store/atoms'
 import MeetingAiSettings from './meeting-ai-settings.vue'
 import SvgAudio from './svg/audio.vue'
@@ -26,7 +26,7 @@ const emit = defineEmits<{
   close: []
 }>()
 
-const localUserId = getStorageStream()
+const localUserId = getStorageUserId()
 const actionError = ref<unknown>('')
 const keywords = ref('')
 const generatedKeywords = ref<string[]>([])
@@ -79,8 +79,17 @@ const activeParticipants = computed(() =>
 
 const isOwner = computed(() => roomInfo.value.owner === localUserId)
 
-const presenceOf = (p: Participant): Stream | undefined =>
-  props.streams[p.userId]
+const presenceOf = (p: Participant): Partial<Stream> | undefined => {
+  const entries = Object.entries(props.streams).filter(([id, s]) =>
+    s.userId ? s.userId === p.userId : id === p.userId
+  )
+  if (!entries.length) return undefined
+  return {
+    audio: entries.some(([, s]) => s.audio),
+    video: entries.some(([, s]) => s.video),
+    screen: entries.some(([, s]) => s.screen),
+  }
+}
 
 const onMuteAll = async () => {
   actionError.value = ''

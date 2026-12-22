@@ -12,6 +12,7 @@ interface UserStream {
 }
 
 interface UserStatus {
+  userId?: string
   /**
    * nick name
    */
@@ -26,6 +27,7 @@ const meetingAi = ref(defaultAiSelection())
 const meetingAiVersion = ref(0)
 const meetingId = ref('')
 const meetingJoined = ref(false)
+const localStreamId = ref('')
 const joinedMeetingNo = ref('')
 const joinPassword = ref('')
 /** true when the app was opened on the /admin console path */
@@ -93,6 +95,7 @@ export {
   enabledPresentation,
   joinedMeetingNo,
   joinPassword,
+  localStreamId,
   meetingAi,
   meetingAiVersion,
   meetingId,

@@ -72,6 +72,8 @@ function delStorage() {
   delStorageName()
 }
 
+const getStorageUserId = getStorageStream
+
 export {
   delStorage,
   getStorage,
@@ -79,6 +81,7 @@ export {
   getStorageName,
   getStorageStream,
   getStorageToken,
+  getStorageUserId,
   setStorage,
   setStorageMeeting,
   setStorageName,

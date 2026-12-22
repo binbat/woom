@@ -21,6 +21,7 @@ import { VirtualBackgroundStream } from './imageSegmentation'
 import { Context, type Data, event } from './whxp'
 
 interface WHIPData extends Data {
+  setStreamId: (id: string) => void
   setUserName: (name: string) => void
   setSyncUserStatus: (callback: (userStatus: Stream) => void) => void
 
@@ -280,6 +281,12 @@ class WHIPContext extends Context {
     this.syncUserStatus = callback
   }
 
+  setStreamId = (id: string) => {
+    if (this.id === id) return
+    this.id = id
+    this.sync()
+  }
+
   setUserName = (name: string) => {
     this.userStatus.name = name
     this.sync()
@@ -295,6 +302,7 @@ class WHIPContext extends Context {
       start: () => this.start(),
       restart: () => this.restart(),
 
+      setStreamId: (id: string) => this.setStreamId(id),
       setUserName: (name: string) => this.setUserName(name),
       setSyncUserStatus: (callback: (userStatus: Stream) => void) =>
         this.setSyncUserStatus(callback),

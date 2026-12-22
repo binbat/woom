@@ -41,6 +41,7 @@ pub async fn run(
         "speaker",
         room_id = %key.room_id,
         user_id = %key.user_id,
+        stream_id = %key.stream_id,
         name = %speaker_name,
     );
     run_inner(cfg, key, woom, stt, cancel)
@@ -154,7 +155,7 @@ async fn connect_whep_loop(
     key: &SpeakerKey,
     cancel: &CancellationToken,
 ) -> Option<WhepSubscriber> {
-    let stream_id = &key.user_id;
+    let stream_id = &key.stream_id;
     let context=serde_json::json!({"resourceId":key.meeting_no,"participantId":key.user_id,"purpose":"ai-audio","operationId":uuid::Uuid::new_v4().to_string()}).to_string();
     let mut backoff = Backoff::new(WHEP_CONNECT_INITIAL, WHEP_CONNECT_MAX);
     loop {

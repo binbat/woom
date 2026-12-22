@@ -10,7 +10,7 @@ import {
   adminSignIn,
   createMeeting,
   getApiToken,
-  getStreamId,
+  getUserId,
   joinRoom,
 } from './helper'
 
@@ -24,7 +24,7 @@ async function seedRecord(
 ): Promise<string> {
   const roomId = await createMeeting(page)
   await joinRoom(page, 'Alice')
-  const userId = await getStreamId(page)
+  const userId = await getUserId(page)
   const headers = { Authorization: `Bearer ${await getApiToken(page)}` }
 
   const caption = await request.post(`/room/${roomId}/caption`, {

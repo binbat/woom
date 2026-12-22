@@ -2,7 +2,7 @@
 import { nextTick, ref, watch } from 'vue'
 import { Message, sendMessage } from '../lib/api'
 import { errorText, formatDate, t } from '../lib/i18n'
-import { getStorageStream } from '../lib/storage'
+import { getStorageUserId } from '../lib/storage'
 import SvgClose from './svg/close.vue'
 
 const props = defineProps<{
@@ -18,7 +18,7 @@ const draft = ref('')
 const sendError = ref<unknown>('')
 const listRef = ref<HTMLDivElement>()
 
-const localUserId = getStorageStream()
+const localUserId = getStorageUserId()
 
 const send = async () => {
   const content = draft.value.trim()

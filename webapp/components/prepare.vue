@@ -5,10 +5,15 @@ import { errorText, t } from '../lib/i18n'
 import { log, setLogMeeting } from '../lib/log'
 import {
   getStorageName,
-  getStorageStream,
+  getStorageUserId,
   setStorageName,
 } from '../lib/storage'
-import { joinedMeetingNo, joinPassword, meetingJoined } from '../store/atoms'
+import {
+  joinedMeetingNo,
+  joinPassword,
+  localStreamId,
+  meetingJoined,
+} from '../store/atoms'
 import DeviceBar from './device.vue'
 import MicTest from './mic-test.vue'
 import Player from './player/player.vue'
@@ -22,9 +27,10 @@ const joinError = ref<unknown>('')
 const password = ref('')
 const displayName = ref<string>('')
 
-const localStreamId = getStorageStream()
+const localUserId = getStorageUserId()
+if (!localStreamId.value) localStreamId.value = crypto.randomUUID()
 
-const whip = useWhipClient(localStreamId)
+const whip = useWhipClient(localStreamId.value)
 let joinGeneration = 0
 let handedOff = false
 
@@ -34,7 +40,7 @@ const join = async () => {
   loading.value = true
   joinError.value = ''
 
-  const name = displayName.value || localStreamId
+  const name = displayName.value || localUserId
   try {
     const joined = await joinMeeting(
       props.meetingId,
@@ -44,16 +50,23 @@ const join = async () => {
     if (generation !== joinGeneration) return
 
     setLogMeeting(props.meetingId)
-    log('info', 'joined_meeting', '', { meetingId: props.meetingId, name })
+    log('info', 'joined_meeting', '', {
+      meetingId: props.meetingId,
+      name,
+      streamId: joined.streamId,
+    })
     joinedMeetingNo.value = joined.meetingNo
     joinPassword.value = password.value
+    localStreamId.value = joined.streamId
+    whip.value.setStreamId(joined.streamId)
     whip.value.setUserName(name)
     setStorageName(displayName.value)
 
     handedOff = true
     meetingJoined.value = true
     whip.value.setSyncUserStatus(status => {
-      if (meetingJoined.value) void setPresence(props.meetingId, status)
+      if (meetingJoined.value)
+        void setPresence(props.meetingId, status, joined.streamId)
     })
     void whip.value.restart()
   } catch (e) {

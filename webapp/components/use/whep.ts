@@ -4,6 +4,7 @@ import { type Stream, StreamState, token } from '../../lib/api'
 import { log } from '../../lib/log'
 import { type RtpSample, sampleRtp } from '../../lib/rtp'
 import { hasWebRtc } from '../../lib/util'
+import { localStreamId } from '../../store/atoms'
 import { Context, type Data, event } from './whxp'
 
 interface WHEPData extends Data {
@@ -269,9 +270,12 @@ export class WHEPContext extends Context {
         this.connStatus = StreamState.Signaled
         this.sync()
         try {
+          const clientQuery = localStreamId.value
+            ? `?client=${encodeURIComponent(localStreamId.value)}`
+            : ''
           session.view = session.client.view(
             session.pc,
-            `${location.origin}/whep/${this.id}`,
+            `${location.origin}/whep/${this.id}${clientQuery}`,
             token
           )
           await session.view

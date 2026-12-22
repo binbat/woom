@@ -136,12 +136,12 @@ async fn kick_and_end_revoke_media_with_upstream_token() {
     let owner = new_user(&client, &server).await;
     let guest = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
-    join(&client, &server, &room_id, &guest).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+    let guest_stream = join(&client, &server, &room_id, &guest).await;
 
-    let owner_publish = start_media(&client, &server, &owner, "whip", &owner.stream_id).await;
-    let guest_view = start_media(&client, &server, &guest, "whep", &owner.stream_id).await;
-    let owner_view = start_media(&client, &server, &owner, "whep", &guest.stream_id).await;
+    let owner_publish = start_media(&client, &server, &owner, "whip", &owner_stream).await;
+    let guest_view = start_media(&client, &server, &guest, "whep", &owner_stream).await;
+    let owner_view = start_media(&client, &server, &owner, "whep", &guest_stream).await;
     assert_eq!(session_count(&state).await, 3);
 
     let kicked = bearer(
@@ -197,10 +197,10 @@ async fn leave_revokes_only_the_departing_users_sessions() {
     let owner = new_user(&client, &server).await;
     let guest = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
     join(&client, &server, &room_id, &guest).await;
-    let owner_publish = start_media(&client, &server, &owner, "whip", &owner.stream_id).await;
-    let guest_view = start_media(&client, &server, &guest, "whep", &owner.stream_id).await;
+    let owner_publish = start_media(&client, &server, &owner, "whip", &owner_stream).await;
+    let guest_view = start_media(&client, &server, &guest, "whep", &owner_stream).await;
 
     let left = bearer(
         client.post(format!("{}/room/{room_id}/leave", server.origin)),
@@ -244,8 +244,8 @@ async fn upstream_revocation_does_not_hold_the_room_write_gate() {
     let client = reqwest::Client::new();
     let owner = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
-    start_media(&client, &server, &owner, "whip", &owner.stream_id).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+    start_media(&client, &server, &owner, "whip", &owner_stream).await;
 
     let request_client = client.clone();
     let request_url = format!("{}/room/{room_id}/leave", server.origin);
@@ -288,10 +288,10 @@ async fn participant_sweep_cleans_sessions_without_expiring_active_media() {
     let owner = new_user(&client, &server).await;
     let guest = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
     join(&client, &server, &room_id, &guest).await;
-    start_media(&client, &server, &owner, "whip", &owner.stream_id).await;
-    start_media(&client, &server, &guest, "whep", &owner.stream_id).await;
+    start_media(&client, &server, &owner, "whip", &owner_stream).await;
+    start_media(&client, &server, &guest, "whep", &owner_stream).await;
     let now = crate::store::now_secs();
 
     sweep_at(&state, now + 46, 45, 3600).await;
@@ -313,10 +313,10 @@ async fn churn_replaces_old_sessions_and_upstream_404_cleans_mapping() {
     let client = reqwest::Client::new();
     let owner = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
 
-    let first = start_media(&client, &server, &owner, "whip", &owner.stream_id).await;
-    let second = start_media(&client, &server, &owner, "whip", &owner.stream_id).await;
+    let first = start_media(&client, &server, &owner, "whip", &owner_stream).await;
+    let second = start_media(&client, &server, &owner, "whip", &owner_stream).await;
     assert_ne!(first, second);
     assert_eq!(session_count(&state).await, 1);
     assert_eq!(recorder.deleted()[0].resource, first);
@@ -348,10 +348,10 @@ async fn initial_signaling_rechecks_authorization_and_cleans_up_on_race() {
     let client = reqwest::Client::new();
     let owner = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
 
     let request_client = client.clone();
-    let request_url = format!("{}/whip/{}", server.origin, owner.stream_id);
+    let request_url = format!("{}/whip/{}", server.origin, owner_stream);
     let request_token = owner.token.clone();
     let initial = tokio::spawn(async move {
         request_client
@@ -480,6 +480,7 @@ async fn lag_after_kick_and_new_meeting_returns_only_safe_end_snapshot() {
         .set_presence(
             &room_id,
             "owner",
+            None,
             Presence {
                 video: true,
                 ..Presence::default()
@@ -516,6 +517,123 @@ async fn lag_after_kick_and_new_meeting_returns_only_safe_end_snapshot() {
     assert!(!payload.contains("new-meeting-secret"));
     assert!(!payload.contains(current.meeting_no.as_deref().unwrap()));
     assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
+async fn same_user_multiple_tabs_do_not_revoke_each_other_and_leave_is_scoped() {
+    let recorder = RecordingUpstream::default();
+    let upstream = serve(upstream_router(recorder.clone())).await;
+    let (server, state) = spawn_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let alice = new_user(&client, &server).await;
+    let bob = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &alice).await;
+
+    let alice_tab1 = join(&client, &server, &room_id, &alice).await;
+    let alice_tab2 = join(&client, &server, &room_id, &alice).await;
+    let bob_stream = join(&client, &server, &room_id, &bob).await;
+    assert_ne!(alice_tab1, alice_tab2);
+
+    // Both tabs publish their own stream and subscribe to Bob and each other
+    // with ?client=<tabStreamId>; no session should be replaced or revoked.
+    let s1_pub = start_media(&client, &server, &alice, "whip", &alice_tab1).await;
+    let s2_pub = start_media(&client, &server, &alice, "whip", &alice_tab2).await;
+    let s1_bob = start_media(
+        &client,
+        &server,
+        &alice,
+        "whep",
+        &format!("{bob_stream}?client={alice_tab1}"),
+    )
+    .await;
+    let s2_bob = start_media(
+        &client,
+        &server,
+        &alice,
+        "whep",
+        &format!("{bob_stream}?client={alice_tab2}"),
+    )
+    .await;
+    let s1_self_view = start_media(
+        &client,
+        &server,
+        &alice,
+        "whep",
+        &format!("{alice_tab2}?client={alice_tab1}"),
+    )
+    .await;
+    let _ = s1_self_view;
+    assert_eq!(session_count(&state).await, 5);
+    assert!(recorder.deleted().is_empty());
+
+    // Leaving tab 2 revokes only tab 2's sessions and keeps tab 1 active.
+    let left = bearer(
+        client.post(format!("{}/room/{room_id}/leave", server.origin)),
+        &alice,
+    )
+    .json(&json!({ "streamId": alice_tab2 }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(left.status(), ReqwestStatus::NO_CONTENT);
+    assert!(state.store.is_active(&room_id, &alice.stream_id).await);
+    let mut deleted: Vec<_> = recorder.deleted().into_iter().map(|d| d.resource).collect();
+    deleted.sort();
+    let mut expected = vec![s2_pub, s2_bob];
+    expected.sort();
+    assert_eq!(deleted, expected);
+
+    // Kicking Bob or leaving tab 1 cleans up the remaining sessions.
+    let left = bearer(
+        client.post(format!("{}/room/{room_id}/leave", server.origin)),
+        &alice,
+    )
+    .json(&json!({ "streamId": alice_tab1 }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(left.status(), ReqwestStatus::NO_CONTENT);
+    assert!(!state.store.is_active(&room_id, &alice.stream_id).await);
+    assert_eq!(session_count(&state).await, 0);
+    let all_deleted: Vec<_> = recorder.deleted().into_iter().map(|d| d.resource).collect();
+    assert!(all_deleted.contains(&s1_pub));
+    assert!(all_deleted.contains(&s1_bob));
+}
+
+#[tokio::test]
+async fn same_user_in_two_rooms_gets_deterministic_whip_grants() {
+    let store = Store::memory();
+    let room_a = store.create_room("alice").await.unwrap().room_id;
+    let room_b = store.create_room("alice").await.unwrap().room_id;
+    let stream_a = store
+        .join(&room_a, "alice", None, None)
+        .await
+        .unwrap()
+        .value
+        .stream_id;
+    let stream_b = store
+        .join(&room_b, "alice", None, None)
+        .await
+        .unwrap()
+        .value
+        .stream_id;
+    assert_ne!(stream_a, stream_b);
+    assert_eq!(
+        store
+            .whip_authorization("alice", &stream_a)
+            .await
+            .unwrap()
+            .room_id,
+        room_a
+    );
+    assert_eq!(
+        store
+            .whip_authorization("alice", &stream_b)
+            .await
+            .unwrap()
+            .room_id,
+        room_b
+    );
 }
 
 #[tokio::test]

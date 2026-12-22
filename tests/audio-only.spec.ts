@@ -3,12 +3,14 @@ import {
   createMeeting,
   expectVideoPlaying,
   getApiToken,
+  getStreamId,
+  getUserId,
   joinMeetingFromWelcome,
   joinRoom,
   mockDisplayMedia,
 } from './helper'
 
-type Participant = { name: string; id: string; page: Page }
+type Participant = { name: string; id: string; userId: string; page: Page }
 
 test('defaults excess remote video to audio and allows opt-in and presentation', async ({
   browser,
@@ -42,9 +44,9 @@ test('defaults excess remote video to audio and allows opt-in and presentation',
       }
       const name = `User ${index + 1}`
       await joinRoom(page, name)
-      const id = await page.evaluate(() => localStorage.getItem('stream'))
-      if (!id) throw new Error(`Stream ID is missing for ${name}`)
-      participants.push({ name, id, page })
+      const id = await getStreamId(page)
+      const userId = await getUserId(page)
+      participants.push({ name, id, userId, page })
     }
     if (!host) throw new Error('Host page is missing')
 
@@ -86,14 +88,19 @@ test('defaults excess remote video to audio and allows opt-in and presentation',
     })
     expect(room.ok()).toBe(true)
     const detail = (await room.json()) as {
-      participants: Array<{ userId: string; joinAt: number }>
+      participants: Array<{
+        userId: string
+        joinAt: number
+        streams?: string[]
+      }>
     }
-    const joinAt = new Map<string, number>(
-      detail.participants.map(participant => [
-        participant.userId,
-        participant.joinAt,
-      ])
-    )
+    const joinAt = new Map<string, number>()
+    for (const participant of detail.participants) {
+      joinAt.set(participant.userId, participant.joinAt)
+      for (const streamId of participant.streams ?? []) {
+        joinAt.set(streamId, participant.joinAt)
+      }
+    }
     const expectedAudioOnlyId = participants
       .slice(1)
       .map(participant => participant.id)
@@ -138,7 +145,7 @@ test('defaults excess remote video to audio and allows opt-in and presentation',
 
     const response = await host.request.patch(`/room/${roomId}`, {
       headers: { Authorization: `Bearer ${await getApiToken(host)}` },
-      data: { presenter: audioOnlyId },
+      data: { presenter: audioParticipant.userId },
     })
     expect(response.ok()).toBe(true)
     const share = audioTile.getByTestId('toggle-screen')
