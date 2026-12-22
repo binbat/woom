@@ -1,5 +1,8 @@
 FROM node:26-alpine AS builder-node
 
+ARG WOOM_VERSION
+ENV WOOM_VERSION=${WOOM_VERSION}
+
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -11,6 +14,11 @@ COPY . .
 RUN npm run build
 
 FROM rust:1.99-alpine AS builder
+
+ARG WOOM_VERSION
+ENV WOOM_VERSION=${WOOM_VERSION}
+ARG WOOM_COMMIT_HASH
+ENV WOOM_COMMIT_HASH=${WOOM_COMMIT_HASH}
 
 WORKDIR /app
 

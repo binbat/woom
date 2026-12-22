@@ -106,6 +106,11 @@ WOOM is a self-hosted meeting service built on the
   SFCs). State uses module-level `ref`/`shallowRef` (`webapp/store/atoms.ts`),
   persisted settings (`webapp/store/setting.ts`), and localStorage for
   user/token (`webapp/lib/storage.ts`). Join passwords remain in memory only.
+  The WebApp records its build version in `woom-version` and clears all
+  localStorage before reading persisted state whenever that version changes.
+  Server and WebApp builds share the `WOOM_VERSION` stamp (Git describe with an
+  8-character short hash by default); `WOOM_COMMIT_HASH` carries the full commit
+  into Docker builds whose context excludes `.git`.
   Personal settings (language, layout and each participant's translation toggle/target language) stay in the `General`, `Media` and `Advanced` tabs of the Settings dialog. Shared owner-only meeting controls (recording and AI capture, lock meeting, presenter, end meeting, Meeting AI model choices, and ASR keywords) live in the owner-only in-call `Meeting` tab of the Settings dialog; creation-time recording and AI choices are meeting defaults. `Members` focuses on participant roster management (`mute-all` and `remove`).
   Welcome/Meeting views are switched by `meetingId` in `webapp/app.vue`; the
   admin console (`pages/admin.vue`) is a third top-level view gated by

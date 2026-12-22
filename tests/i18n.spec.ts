@@ -146,11 +146,12 @@ for (const stored of [
   { name: 'corrupt storage', raw: '{invalid', language: 'en' },
 ]) {
   test(`loads ${stored.name} settings`, async ({ page }) => {
-    await page.addInitScript(
+    await page.goto('/')
+    await page.evaluate(
       raw => localStorage.setItem('setting-storage', raw),
       stored.raw
     )
-    await page.goto('/')
+    await page.reload()
     await openSettings(page)
     await expect(page.getByTestId('language-select')).toHaveValue(
       stored.language

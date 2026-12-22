@@ -14,6 +14,7 @@ mod spa;
 mod store;
 mod transcription;
 mod usage;
+mod version;
 
 use std::sync::Arc;
 
@@ -23,12 +24,25 @@ use store::Store;
 
 #[tokio::main]
 async fn main() {
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--version" || arg == "-V")
+    {
+        println!("woom {}", version::full_version());
+        return;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "woom=info,client_log=info,tower_http=info".into()),
         )
         .init();
+    tracing::info!(
+        version = version::VERSION,
+        commit = version::COMMIT_HASH,
+        "starting woom"
+    );
 
     let cfg = Config::from_env().unwrap_or_else(|error| panic!("invalid configuration: {error}"));
     tracing::info!("{cfg:?}");

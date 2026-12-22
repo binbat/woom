@@ -1,3 +1,4 @@
+import './lib/version'
 import { createApp } from 'vue'
 
 import '@unocss/reset/tailwind-compat.css'

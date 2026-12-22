@@ -114,8 +114,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Version
+        id: version
+        run: |
+          echo "version=$(git describe --tags --always --abbrev=8)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Build image
-        run: docker build -t woom:ci .
+        run: docker build --build-arg WOOM_VERSION="${{ steps.version.outputs.version }}" --build-arg WOOM_COMMIT_HASH="${{ steps.version.outputs.commit }}" -t woom:ci .
+      - name: Check stamped version
+        run: |
+          docker run --rm woom:ci --version | grep -F "woom ${{ steps.version.outputs.version }}"
+          docker run --rm woom:ci --version | grep -F "commit: ${{ steps.version.outputs.commit }}"
       # Build the local speech binary without model layers; models are tested
       # separately with opt-in integration tests to avoid downloading weights.
       - name: Build woom-media image

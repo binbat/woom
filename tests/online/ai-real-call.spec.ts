@@ -151,7 +151,8 @@ async function joinPublisher(
   name: string
 ): Promise<Page> {
   const page = await browser.newPage({ permissions: ['camera', 'microphone'] })
-  await page.addInitScript(
+  await page.goto(new URL('/', baseURL).href)
+  await page.evaluate(
     ({ token, streamId, name }) => {
       localStorage.setItem('token', token)
       localStorage.setItem('stream', streamId)

@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import Vue from '@vitejs/plugin-vue'
@@ -8,6 +10,25 @@ import { defineConfig } from 'vite'
 const ProjectRoot = path.resolve(import.meta.dirname, '..')
 const WebAppRoot = path.resolve(ProjectRoot, 'webapp')
 const DistRoot = path.resolve(ProjectRoot, 'static/dist')
+const packageVersion = (
+  JSON.parse(readFileSync(path.join(ProjectRoot, 'package.json'), 'utf8')) as {
+    version: string
+  }
+).version
+const gitVersion = () => {
+  try {
+    return (
+      execFileSync('git', ['describe', '--tags', '--always', '--abbrev=8'], {
+        cwd: ProjectRoot,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim() || packageVersion
+    )
+  } catch {
+    return packageVersion
+  }
+}
+const woomVersion = process.env.WOOM_VERSION || gitVersion()
 
 const precacheServiceWorker = () => ({
   name: 'woom-precache-service-worker',
@@ -56,6 +77,9 @@ const precacheServiceWorker = () => ({
  */
 export default defineConfig({
   root: WebAppRoot,
+  define: {
+    __WOOM_VERSION__: JSON.stringify(woomVersion),
+  },
   publicDir: path.resolve(WebAppRoot, 'public'),
   server: {
     proxy: {

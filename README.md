@@ -212,7 +212,10 @@ The JSON store supports **one WOOM process only**. Do not share one file between
 For Docker, `/data/woom.json` is the default and `/data` should be a persistent volume:
 
 ```bash
-docker build -t woom .
+docker build \
+  --build-arg WOOM_VERSION="$(git describe --tags --always --abbrev=8)" \
+  --build-arg WOOM_COMMIT_HASH="$(git rev-parse HEAD)" \
+  -t woom .
 docker volume create woom-data
 docker run --rm --network woom -p 4000:4000 \
   -e SECRET \
@@ -221,6 +224,8 @@ docker run --rm --network woom -p 4000:4000 \
   -v woom-data:/data \
   woom
 ```
+
+The optional `WOOM_VERSION` build argument stamps both the server and WebApp with the same version, while `WOOM_COMMIT_HASH` supplies the full commit when the Docker context has no `.git`. Without them, source builds use `git describe --tags --always --abbrev=8` and Docker builds fall back to the package version. `woom --version` prints the stamped version, full commit hash and build time. The WebApp stores this value in localStorage and clears stored browser state when the value changes.
 
 Only HTTP signaling is proxied through WOOM. WebRTC media still requires reachable ICE candidates. On NAT, Docker Desktop or public deployments, configure Live777's external candidates and UDP/TURN networking as appropriate; publishing only TCP port 7777 is not a general NAT solution.
 
@@ -231,7 +236,9 @@ fly volumes create woom_data --region nrt --size 1
 fly secrets set SECRET="$(openssl rand -hex 32)"
 fly secrets set LOG_READ_TOKEN="$(openssl rand -hex 32)"
 fly secrets set LIVE777_TOKEN="your-upstream-token" # if required
-fly deploy
+fly deploy \
+  --build-arg WOOM_VERSION="$(git describe --tags --always --abbrev=8)" \
+  --build-arg WOOM_COMMIT_HASH="$(git rev-parse HEAD)"
 ```
 
 ### Meeting ASR keywords
