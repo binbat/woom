@@ -225,7 +225,7 @@ docker run --rm --network woom -p 4000:4000 \
   woom
 ```
 
-The optional `WOOM_VERSION` build argument stamps both the server and WebApp with the same version, while `WOOM_COMMIT_HASH` supplies the full commit when the Docker context has no `.git`. Without them, source builds use `git describe --tags --always --abbrev=8` and Docker builds fall back to the package version. `woom --version` prints the stamped version, full commit hash and build time. The WebApp stores this value in localStorage and clears stored browser state when the value changes.
+The optional `WOOM_VERSION` build argument stamps the server binary, while `WOOM_COMMIT_HASH` supplies the full commit when the Docker context has no `.git`. Without them, source builds use `git describe --tags --always --abbrev=8` and Docker builds fall back to the package version. `woom --version` prints the stamped version, full commit hash and build time, and the server exposes the same metadata at `GET /api/version`. On startup, the WebApp fetches `/api/version`, stores the version in localStorage and clears stored browser state when the value changes.
 
 Only HTTP signaling is proxied through WOOM. WebRTC media still requires reachable ICE candidates. On NAT, Docker Desktop or public deployments, configure Live777's external candidates and UDP/TURN networking as appropriate; publishing only TCP port 7777 is not a general NAT solution.
 

@@ -165,6 +165,7 @@ pub fn router(state: AppState) -> Router {
         .merge(protected)
         .merge(admin_routes(&state))
         .route("/user/", post(create_user))
+        .route("/api/version", get(app_version))
         .route(
             "/log",
             post(client_log)
@@ -210,9 +211,9 @@ fn media_routes() -> Router<AppState> {
 }
 
 /// Admin console API. The whole surface only exists when ADMIN_USER and
-/// ADMIN_PASSWORD are configured; otherwise these paths fall through to the
-/// SPA handler, which answers 404 for the `api` prefix. `/api/admin/login`
-/// stays public; everything else requires an admin token.
+/// ADMIN_PASSWORD are configured; otherwise `/api/admin/*` paths fall through
+/// to the SPA handler, which answers 404 for the `api` prefix.
+/// `/api/admin/login` stays public; everything else requires an admin token.
 fn admin_routes(state: &AppState) -> Router<AppState> {
     if state.cfg.admin_user.is_none() {
         return Router::new();
@@ -387,6 +388,20 @@ async fn publish<T>(state: &AppState, command: &Command<T>) {
     if let Some(event) = command.event.clone() {
         publish_event(state, event);
     }
+}
+
+// ---------- meta ----------
+
+async fn app_version() -> Response {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "version": crate::version::VERSION,
+            "commit": crate::version::COMMIT_HASH,
+            "buildTime": crate::version::BUILD_TIME_3339,
+        })),
+    )
+        .into_response()
 }
 
 // ---------- user ----------

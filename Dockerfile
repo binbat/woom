@@ -1,8 +1,5 @@
 FROM node:26-alpine AS builder-node
 
-ARG WOOM_VERSION
-ENV WOOM_VERSION=${WOOM_VERSION}
-
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -15,11 +12,6 @@ RUN npm run build
 
 FROM rust:1.99-alpine AS builder
 
-ARG WOOM_VERSION
-ENV WOOM_VERSION=${WOOM_VERSION}
-ARG WOOM_COMMIT_HASH
-ENV WOOM_COMMIT_HASH=${WOOM_COMMIT_HASH}
-
 WORKDIR /app
 
 RUN apk add --no-cache musl-dev
@@ -29,6 +21,9 @@ COPY Cargo.toml Cargo.lock ./
 COPY . .
 
 COPY --from=builder-node /app/static/dist /app/static/dist
+
+ARG WOOM_VERSION
+ARG WOOM_COMMIT_HASH
 
 RUN cargo build --release --locked
 

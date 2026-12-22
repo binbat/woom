@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -62,6 +64,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -158,6 +162,8 @@ jobs:
           exit 1
       - name: Check SPA and missing asset responses
         run: |
+          curl -fsS http://localhost:4000/api/version | grep -F "\"version\":\"${{ steps.version.outputs.version }}\""
+          curl -fsS http://localhost:4000/api/version | grep -F "\"commit\":\"${{ steps.version.outputs.commit }}\""
           curl -fsS -H 'Accept: text/html' http://localhost:4000/meeting/example >/dev/null
           test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Accept: application/javascript' http://localhost:4000/assets/missing.js)" = 404
       - name: Clean up

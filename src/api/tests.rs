@@ -1673,3 +1673,26 @@ async fn final_captions_are_archived_and_served_by_records_endpoints() {
     assert_eq!(captions.len(), 1);
     assert_eq!(captions[0]["text"], "final words");
 }
+
+#[tokio::test]
+async fn version_endpoint_is_public_and_uncached() {
+    let (server, _state) = spawn_app("http://127.0.0.1:9").await;
+    let client = reqwest::Client::new();
+    let response = client
+        .get(format!("{}/api/version", server.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL.as_str())
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["version"], crate::version::VERSION);
+    assert_eq!(body["commit"], crate::version::COMMIT_HASH);
+    assert_eq!(body["buildTime"], crate::version::BUILD_TIME_3339);
+}
