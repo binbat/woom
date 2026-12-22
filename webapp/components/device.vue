@@ -60,7 +60,26 @@ const loadingVideo = ref(false)
 const loadingScreen = ref(false)
 const loadingBackground = ref(false)
 
+const DEVICE_ERROR_TIMEOUT_MS = 5000
 const deviceError = ref<unknown>('')
+let deviceErrorTimer: number | undefined
+
+const clearDeviceErrorTimer = () => {
+  if (deviceErrorTimer !== undefined) {
+    window.clearTimeout(deviceErrorTimer)
+    deviceErrorTimer = undefined
+  }
+}
+
+watch(deviceError, value => {
+  clearDeviceErrorTimer()
+  if (value) {
+    deviceErrorTimer = window.setTimeout(() => {
+      deviceErrorTimer = undefined
+      deviceError.value = ''
+    }, DEVICE_ERROR_TIMEOUT_MS)
+  }
+})
 
 const whip = useWhipClient(props.streamId)
 const virtualBackgroundEnabled = computed(
@@ -73,6 +92,7 @@ const deviceVideo = ref<Device[]>([deviceNone])
 
 const isSetting = ref(false)
 const mobileActionsOpen = ref(false)
+const moreErrorHost = ref<HTMLElement | null>(null)
 
 const localUserId = getStorageUserId()
 const recordLoading = ref<'audio' | 'video' | 'minutes' | null>(null)
@@ -228,6 +248,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  clearDeviceErrorTimer()
   navigator.mediaDevices.removeEventListener('devicechange', updateDeviceList)
 })
 
@@ -590,7 +611,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           <SvgAudio v-else :class="audioRecordingAt ? 'text-rose-400' : ''" />
           <span class="flex-1">{{ audioRecordingAt ? t('stop_audio_recording') : t('record_audio') }}</span>
         </button>
-        <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-record" :data-active="recordingAt ? 'true' : 'false'" :disabled="recordLoading !== null" @click="toggleRecord(); mobileActionsOpen = false">
+        <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-record" :data-active="recordingAt ? 'true' : 'false'" :disabled="recordLoading !== null" @click="toggleRecord()">
           <Loading v-if="recordLoading === 'video'" />
           <svg v-else class="h-5 w-5" :class="recordingAt ? 'text-rose-400' : ''" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8" /></svg>
           <span class="flex-1">{{ recordingAt ? t('stop_recording') : t('record') }}</span>
@@ -600,10 +621,33 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           <span class="flex-1">{{ t('settings') }}</span>
         </button>
       </div>
-      <p v-if="deviceError" class="px-4 pb-4 text-center text-xs text-danger" role="alert" data-testid="device-error">{{ errorText(deviceError) }}</p>
+      <div ref="moreErrorHost" class="contents" />
     </MobileSheet>
 
-    <p v-if="deviceError && !mobileActionsOpen" class="w-full text-center text-xs text-danger max-md:fixed max-md:bottom-24 max-md:left-4 max-md:right-4 max-md:w-auto max-md:rounded-xl max-md:bg-surface max-md:p-3 max-md:shadow-xl" role="alert" data-testid="device-error">{{ errorText(deviceError) }}</p>
+    <Teleport :to="mobileActionsOpen && moreErrorHost ? moreErrorHost : 'body'">
+      <div
+        v-if="deviceError"
+        class="pointer-events-none fixed inset-x-0 z-40 flex justify-center px-4 pt-[3.25rem] lg:pt-3"
+        :style="{ top: 'env(safe-area-inset-top, 0px)' }"
+      >
+        <div
+          class="pointer-events-auto flex max-w-full items-center gap-2 rounded-xl border border-line bg-panel py-1.5 pl-3.5 pr-1.5 text-left text-xs text-danger shadow-2xl backdrop-blur-md sm:max-w-lg"
+          role="alert"
+          data-testid="device-error"
+        >
+          <span class="min-w-0 leading-snug">{{ errorText(deviceError) }}</span>
+          <button
+            type="button"
+            class="inline-grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-transparent text-muted transition-colors hover:bg-control-hover hover:text-heading md:h-7 md:w-7"
+            :aria-label="t('close_error')"
+            data-testid="device-error-dismiss"
+            @click="deviceError = ''"
+          >
+            <SvgClose class="h-5 w-5" />
+          </button>
+        </div>
+      </div>
+    </Teleport>
     <Settings v-if="isSetting" :stream-id="streamId" @close="isSetting = false" />
   </div>
 </template>
