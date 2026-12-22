@@ -17,6 +17,7 @@ interface UserStatus {
    * nick name
    */
   name: string
+  avatar?: string
   state: StreamState
   audio: boolean
   video: boolean

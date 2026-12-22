@@ -99,6 +99,8 @@ pub struct Presence {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub user_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub avatar: String,
     pub state: String,
     pub audio: bool,
     pub video: bool,

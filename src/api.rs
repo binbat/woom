@@ -1292,6 +1292,7 @@ async fn start_audio_transcription(
 struct PresenceRequest {
     stream_id: Option<String>,
     name: String,
+    avatar: String,
     state: String,
     audio: bool,
     video: bool,
@@ -1307,6 +1308,7 @@ async fn set_presence(
     let presence = Presence {
         user_id: user.0.clone(),
         name: body.name,
+        avatar: body.avatar,
         state: body.state,
         audio: body.audio,
         video: body.video,

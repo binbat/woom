@@ -23,6 +23,7 @@ import { Context, type Data, event } from './whxp'
 interface WHIPData extends Data {
   setStreamId: (id: string) => void
   setUserName: (name: string) => void
+  setUserAvatar: (avatar: string) => void
   setSyncUserStatus: (callback: (userStatus: Stream) => void) => void
 
   currentDeviceAudio: string
@@ -296,6 +297,12 @@ class WHIPContext extends Context {
     this.syncUserStatus(this.userStatus)
   }
 
+  setUserAvatar = (avatar: string) => {
+    this.userStatus.avatar = avatar
+    this.sync()
+    this.syncUserStatus(this.userStatus)
+  }
+
   clone(): WHIPData {
     return {
       id: this.id,
@@ -307,6 +314,7 @@ class WHIPContext extends Context {
 
       setStreamId: (id: string) => this.setStreamId(id),
       setUserName: (name: string) => this.setUserName(name),
+      setUserAvatar: (avatar: string) => this.setUserAvatar(avatar),
       setSyncUserStatus: (callback: (userStatus: Stream) => void) =>
         this.setSyncUserStatus(callback),
 

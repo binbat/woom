@@ -98,4 +98,43 @@ test.describe('video-off avatar', () => {
       await contextBob.close()
     }
   })
+
+  test('remote side sees avatar supplied in URL', async ({ browser }) => {
+    const contextAlice = await browser.newContext()
+    const contextBob = await browser.newContext()
+    const alice = await contextAlice.newPage()
+    const bob = await contextBob.newPage()
+    const avatarUrl =
+      'https://cdn.example.com/avatars/alice.svg?name=Alice%20Wang&size=128'
+
+    try {
+      for (const page of [alice, bob]) {
+        await page.route(avatarUrl, route =>
+          route.fulfill({
+            contentType: 'image/svg+xml',
+            body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16" fill="red"/></svg>',
+          })
+        )
+      }
+      const roomId = await createMeeting(alice)
+      await alice.goto(`/${roomId}?avatar=${encodeURIComponent(avatarUrl)}`)
+      await joinRoom(alice, 'Alice')
+      await joinMeetingFromWelcome(bob, roomId)
+      await joinRoom(bob, 'Bob')
+
+      await alice.getByTestId('toggle-video').click()
+      const avatar = bob.getByTestId('video-off-avatar')
+      const image = avatar.getByTestId('avatar-image')
+      await expect(image).toBeVisible({ timeout: 15_000 })
+      await expect(image).toHaveAttribute('src', avatarUrl)
+      await expect
+        .poll(() =>
+          image.evaluate((element: HTMLImageElement) => element.naturalWidth)
+        )
+        .toBe(32)
+    } finally {
+      await contextAlice.close()
+      await contextBob.close()
+    }
+  })
 })
