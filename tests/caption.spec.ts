@@ -50,7 +50,6 @@ test.describe('live captions', () => {
       await alice.getByTestId('settings-close').click()
 
       await bob.goto(`/${roomId}`)
-      await bob.getByTestId('join-meeting').click()
       await joinRoom(bob, 'Bob')
       await bob.getByTestId('settings-toggle').click()
       await bob.getByTestId('caption-auto-translate-toggle').check()

@@ -12,32 +12,31 @@ const tooltipVisible = ref(false)
 
 <template>
   <div class="rounded-xl px-3 py-3 transition-colors hover:bg-control-hover">
-    <div class="flex flex-row flex-wrap justify-between items-center gap-2">
-      <div class="flex flex-row items-center gap-1.5 pr-3">
-        <label class="text-sm font-medium text-foreground whitespace-nowrap">
+    <div class="flex flex-row flex-wrap items-center justify-between gap-2">
+      <div class="flex min-w-0 flex-row items-center gap-1.5 pr-2">
+        <label class="min-w-0 text-sm font-medium text-foreground">
           {{ label }}
         </label>
-        <div
+        <button
           v-if="tooltips"
-          class="relative"
-          :class="tooltipVisible ? 'text-indigo-300' : 'text-subtle'"
-          @mouseenter="tooltipVisible = true"
-          @mouseleave="tooltipVisible = false"
+          type="button"
+          class="inline-grid size-6 shrink-0 place-items-center rounded-md bg-transparent transition-colors hover:bg-control-hover"
+          :class="tooltipVisible ? 'text-indigo-400' : 'text-subtle'"
+          :aria-expanded="tooltipVisible"
+          @click="tooltipVisible = !tooltipVisible"
         >
           <SvgTip />
-          <div v-if="tooltipVisible" class="absolute top-full mt-3 z-10 hidden md:block">
-            <div class="absolute z-50 -top-2 border-l-8 border-r-8 border-b-8 border-transparent border-b-panel"></div>
-          </div>
-        </div>
+        </button>
       </div>
       <slot />
     </div>
-    <div v-if="tooltips && tooltipVisible" class="relative flex justify-start items-center">
-      <div class="flex flex-col items-start absolute z-50 top-1 bg-panel text-foreground text-xs px-3 py-2 space-y-1 rounded-lg shadow-xl border border-line w-max max-w-[90%]">
-        <p v-for="(tip, index) in tooltips" :key="index" class="text-left">
-          {{ tip }}
-        </p>
-      </div>
+    <div
+      v-if="tooltips && tooltipVisible"
+      class="mt-2 space-y-1 rounded-lg border border-line bg-control px-3 py-2 text-xs leading-relaxed text-muted"
+    >
+      <p v-for="(tip, index) in tooltips" :key="index" class="text-left">
+        {{ tip }}
+      </p>
     </div>
   </div>
 </template>

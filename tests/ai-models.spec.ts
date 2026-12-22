@@ -24,14 +24,12 @@ test('meeting creation and owner settings persist AI choices; guests are read-on
   if (!room) throw new Error('Room id missing')
   await joinRoom(page, 'AI owner')
   await openSettings(page)
-  // Meeting AI choices are shared meeting configuration, never personal
-  // preferences: they must not appear in the settings dialog.
+  // Personal General tab never shows shared meeting AI controls; they live in
+  // the owner-only in-call Meeting tab.
   await expect(page.getByTestId('meeting-ai-settings')).toHaveCount(0)
   await expect(page.getByTestId('meeting-ai-correction')).toHaveCount(0)
   await expect(page.getByTestId('caption-language-select')).toBeVisible()
-  await page.getByTestId('settings-close').click()
-  await page.getByTestId('members-toggle').click()
-  await page.getByTestId('members-meeting-ai-toggle').click()
+  await page.getByTestId('settings-tab-meeting').click()
   await expect(page.getByTestId('meeting-ai-correction')).toHaveValue('off')
   await page.getByTestId('meeting-ai-correction').selectOption('')
   await page.getByTestId('meeting-ai-save').click()
@@ -42,9 +40,10 @@ test('meeting creation and owner settings persist AI choices; guests are read-on
   const state = await info.json()
   expect(state.meeting.aiVersion).toBe(2)
   expect(state.meeting.ai.correction).toBe('')
-  await page.getByTestId('members-meeting-ai-toggle').click()
-  await page.getByTestId('members-meeting-ai-toggle').click()
+  await page.getByTestId('settings-tab-general').click()
+  await page.getByTestId('settings-tab-meeting').click()
   await expect(page.getByTestId('meeting-ai-correction')).toHaveValue('')
+  await page.getByTestId('settings-close').click()
 
   const context = await browser.newContext()
   const guest = await context.newPage()
@@ -52,11 +51,10 @@ test('meeting creation and owner settings persist AI choices; guests are read-on
     await joinMeetingFromWelcome(guest, room)
     await joinRoom(guest, 'AI guest')
     await openSettings(guest)
+    await expect(guest.getByTestId('settings-tab-meeting')).toHaveCount(0)
     await expect(guest.getByTestId('meeting-ai-settings')).toHaveCount(0)
     await expect(guest.getByTestId('caption-language-select')).toBeVisible()
     await guest.getByTestId('settings-close').click()
-    await guest.getByTestId('members-toggle').click()
-    await expect(guest.getByTestId('members-meeting-ai-toggle')).toHaveCount(0)
   } finally {
     await context.close()
   }
@@ -79,7 +77,7 @@ test('meeting records send the chosen generation model', async ({ page }) => {
   expect((await page.request.post(`/room/${room}/end`, { headers })).ok()).toBe(
     true
   )
-  await page.goto(`/${room}`)
+  await page.goto(`/${room}/records`)
   await page.getByTestId('record-expand').click()
   await page.route('**/ai/models', route =>
     route.fulfill({

@@ -37,7 +37,7 @@ for (const viewport of [
       const bob = await bobContext.newPage()
       const room = await createMeeting(alice)
       await joinRoom(alice, 'Alice')
-      if (viewport.width < 768) {
+      if (viewport.width < 1024) {
         await alice.getByTestId('more-toggle').click()
         await expect(alice.getByTestId('mobile-toggle-speaker')).toContainText(
           'On'
@@ -121,7 +121,6 @@ for (const viewport of [
       // Preferences survive reload, while a pin does not survive rejoining.
       await pin.click()
       await alice.reload()
-      await alice.getByTestId('join-meeting').click()
       await joinRoom(alice, 'Alice')
       await expect(alice.getByTestId('layout-select')).toHaveValue('speaker')
       await expect(alice.getByTestId('focus-participant')).toHaveValue('')

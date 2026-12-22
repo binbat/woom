@@ -51,6 +51,44 @@ test('landscape prejoin keeps the primary action and compact controls visible', 
   expect(joinBox.y).toBeGreaterThanOrEqual(0)
   expect(joinBox.y + joinBox.height).toBeLessThanOrEqual(375)
 
+  const devicePanel = page.getByTestId('prepare-device-panel')
+  const audioBox = await devicePanel.getByTestId('toggle-audio').boundingBox()
+  const videoBox = await devicePanel.getByTestId('toggle-video').boundingBox()
+  const moreBox = await devicePanel.getByTestId('more-toggle').boundingBox()
+  if (!audioBox || !videoBox || !moreBox) {
+    throw new Error('Compact prejoin device controls are missing')
+  }
+  expect(videoBox.x - (audioBox.x + audioBox.width)).toBeGreaterThanOrEqual(4)
+  expect(moreBox.x - (videoBox.x + videoBox.width)).toBeGreaterThanOrEqual(4)
+
+  await page.setViewportSize({ width: 768, height: 1024 })
+  await expect(devicePanel.getByTestId('audio-select')).toBeVisible()
+  await expect(devicePanel.getByTestId('video-select')).toBeVisible()
+  await expect(devicePanel.getByTestId('more-toggle')).toBeHidden()
+  const tabletPanelBox = await devicePanel.boundingBox()
+  const tabletSettingsBox = await devicePanel
+    .getByTestId('settings-toggle')
+    .boundingBox()
+  if (!tabletPanelBox || !tabletSettingsBox) {
+    throw new Error('Tablet prejoin controls are missing')
+  }
+  expect(tabletSettingsBox.x + tabletSettingsBox.width).toBeLessThanOrEqual(
+    tabletPanelBox.x + tabletPanelBox.width + 1
+  )
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const desktopPanelBox = await devicePanel.boundingBox()
+  const desktopSettingsBox = await devicePanel
+    .getByTestId('settings-toggle')
+    .boundingBox()
+  if (!desktopPanelBox || !desktopSettingsBox) {
+    throw new Error('Desktop prejoin controls are missing')
+  }
+  expect(desktopSettingsBox.x + desktopSettingsBox.width).toBeLessThanOrEqual(
+    desktopPanelBox.x + desktopPanelBox.width + 1
+  )
+
+  await page.setViewportSize({ width: 812, height: 375 })
   await joinRoom(page, 'Alice')
   await expect(page.getByTestId('more-toggle')).toBeVisible()
   await expect(page.getByTestId('meeting-id')).toBeHidden()
@@ -104,23 +142,31 @@ for (const viewport of [
   { width: 375, height: 812 },
   { width: 812, height: 375 },
 ]) {
-  test(`member settings and participant rows remain reachable at ${viewport.width}x${viewport.height}`, async ({
+  test(`meeting settings and participant rows remain reachable at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport)
     await createMeeting(page)
     await joinRoom(page, 'Alice')
-    await page.getByTestId('members-toggle').click()
-    await page.getByTestId('members-meeting-ai-toggle').click()
+    await openSettings(page)
+    await page.getByTestId('settings-tab-meeting').click()
+    await expect(page.getByTestId('recording-controls')).toBeVisible()
     await expect(page.getByTestId('meeting-ai-realtimeAsr')).toHaveCount(1)
 
-    const content = page.getByTestId('members-content')
+    const content = page.getByTestId('settings-content')
     await expect
       .poll(() => content.evaluate(element => element.scrollHeight))
       .toBeGreaterThan(0)
     const save = page.getByTestId('meeting-ai-save')
     await save.scrollIntoViewIfNeeded()
     await expect(save).toBeInViewport()
+    const keywordSave = page.getByTestId('asr-keywords-save')
+    await keywordSave.scrollIntoViewIfNeeded()
+    await expect(keywordSave).toBeInViewport()
+    await page.getByTestId('settings-close').click()
+    await expect(page.getByTestId('settings-dialog')).toHaveCount(0)
+
+    await page.getByTestId('members-toggle').click()
     const member = page.getByTestId('member-row').first()
     await member.scrollIntoViewIfNeeded()
     await expect(member).toBeInViewport()
@@ -133,23 +179,38 @@ test('recording indicators stay in the status row at short and 4K sizes', async 
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
-  await createMeeting(page)
+  const roomId = await createMeeting(page)
   await joinRoom(page, 'Recorder')
   await expect(page.getByTestId('toggle-record')).toHaveCount(0)
-  await page.getByTestId('members-toggle').click()
+  await openSettings(page)
+  await page.getByTestId('settings-tab-meeting').click()
   await expect(page.getByTestId('recording-controls')).toBeVisible()
   await expect(page.getByTestId('toggle-record')).toBeVisible()
   await expect(page.getByTestId('toggle-audio-record')).toBeVisible()
   await expect(page.getByTestId('toggle-minutes-record')).toBeVisible()
   await page.getByTestId('toggle-record').click()
   await expect(page.getByTestId('recording-indicator')).toBeVisible()
-  await page.getByTestId('members-close').click()
+  await expect(page.getByTestId('toggle-record')).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  await expect(page.getByTestId('toggle-record')).toContainText('Meeting video')
+  await expect(page.getByTestId('toggle-record')).toContainText('On')
+  await expect(page.getByTestId('toggle-record')).not.toContainText('Stop')
+  await page.getByTestId('settings-close').click()
 
   for (const viewport of [
     { width: 812, height: 375 },
     { width: 3840, height: 2160 },
   ]) {
     await page.setViewportSize(viewport)
+    if (viewport.width < 1024) {
+      await expect(page.getByTestId('mobile-meeting-id-copy')).toBeVisible()
+      await expect(page.getByTestId('mobile-meeting-id')).toHaveText(roomId)
+      await openMobileActions(page)
+      await expect(page.getByTestId('mobile-copy-meeting-link')).toBeVisible()
+      await page.getByTestId('more-close').click()
+    }
     const status = await page.getByTestId('layout-controls').boundingBox()
     const indicators = await page
       .getByTestId('recording-indicators')
@@ -173,7 +234,9 @@ test('2K and 4K scale settings and controls proportionally', async ({
   page,
 }) => {
   for (const viewport of [
+    { width: 1920, height: 1080, rem: 16 },
     { width: 2560, height: 1440, rem: 20 },
+    { width: 3200, height: 1800, rem: 22 },
     { width: 3840, height: 2160, rem: 24 },
   ]) {
     await page.setViewportSize(viewport)

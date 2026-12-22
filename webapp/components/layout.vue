@@ -15,6 +15,9 @@ import {
   StreamState,
   setCaptionTranslation,
   setPresence,
+  startAudioRecording,
+  startMinutesRecording,
+  startRecording,
 } from '../lib/api'
 import { t } from '../lib/i18n'
 import { log, setLogMeeting } from '../lib/log'
@@ -29,6 +32,7 @@ import {
   meetingAiVersion,
   meetingJoined,
   minutesRecordingAt,
+  pendingCreateRecording,
   presentationStream,
   recordingAt,
   roomInfo,
@@ -46,6 +50,7 @@ import Player from './player/player.vue'
 import WhepPlayer from './player/whep-player.vue'
 import WhipPlayer from './player/whip-player.vue'
 import SvgChat from './svg/chat.vue'
+import SvgCopy from './svg/copy.vue'
 import SvgDone from './svg/done.vue'
 import SvgEnd from './svg/end.vue'
 import SvgMembers from './svg/members.vue'
@@ -660,6 +665,39 @@ onMounted(async () => {
   }
 
   if (isCurrent(generation)) {
+    if (pendingCreateRecording.value?.roomId === props.meetingId) {
+      const preset = pendingCreateRecording.value
+      pendingCreateRecording.value = null
+      void (async () => {
+        if (preset.minutes) {
+          try {
+            await startMinutesRecording(props.meetingId)
+          } catch (e) {
+            log('warn', 'auto_minutes_recording_failed', String(e), {
+              meetingId: props.meetingId,
+            })
+          }
+        }
+        if (preset.audio) {
+          try {
+            await startAudioRecording(props.meetingId)
+          } catch (e) {
+            log('warn', 'auto_audio_recording_failed', String(e), {
+              meetingId: props.meetingId,
+            })
+          }
+        }
+        if (preset.video) {
+          try {
+            await startRecording(props.meetingId)
+          } catch (e) {
+            log('warn', 'auto_video_recording_failed', String(e), {
+              meetingId: props.meetingId,
+            })
+          }
+        }
+      })()
+    }
     await connectEvents()
     if (isCurrent(generation)) {
       heartbeat = window.setInterval(() => {
@@ -692,6 +730,17 @@ onUnmounted(() => {
     <div class="flex-1 min-h-0 flex overflow-hidden">
       <div class="flex min-w-0 flex-1 flex-col">
         <div class="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-2" data-testid="layout-controls">
+          <button
+            type="button"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-line bg-control px-2.5 py-1.5 text-xs text-accent transition-colors hover:bg-control-hover lg:hidden"
+            :aria-label="t('copy_meeting_link')"
+            data-testid="mobile-meeting-id-copy"
+            @click="copyMeetingLink"
+          >
+            <code class="font-mono tracking-wider" data-testid="mobile-meeting-id">{{ meetingId }}</code>
+            <SvgDone v-if="copyStatus" class="size-3.5 text-success" />
+            <SvgCopy v-else class="size-3.5 opacity-80" />
+          </button>
           <div
             v-if="recordingAt || audioRecordingAt || minutesRecordingAt"
             class="flex min-w-0 flex-1 flex-wrap items-center gap-2"
@@ -782,11 +831,10 @@ onUnmounted(() => {
     <p v-else-if="whip.videoUnavailable" class="px-4 pb-2 text-center text-sm text-warning" role="status" data-testid="video-negotiation-unavailable">{{ t('video_negotiation_unavailable') }}</p>
     <div class="flex justify-center px-2 pb-4 sm:px-4" :style="{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom, 0px))' }">
       <div class="panel flex w-full flex-nowrap items-center justify-center gap-1 px-2 py-2 sm:gap-3 sm:px-4 lg:w-auto lg:overflow-x-auto" data-testid="meeting-controls">
-        <button class="hidden lg:flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-transparent px-3 py-2 text-accent transition-colors hover:bg-control-hover" data-testid="meeting-id-copy" @click="copyMeetingLink">
+        <button class="hidden lg:flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-transparent px-3 py-2 text-accent transition-colors hover:bg-control-hover" :aria-label="t('copy_meeting_link')" data-testid="meeting-id-copy" @click="copyMeetingLink">
           <code class="font-mono text-sm tracking-wider" data-testid="meeting-id">{{ meetingId }}</code>
-          <span class="inline-grid place-items-center text-success" :style="{ visibility: copyStatus ? 'visible' : 'hidden' }">
-            <SvgDone />
-          </span>
+          <SvgDone v-if="copyStatus" class="size-4 text-success" />
+          <SvgCopy v-else class="size-4 opacity-75" />
         </button>
 
         <DeviceBar class="max-lg:contents" :stream-id="selfStreamId" />

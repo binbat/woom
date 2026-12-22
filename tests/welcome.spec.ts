@@ -11,15 +11,52 @@ test.describe('welcome page', () => {
     await expect(page.getByTestId('join-meeting')).toBeDisabled()
   })
 
-  test('pre-fills meeting id from URL', async ({ page }) => {
-    await page.goto('/123-456-789')
+  test('keeps new meeting enabled when an id is typed and exposes unified options', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    const input = page.getByTestId('meeting-id-input')
+    await expect(input).toHaveAttribute('placeholder', /.+/)
+    const placeholderFits = await input.evaluate(el => {
+      const style = getComputedStyle(el)
+      const placeholderStyle = getComputedStyle(el, '::placeholder')
+      const canvas = document.createElement('canvas')
+      const context = canvas.getContext('2d')
+      if (!context) return false
+      context.font = `${placeholderStyle.fontWeight} ${placeholderStyle.fontSize} ${placeholderStyle.fontFamily}`
+      const text = el.getAttribute('placeholder') || ''
+      const spacing = parseFloat(placeholderStyle.letterSpacing) || 0
+      const textWidth =
+        context.measureText(text).width + Math.max(0, text.length - 1) * spacing
+      const innerWidth =
+        el.clientWidth -
+        parseFloat(style.paddingLeft) -
+        parseFloat(style.paddingRight)
+      return textWidth <= innerWidth + 1
+    })
+    expect(placeholderFits).toBe(true)
 
-    await expect(page.getByTestId('meeting-id-input')).toHaveValue(
-      '123-456-789'
-    )
+    await input.fill('123-456-789')
     await expect(page.getByTestId('join-meeting')).toBeEnabled()
-    // "New Meeting" must not be available when an id is entered
-    await expect(page.getByTestId('new-meeting')).toBeDisabled()
+    await expect(page.getByTestId('new-meeting')).toBeEnabled()
+    await expect(page.getByTestId('create-ai-toggle')).toBeEnabled()
+
+    await page.getByTestId('create-ai-toggle').click()
+    await expect(page.getByTestId('create-record-minutes')).toBeVisible()
+    await expect(page.getByTestId('create-record-audio')).toBeVisible()
+    await expect(page.getByTestId('create-record-video')).toBeVisible()
+    await expect(page.getByTestId('create-ai-options')).toBeVisible()
+  })
+
+  test('opens prejoin directly from a meeting URL without history records', async ({
+    page,
+  }) => {
+    await page.goto('/123-456-789')
+    await expect(page.getByTestId('join-room')).toBeVisible()
+    await expect(page.getByTestId('records-section')).toHaveCount(0)
+    await page.getByTestId('prepare-back-home').click()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.getByTestId('new-meeting')).toBeVisible()
   })
 
   test('does not show archived meeting records', async ({ page }) => {

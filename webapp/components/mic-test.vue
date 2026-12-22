@@ -48,7 +48,7 @@ const level = computed(() =>
   )
 )
 const status = computed(() => {
-  if (!audioTrack.value) return t('mic_test_unavailable')
+  if (!audioTrack.value) return ''
   if (failed.value) return t('mic_test_failed')
   if (state.value === 'recording')
     return t('mic_test_recording', { seconds: secondsLeft.value })
@@ -311,7 +311,7 @@ onUnmounted(() => {
       </div>
     </div>
     <div
-      v-if="failed || !audioTrack || state !== 'idle'"
+      v-if="status"
       class="flex min-h-6 items-center justify-between gap-3 px-1 text-xs"
     >
       <p

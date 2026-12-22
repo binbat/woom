@@ -156,7 +156,6 @@ test.describe('single user meeting', () => {
     await page.evaluate(() => localStorage.setItem('name', '已保存的名字'))
 
     await page.goto(`/${roomId}?name=${encodeURIComponent(name)}`)
-    await page.getByTestId('join-meeting').click()
 
     await expect(page.getByTestId('name-input')).toHaveValue(name)
     expect(new URL(page.url()).searchParams.get('name')).toBe(name)
@@ -166,5 +165,19 @@ test.describe('single user meeting', () => {
     await expect
       .poll(() => page.evaluate(() => localStorage.getItem('name')))
       .toBe(name)
+  })
+
+  test('guides users when camera and microphone permission is denied on prejoin', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        throw new DOMException('Permission denied', 'NotAllowedError')
+      }
+      navigator.mediaDevices.enumerateDevices = async () => []
+    })
+    await createMeeting(page)
+    await expect(page.getByTestId('prepare-permission-guide')).toBeVisible()
+    await expect(page.getByTestId('prepare-request-permission')).toBeVisible()
   })
 })

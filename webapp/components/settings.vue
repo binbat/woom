@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { t } from '../lib/i18n'
+import { getStorageUserId } from '../lib/storage'
+import { meetingId, meetingJoined, roomInfo } from '../store/atoms'
 import SettingAdvanced from './settings-advanced.vue'
 import SettingGeneral from './settings-general.vue'
 import SettingMedia from './settings-media.vue'
+import SettingMeeting from './settings-meeting.vue'
 import SvgAdvanced from './svg/advanced.vue'
 import SvgClose from './svg/close.vue'
 import SvgGeneral from './svg/general.vue'
 import SvgMedia from './svg/media.vue'
+import SvgMeeting from './svg/meeting.vue'
 
 defineProps<{ streamId?: string }>()
 
@@ -15,13 +19,37 @@ const emit = defineEmits<{
   close: []
 }>()
 
-const activeTab = ref<'general' | 'media' | 'advanced'>('general')
+type TabId = 'general' | 'media' | 'advanced' | 'meeting'
+
+const activeTab = ref<TabId>('general')
 const modal = ref<HTMLDialogElement>()
-const settingsOptions = [
-  { id: 'general', label: 'general', icon: SvgGeneral },
-  { id: 'media', label: 'media', icon: SvgMedia },
-  { id: 'advanced', label: 'advanced', icon: SvgAdvanced },
-] as const
+const isInCallOwner = computed(
+  () =>
+    meetingJoined.value &&
+    !!meetingId.value &&
+    roomInfo.value.owner === getStorageUserId()
+)
+const visibleOptions = computed(() => [
+  { id: 'general' as const, label: 'general' as const, icon: SvgGeneral },
+  { id: 'media' as const, label: 'media' as const, icon: SvgMedia },
+  { id: 'advanced' as const, label: 'advanced' as const, icon: SvgAdvanced },
+  ...(isInCallOwner.value
+    ? [
+        {
+          id: 'meeting' as const,
+          label: 'meeting_settings_tab' as const,
+          icon: SvgMeeting,
+        },
+      ]
+    : []),
+])
+const activeTitleKey = computed(() =>
+  activeTab.value === 'meeting' ? 'meeting_settings_tab' : activeTab.value
+)
+
+watch(isInCallOwner, allowed => {
+  if (!allowed && activeTab.value === 'meeting') activeTab.value = 'general'
+})
 
 onMounted(() => {
   modal.value?.showModal()
@@ -39,33 +67,34 @@ onMounted(() => {
     >
       <div class="flex h-full w-full lg:items-center lg:justify-center">
         <div class="flex flex-col w-full h-full pb-[env(safe-area-inset-bottom)] lg:w-[42rem] lg:h-[30rem] bg-surface lg:border lg:border-line lg:rounded-2xl lg:shadow-2xl text-foreground overflow-hidden" data-testid="settings-dialog">
-          <div class="relative flex items-center justify-center border-b border-line py-3" :style="{ paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))' }">
-            <h1 id="settings-title" class="text-lg font-semibold tracking-wide">{{ t('settings') }}</h1>
-            <button class="absolute bottom-2 right-3 inline-grid place-items-center w-11 h-11 rounded-lg bg-transparent text-muted hover:bg-control-hover hover:text-heading transition-colors md:bottom-auto md:w-8 md:h-8" :aria-label="t('close_settings')" data-testid="settings-close" @click="emit('close')">
+          <div class="flex shrink-0 items-center justify-between border-b border-line px-4 py-2.5 lg:py-3" :style="{ paddingTop: 'max(0.625rem, env(safe-area-inset-top, 0px))' }">
+            <span class="w-11 lg:w-8" aria-hidden="true" />
+            <h1 id="settings-title" class="text-base font-semibold tracking-wide sm:text-lg">{{ t('settings') }}</h1>
+            <button class="inline-grid h-11 w-11 place-items-center rounded-lg bg-transparent text-muted transition-colors hover:bg-control-hover hover:text-heading lg:h-8 lg:w-8" :aria-label="t('close_settings')" data-testid="settings-close" @click="emit('close')">
               <SvgClose />
             </button>
           </div>
-          <div class="flex flex-1 min-h-0">
-            <nav class="w-16 md:w-44 border-r border-line p-2 space-y-1 overflow-y-auto">
-              <div
-                v-for="{ id, label, icon: Icon } in settingsOptions"
+          <div class="flex min-h-0 flex-1 flex-col md:flex-row">
+            <nav class="flex shrink-0 gap-1.5 overflow-x-auto border-b border-line px-3 py-2 md:w-44 md:flex-col md:gap-1 md:overflow-y-auto md:border-r md:border-b-0 md:p-2">
+              <button
+                v-for="{ id, label, icon: Icon } in visibleOptions"
                 :key="id"
+                type="button"
                 :data-testid="`settings-tab-${id}`"
-                class="flex items-center justify-center md:justify-start gap-2 px-2 py-2 rounded-xl text-sm cursor-pointer transition-colors"
-                :class="activeTab === id ? 'bg-indigo-600 text-white' : 'text-muted hover:bg-control-hover hover:text-heading'"
+                class="flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors md:w-full md:text-sm"
+                :class="activeTab === id ? 'bg-indigo-600 text-white' : 'bg-transparent text-muted hover:bg-control-hover hover:text-heading'"
                 @click="activeTab = id"
               >
-                <component :is="Icon" />
-                <p class="hidden md:block">
-                  {{ t(label) }}
-                </p>
-              </div>
+                <component :is="Icon" class="size-4 shrink-0" />
+                <span>{{ t(label) }}</span>
+              </button>
             </nav>
-            <main class="flex-1 min-w-0 p-4 overflow-auto" data-testid="settings-content">
-              <h2 class="text-base font-semibold text-heading mb-4">{{ t(activeTab) }}</h2>
+            <main class="min-w-0 flex-1 overflow-y-auto p-4" data-testid="settings-content">
+              <h2 class="mb-4 text-base font-semibold text-heading">{{ t(activeTitleKey) }}</h2>
               <SettingGeneral v-if="activeTab === 'general'" />
               <SettingMedia v-if="activeTab === 'media'" :stream-id="streamId" />
               <SettingAdvanced v-if="activeTab === 'advanced'" />
+              <SettingMeeting v-if="activeTab === 'meeting' && isInCallOwner" @close="emit('close')" />
             </main>
           </div>
         </div>
