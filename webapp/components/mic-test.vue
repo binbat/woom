@@ -253,7 +253,7 @@ onUnmounted(() => {
 <template>
   <section
     class="flex flex-col gap-1"
-    :style="{ width: 'min(360px, 92vw)' }"
+    :style="{ width: 'min(22.5rem, 92vw)' }"
     :aria-label="t('mic_test')"
     data-testid="mic-test"
     :data-state="state"

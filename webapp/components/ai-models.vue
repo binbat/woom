@@ -35,9 +35,9 @@ const missing = (stage: AiStage) =>
 
 <template>
   <div class="flex flex-col gap-3">
-    <label v-for="stage in props.stages" :key="stage" class="flex flex-wrap items-center justify-between gap-2 text-sm">
+    <label v-for="stage in props.stages" :key="stage" class="flex flex-col gap-2 text-sm sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
       <span>{{ t(labels[stage]) }}</span>
-      <select class="input-control max-w-full px-2 py-1.5 text-sm" :value="model[stage]" :disabled="disabled" :data-testid="`${prefix}-${stage}`" @change="update(stage, $event)">
+      <select class="input-control w-full max-w-full px-2 py-1.5 text-sm sm:w-auto" :value="model[stage]" :disabled="disabled" :data-testid="`${prefix}-${stage}`" @change="update(stage, $event)">
         <option value="">{{ t('ai_default') }}<template v-if="defaultLabel(stage)"> · {{ defaultLabel(stage) }}</template></option>
         <option v-for="option in optionsOf(stage)" :key="option.id" :value="option.id">{{ option.id === 'off' ? t('ai_off') : option.label }}</option>
         <option v-if="missing(stage)" :value="model[stage]" disabled>{{ t('ai_unavailable') }}</option>

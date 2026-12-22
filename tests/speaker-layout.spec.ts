@@ -23,6 +23,9 @@ async function participantTile(page: Page, id: string) {
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 390, height: 844 },
+  { width: 812, height: 375 },
+  { width: 800, height: 600 },
+  { width: 3840, height: 2160 },
 ]) {
   test(`switches layouts and pins without replacing media at ${viewport.width}px`, async ({
     browser,

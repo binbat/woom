@@ -105,9 +105,9 @@ onMounted(() => {
 <template>
   <div class="panel w-full max-w-2xl p-6 sm:p-8 flex flex-col gap-5">
     <p v-if="!webrtcAvailable" role="alert" class="text-center text-sm text-danger" data-testid="unsupported-browser">{{ t('unsupported_browser') }}</p>
-    <div class="flex flex-wrap items-stretch justify-center gap-3">
-      <div class="inline-flex shrink-0 rounded-xl" :class="{ 'shadow-lg shadow-indigo-950/40': !tmpId }">
-        <button class="btn-primary shadow-none" :class="{ 'rounded-r-none': !tmpId }" data-testid="new-meeting" :disabled="!webrtcAvailable || !!tmpId || creating" @click="newMeeting()">{{ t('new_meeting') }}</button>
+    <div class="flex flex-wrap items-stretch justify-center gap-1.5 sm:gap-3">
+      <div class="flex w-full shrink-0 rounded-xl sm:w-auto" :class="{ 'shadow-lg shadow-indigo-950/40': !tmpId }">
+        <button class="btn-primary flex-1 px-3 shadow-none sm:flex-none sm:px-5" :class="{ 'rounded-r-none': !tmpId }" data-testid="new-meeting" :disabled="!webrtcAvailable || !!tmpId || creating" @click="newMeeting()">{{ t('new_meeting') }}</button>
         <button
           v-if="!tmpId"
           class="inline-flex items-center justify-center gap-1 rounded-r-xl border-l border-indigo-400/40 bg-indigo-600 px-3 text-white transition-colors hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-300 disabled:pointer-events-none disabled:bg-slate-600"
@@ -125,12 +125,12 @@ onMounted(() => {
       </div>
       <input
         v-model="tmpId"
-        class="input-control flex-1 min-w-40 text-center text-xl font-mono tracking-widest"
+        class="input-control w-0 min-w-0 flex-1 text-center font-mono text-sm tracking-normal sm:w-auto sm:text-xl sm:tracking-widest"
         :placeholder="t('enter_meeting_id')"
         data-testid="meeting-id-input"
         maxlength="11"
       />
-      <button class="btn-primary" data-testid="join-meeting" :disabled="!webrtcAvailable || !tmpId" @click="joinMeeting()">{{ t('join') }}</button>
+      <button class="btn-primary shrink-0 px-2.5 sm:px-5" data-testid="join-meeting" :disabled="!webrtcAvailable || !tmpId" @click="joinMeeting()">{{ t('join') }}</button>
       <button class="btn-secondary shrink-0 px-3" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true"><SvgSetting /></button>
     </div>
     <div v-if="showAi && !tmpId" id="create-ai-options" class="rounded-xl border border-line bg-control p-4 sm:p-5" data-testid="create-ai-options">

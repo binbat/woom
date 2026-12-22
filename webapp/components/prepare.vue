@@ -91,39 +91,43 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex flex-col items-center gap-6 py-8 px-4">
-    <Player :stream="whip.stream" :muted="true" width="min(360px, 92vw)" :audio="whip.userStatus.audio" :video="whip.userStatus.video" :self="true" :screen="whip.userStatus.screen" :facing-mode="whip.cameraFacingMode" :name="displayName" :show-mic-indicator="false" />
-
-    <label class="flex items-center gap-3 text-foreground">
-      <span class="text-sm font-medium whitespace-nowrap">{{ t('your_name') }}</span>
-      <input
-        v-model="displayName"
-        class="input-control w-56 text-center"
-        data-testid="name-input"
-      />
-    </label>
-
-    <label v-if="joinError" class="flex items-center gap-3 text-foreground">
-      <span class="text-sm font-medium whitespace-nowrap">{{ t('password') }}</span>
-      <input
-        v-model="password"
-        type="password"
-        class="input-control w-56 text-center"
-        data-testid="password-input"
-      />
-    </label>
-
-    <p v-if="joinError" class="text-sm text-danger" data-testid="join-error">{{ errorText(joinError) }}</p>
-
-    <div class="panel flex items-center justify-center px-3 py-2">
-      <DeviceBar :stream-id="localStreamId" />
+  <div class="flex flex-col items-center gap-6 px-4 py-8 short-wide:flex-row short-wide:items-center short-wide:justify-center short-wide:gap-6 short-wide:py-4">
+    <div class="w-full max-w-90 short-wide:w-[45%]">
+      <Player class="max-w-full" :stream="whip.stream" :muted="true" width="min(22.5rem, 92vw)" :audio="whip.userStatus.audio" :video="whip.userStatus.video" :self="true" :screen="whip.userStatus.screen" :facing-mode="whip.cameraFacingMode" :name="displayName" :show-mic-indicator="false" />
     </div>
 
-    <MicTest :stream="whip.stream" :audio="whip.userStatus.audio" />
+    <div class="flex w-full max-w-90 flex-col items-center gap-4 short-wide:w-[45%]">
+      <label class="flex w-full flex-wrap items-center justify-center gap-2 text-foreground">
+        <span class="text-sm font-medium whitespace-nowrap">{{ t('your_name') }}</span>
+        <input
+          v-model="displayName"
+          class="input-control w-56 min-w-0 max-w-full flex-1 text-center"
+          data-testid="name-input"
+        />
+      </label>
 
-    <button class="btn-primary min-w-44 text-lg" data-testid="join-room" :disabled="loading" @click="join()">
-      <Loading v-if="loading" />
-      {{ t('join') }}{{ loading ? '...' : '' }}
-    </button>
+      <label v-if="joinError" class="flex w-full flex-wrap items-center justify-center gap-2 text-foreground">
+        <span class="text-sm font-medium whitespace-nowrap">{{ t('password') }}</span>
+        <input
+          v-model="password"
+          type="password"
+          class="input-control w-56 min-w-0 max-w-full flex-1 text-center"
+          data-testid="password-input"
+        />
+      </label>
+
+      <p v-if="joinError" class="text-center text-sm break-words text-danger" data-testid="join-error">{{ errorText(joinError) }}</p>
+
+      <div class="panel flex max-w-full items-center justify-center px-3 py-2">
+        <DeviceBar :stream-id="localStreamId" />
+      </div>
+
+      <MicTest class="max-w-full" :stream="whip.stream" :audio="whip.userStatus.audio" />
+
+      <button class="btn-primary min-w-44 text-lg" data-testid="join-room" :disabled="loading" @click="join()">
+        <Loading v-if="loading" />
+        {{ t('join') }}{{ loading ? '...' : '' }}
+      </button>
+    </div>
   </div>
 </template>

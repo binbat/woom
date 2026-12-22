@@ -1,27 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import {
-  ApiError,
-  startAudioRecording,
-  startMinutesRecording,
-  startRecording,
-  stopAudioRecording,
-  stopMinutesRecording,
-  stopRecording,
-} from '../lib/api'
 import { Device, deviceNone, deviceScreen } from '../lib/device'
 import { errorText, t } from '../lib/i18n'
 import { getStorageUserId } from '../lib/storage'
 import { isMobile, isScreenShareSupported } from '../lib/util'
-import {
-  audioRecordingAt,
-  deviceSpeaker,
-  meetingId,
-  minutesRecordingAt,
-  recordingAt,
-  roomInfo,
-  speakerStatus,
-} from '../store/atoms'
+import { deviceSpeaker, roomInfo, speakerStatus } from '../store/atoms'
 import { setting } from '../store/setting'
 import MobileSheet from './mobile-sheet.vue'
 import Settings from './settings.vue'
@@ -30,7 +13,6 @@ import SvgBackground from './svg/background.vue'
 import SvgBackgroundCancel from './svg/background-cancel.vue'
 import SvgClose from './svg/close.vue'
 import Loading from './svg/loading.vue'
-import SvgMinutes from './svg/minutes.vue'
 import SvgMore from './svg/more.vue'
 import SvgPresentToAll from './svg/present.vue'
 import SvgPresentCancel from './svg/present-cancel.vue'
@@ -95,46 +77,6 @@ const mobileActionsOpen = ref(false)
 const moreErrorHost = ref<HTMLElement | null>(null)
 
 const localUserId = getStorageUserId()
-const recordLoading = ref<'audio' | 'video' | 'minutes' | null>(null)
-const isOwner = computed(() => roomInfo.value.owner === localUserId)
-
-const toggleRecording = async (mode: 'audio' | 'video' | 'minutes') => {
-  if (recordLoading.value) return
-  recordLoading.value = mode
-  deviceError.value = ''
-  try {
-    const active =
-      mode === 'audio'
-        ? audioRecordingAt.value
-        : mode === 'minutes'
-          ? minutesRecordingAt.value
-          : recordingAt.value
-    if (active) {
-      if (mode === 'audio') await stopAudioRecording(meetingId.value)
-      else if (mode === 'minutes') await stopMinutesRecording(meetingId.value)
-      else await stopRecording(meetingId.value)
-    } else {
-      if (mode === 'audio') await startAudioRecording(meetingId.value)
-      else if (mode === 'minutes') await startMinutesRecording(meetingId.value)
-      else await startRecording(meetingId.value)
-    }
-  } catch (e) {
-    deviceError.value =
-      e instanceof ApiError && e.status === 503
-        ? t(
-            mode === 'minutes' ? 'minutes_unavailable' : 'recording_unavailable'
-          )
-        : e instanceof Error
-          ? e.message
-          : String(e)
-  } finally {
-    recordLoading.value = null
-  }
-}
-
-const toggleRecord = () => toggleRecording('video')
-const toggleAudioRecord = () => toggleRecording('audio')
-const toggleMinutesRecord = () => toggleRecording('minutes')
 
 const permissionsQuery = async () =>
   (
@@ -415,8 +357,8 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center justify-center gap-2 max-md:contents">
-    <div class="control-group max-md:hidden">
+  <div class="flex flex-nowrap items-center justify-center gap-2 max-lg:contents">
+    <div class="control-group max-lg:hidden">
       <button class="icon-btn" :aria-label="t('toggle_speaker')" data-testid="toggle-speaker" :disabled="loadingSpeaker" @click="onToggleSpeaker">
         <Loading v-if="loadingSpeaker" />
         <SvgSpeaker v-else />
@@ -424,7 +366,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
       <div class="relative w-0 h-10 pointer-events-none">
         <div v-if="!speakerStatus" class="absolute -left-9 top-1/2 w-8 h-0.5 bg-rose-500 rounded-full rotate-45"></div>
       </div>
-      <div class="relative grid place-items-center w-4 h-10 max-md:hidden">
+      <div class="relative grid place-items-center w-4 h-10 max-lg:hidden">
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="deviceSpeaker"
@@ -438,7 +380,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
       </div>
     </div>
 
-    <div class="control-group max-md:border-0 max-md:bg-transparent max-md:p-0">
+    <div class="control-group max-lg:border-0 max-lg:bg-transparent max-lg:p-0">
       <button class="icon-btn" :aria-label="t('toggle_microphone')" data-testid="toggle-audio" :disabled="loadingAudio" @click="onToggleAudio">
         <Loading v-if="loadingAudio" />
         <SvgAudio v-else />
@@ -447,7 +389,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         <div v-if="permissionAudio !== 'granted'" class="absolute -left-4 top-0.5 w-1.5 h-1.5 bg-orange-500 rounded-full"></div>
         <div v-if="!whip.userStatus.audio" class="absolute -left-9 top-1/2 w-8 h-0.5 bg-rose-500 rounded-full rotate-45"></div>
       </div>
-      <div class="relative grid place-items-center w-4 h-10 max-md:hidden">
+      <div class="relative grid place-items-center w-4 h-10 max-lg:hidden">
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="whip.currentDeviceAudio"
@@ -461,7 +403,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
       </div>
     </div>
 
-    <div class="control-group max-md:border-0 max-md:bg-transparent max-md:p-0">
+    <div class="control-group max-lg:border-0 max-lg:bg-transparent max-lg:p-0">
       <button class="icon-btn" :aria-label="t('toggle_camera')" data-testid="toggle-video" :data-active="whip.userStatus.video ? 'true' : 'false'" :disabled="loadingVideo || whip.videoUnavailable" @click="onToggleVideo">
         <Loading v-if="loadingVideo" />
         <SvgVideo v-else />
@@ -470,7 +412,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         <div v-if="permissionVideo !== 'granted'" class="absolute -left-4 top-0.5 w-1.5 h-1.5 bg-orange-500 rounded-full"></div>
         <div v-if="!whip.userStatus.video" class="absolute -left-9 top-1/2 w-8 h-0.5 bg-rose-500 rounded-full rotate-45"></div>
       </div>
-      <div class="relative grid place-items-center w-4 h-10 max-md:hidden">
+      <div class="relative grid place-items-center w-4 h-10 max-lg:hidden">
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="whip.currentDeviceVideo"
@@ -482,12 +424,12 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         </select>
         <span class="pointer-events-none text-muted text-xs">&#9662;</span>
       </div>
-      <button v-if="showCameraSwitch" class="icon-btn max-md:hidden" :aria-label="t('switch_camera')" data-testid="switch-camera" :disabled="loadingVideo" @click="onSwitchCamera">
+      <button v-if="showCameraSwitch" class="icon-btn max-lg:hidden" :aria-label="t('switch_camera')" data-testid="switch-camera" :disabled="loadingVideo" @click="onSwitchCamera">
         <SvgSwitchCamera />
       </button>
     </div>
 
-    <div class="control-group max-md:hidden">
+    <div class="control-group max-lg:hidden">
       <button class="icon-btn" :aria-label="t('toggle_virtual_background')" :aria-pressed="virtualBackgroundEnabled" data-testid="toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video || whip.userStatus.screen" @click="onToggleBackground">
         <Loading v-if="loadingBackground" />
         <SvgBackgroundCancel v-else-if="virtualBackgroundEnabled" />
@@ -495,7 +437,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
       </button>
     </div>
 
-    <div v-if="!setting.screenShareButtonShowed" class="control-group max-md:hidden">
+    <div v-if="!setting.screenShareButtonShowed" class="control-group max-lg:hidden">
       <button
         class="icon-btn"
         data-testid="toggle-screen"
@@ -507,7 +449,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         <SvgPresentCancel v-else-if="whip.userStatus.screen" />
         <SvgPresentToAll v-else />
       </button>
-      <div class="relative grid place-items-center w-4 h-10 max-md:hidden">
+      <div class="relative grid place-items-center w-4 h-10 max-lg:hidden">
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="setting.screenShareResolution"
@@ -521,52 +463,13 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
       </div>
     </div>
 
-    <div v-if="isOwner" class="control-group max-md:hidden">
-      <button
-        class="icon-btn"
-        :class="minutesRecordingAt ? 'text-rose-400' : ''"
-        :aria-label="t('toggle_minutes_recording')"
-        data-testid="toggle-minutes-record"
-        :data-active="minutesRecordingAt ? 'true' : 'false'"
-        :disabled="recordLoading !== null"
-        @click="toggleMinutesRecord"
-      >
-        <Loading v-if="recordLoading === 'minutes'" />
-        <SvgMinutes v-else />
-      </button>
-      <button
-        class="icon-btn"
-        :class="audioRecordingAt ? 'text-rose-400' : ''"
-        :aria-label="t('toggle_audio_recording')"
-        data-testid="toggle-audio-record"
-        :data-active="audioRecordingAt ? 'true' : 'false'"
-        :disabled="recordLoading !== null"
-        @click="toggleAudioRecord"
-      >
-        <Loading v-if="recordLoading === 'audio'" />
-        <SvgAudio v-else />
-      </button>
-      <button
-        class="icon-btn"
-        :class="recordingAt ? 'text-rose-400' : ''"
-        :aria-label="t('toggle_recording')"
-        data-testid="toggle-record"
-        :data-active="recordingAt ? 'true' : 'false'"
-        :disabled="recordLoading !== null"
-        @click="toggleRecord"
-      >
-        <Loading v-if="recordLoading === 'video'" />
-        <svg v-else class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8" /></svg>
-      </button>
-    </div>
-
-    <div class="control-group max-md:hidden">
+    <div class="control-group max-lg:hidden">
       <button class="icon-btn" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true">
         <SvgSetting />
       </button>
     </div>
 
-    <button class="icon-btn max-md:order-5 md:hidden" :aria-label="t('more_options')" data-testid="more-toggle" @click="mobileActionsOpen = true">
+    <button class="icon-btn max-lg:order-5 lg:hidden" :aria-label="t('more_options')" data-testid="more-toggle" @click="mobileActionsOpen = true">
       <SvgMore />
     </button>
 
@@ -600,21 +503,6 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           <SvgPresentCancel v-else-if="whip.userStatus.screen" />
           <SvgPresentToAll v-else />
           <span class="flex-1">{{ whip.userStatus.screen ? t('stop_sharing') : t('share_screen') }}</span>
-        </button>
-        <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-minutes-record" :data-active="minutesRecordingAt ? 'true' : 'false'" :disabled="recordLoading !== null" @click="toggleMinutesRecord()">
-          <Loading v-if="recordLoading === 'minutes'" />
-          <SvgMinutes v-else :class="minutesRecordingAt ? 'text-rose-400' : ''" />
-          <span class="flex-1">{{ minutesRecordingAt ? t('stop_minutes_recording') : t('record_minutes') }}</span>
-        </button>
-        <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-audio-record" :data-active="audioRecordingAt ? 'true' : 'false'" :disabled="recordLoading !== null" @click="toggleAudioRecord()">
-          <Loading v-if="recordLoading === 'audio'" />
-          <SvgAudio v-else :class="audioRecordingAt ? 'text-rose-400' : ''" />
-          <span class="flex-1">{{ audioRecordingAt ? t('stop_audio_recording') : t('record_audio') }}</span>
-        </button>
-        <button v-if="isOwner" class="meeting-menu-item" data-testid="mobile-toggle-record" :data-active="recordingAt ? 'true' : 'false'" :disabled="recordLoading !== null" @click="toggleRecord()">
-          <Loading v-if="recordLoading === 'video'" />
-          <svg v-else class="h-5 w-5" :class="recordingAt ? 'text-rose-400' : ''" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8" /></svg>
-          <span class="flex-1">{{ recordingAt ? t('stop_recording') : t('record') }}</span>
         </button>
         <button class="meeting-menu-item" data-testid="mobile-settings-toggle" @click="mobileActionsOpen = false; isSetting = true">
           <SvgSetting />

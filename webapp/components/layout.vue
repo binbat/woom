@@ -172,13 +172,16 @@ const videoGrid = ref<HTMLDivElement>()
 const videoGridSize = ref({ width: 0, height: 0 })
 const galleryLayout = computed(() => {
   const { width, height } = videoGridSize.value
-  if (!width || !height) return { width: 'min(320px, 100%)', maxWidth: '100%' }
+  const rem =
+    parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+  if (!width || !height) return { width: 'min(20rem, 100%)', maxWidth: '100%' }
 
   const count =
     visibleRemoteIds.value.length + 1 + (hiddenRemoteIds.value.length ? 1 : 0)
   const minColumns = width < 640 && count > 3 ? 2 : 1
   const maxColumns = Math.min(count, width < 640 ? 2 : 5)
-  const gap = 16
+  const gap = rem
+  const minTileWidth = rem * 10
   let bestWidth = 0
   let bestColumns = 1
   for (let columns = minColumns; columns <= maxColumns; columns++) {
@@ -188,20 +191,22 @@ const galleryLayout = computed(() => {
     if (cellWidth <= 0 || cellHeight <= 0) continue
     const fittedWidth = Math.min(cellWidth, (cellHeight * 4) / 3)
     const candidateWidth =
-      fittedWidth < 160 ? Math.min(cellWidth, 160) : fittedWidth
+      fittedWidth < minTileWidth
+        ? Math.min(cellWidth, minTileWidth)
+        : fittedWidth
     if (candidateWidth > bestWidth + 0.01) {
       bestWidth = candidateWidth
       bestColumns = columns
     }
   }
-  const tileWidth = Math.floor(bestWidth || Math.min(width, 320))
+  const tileWidth = Math.floor(bestWidth || Math.min(width, rem * 20))
   return {
     width: `min(${tileWidth}px, 100%)`,
     maxWidth: `${tileWidth * bestColumns + gap * (bestColumns - 1)}px`,
   }
 })
 const tileWidth = computed(() =>
-  showMain.value ? '160px' : galleryLayout.value.width
+  showMain.value ? '10rem' : galleryLayout.value.width
 )
 
 watch(
@@ -675,21 +680,49 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex h-dvh flex-col overflow-hidden">
+  <div
+    class="flex h-dvh flex-col overflow-hidden"
+    :style="{
+      paddingTop: 'env(safe-area-inset-top, 0px)',
+      paddingRight: 'env(safe-area-inset-right, 0px)',
+      paddingLeft: 'env(safe-area-inset-left, 0px)',
+    }"
+    data-testid="meeting-shell"
+  >
     <div class="flex-1 min-h-0 flex overflow-hidden">
       <div class="flex min-w-0 flex-1 flex-col">
-        <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pt-2" data-testid="layout-controls">
-          <LayoutSelect />
-          <select v-if="setting.layout === 'speaker'" :value="pinnedStreamId" class="input-control min-w-0 max-w-48 px-2 py-1.5 text-sm" :aria-label="t('focus_participant')" data-testid="focus-participant" @change="pinnedStreamId = ($event.target as HTMLSelectElement).value">
-            <option value="">{{ t('automatic_focus') }}</option>
-            <option :value="selfStreamId">{{ whip.userStatus.name }}{{ t('me_suffix') }}</option>
-            <option v-for="id in orderedRemoteIds" :key="id" :value="id">{{ remoteUserStatus[id].name }}</option>
-          </select>
+        <div class="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-2" data-testid="layout-controls">
+          <div
+            v-if="recordingAt || audioRecordingAt || minutesRecordingAt"
+            class="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+            data-testid="recording-indicators"
+          >
+            <div v-if="recordingAt" class="chip text-rose-300" data-testid="recording-indicator">
+              <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
+              {{ t('recording_badge') }}
+            </div>
+            <div v-if="minutesRecordingAt" class="chip text-rose-300" data-testid="minutes-recording-indicator">
+              <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
+              {{ t('minutes_recording_badge') }}
+            </div>
+            <div v-if="audioRecordingAt" class="chip text-rose-300" data-testid="audio-recording-indicator">
+              <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
+              {{ t('audio_recording_badge') }}
+            </div>
+          </div>
+          <div class="ml-auto flex items-center gap-2">
+            <LayoutSelect />
+            <select v-if="setting.layout === 'speaker'" :value="pinnedStreamId" class="input-control min-w-0 max-w-48 px-2 py-1.5 text-sm" :aria-label="t('focus_participant')" data-testid="focus-participant" @change="pinnedStreamId = ($event.target as HTMLSelectElement).value">
+              <option value="">{{ t('automatic_focus') }}</option>
+              <option :value="selfStreamId">{{ whip.userStatus.name }}{{ t('me_suffix') }}</option>
+              <option v-for="id in orderedRemoteIds" :key="id" :value="id">{{ remoteUserStatus[id].name }}</option>
+            </select>
+          </div>
         </div>
-        <div class="relative flex-1 min-h-0 flex gap-4 p-4 overflow-hidden" :class="showMain ? 'flex-col lg:flex-row justify-center-safe' : 'flex-col'" :style="{ paddingTop: 'max(1rem, env(safe-area-inset-top, 0px))' }" data-testid="video-stage">
+        <div class="relative flex-1 min-h-0 flex gap-4 p-4 overflow-hidden" :class="showMain ? 'flex-col short-wide:flex-row lg:flex-row justify-center-safe' : 'flex-col'" data-testid="video-stage">
           <!-- Main video is a muted view of an existing tile stream. Tiles retain
                ownership of signaling and audio across every layout change. -->
-          <div v-if="showMain" class="flex-none lg:flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
+          <div v-if="showMain" class="flex-1 min-w-0 min-h-0 w-full flex items-center justify-center overflow-hidden">
             <Player
               v-if="showPresentation"
               data-testid="presentation-player"
@@ -699,7 +732,7 @@ onUnmounted(() => {
               :audio="false"
               width="100%"
               :self="false"
-              class="h-auto lg:h-full max-w-full"
+              class="h-auto max-h-full max-w-full short-wide:h-full lg:h-full"
               @playback-element="mainPlaybackElement = $event"
             />
             <Player
@@ -715,7 +748,7 @@ onUnmounted(() => {
               :screen="focusedStatus?.screen"
               :facing-mode="focusedStreamId === selfStreamId ? whip.cameraFacingMode : undefined"
               width="100%"
-              class="h-auto lg:h-full max-w-full"
+              class="h-auto max-h-full max-w-full short-wide:h-full lg:h-full"
               @playback-element="mainPlaybackElement = $event"
             />
           </div>
@@ -724,7 +757,7 @@ onUnmounted(() => {
                a WhepPlayer would clear the presentation stream and restart the
                WHEP connection, which flips the layout back and loops -->
           <div ref="videoGrid" :class="showMain
-            ? 'flex lg:flex-col flex-row gap-3 shrink-0 overflow-auto lg:w-40'
+            ? 'flex short-wide:flex-col lg:flex-col flex-row gap-3 shrink-0 overflow-auto short-wide:w-40 lg:w-40'
             : 'flex-1 min-h-0 w-full self-center flex flex-wrap items-center justify-center content-center-safe gap-4 overflow-y-auto'" :style="{ maxWidth: showMain ? undefined : galleryLayout.maxWidth }" data-testid="video-grid">
             <WhipPlayer class="shrink-0" :style="{ width: tileWidth }" :stream-id="selfStreamId" width="100%" :pinned="pinnedStreamId === selfStreamId" :show-screen="!showPresentation" @toggle-pin="togglePin(selfStreamId)" @stream-change="setTileStream(selfStreamId, $event)" />
             <WhepPlayer v-for="i in visibleRemoteIds" :key="i" class="shrink-0" :style="{ width: tileWidth }" :stream-id="i" :user-status="remoteUserStatus[i]" width="100%" :video-enabled="isRemoteVideoEnabled(i)" :video-overridden="isRemoteVideoOverridden(i) || focusedStreamId === i" :main-playback-element="mainPlaybackStreamId === i ? mainPlaybackElement : undefined" @toggle-video="toggleRemoteVideo(i)" :pinned="pinnedStreamId === i" :show-screen="!showPresentation" @toggle-pin="togglePin(i)" @stream-change="setTileStream(i, $event)" />
@@ -735,24 +768,6 @@ onUnmounted(() => {
             </div>
           </div>
           <Captions :captions="captions" />
-          <div
-            v-if="recordingAt || audioRecordingAt || minutesRecordingAt"
-            class="absolute left-4 z-10 flex gap-2"
-            :style="{ top: 'max(1rem, env(safe-area-inset-top, 0px))' }"
-          >
-            <div v-if="recordingAt" class="chip text-rose-300" data-testid="recording-indicator">
-              <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
-              {{ t('recording_badge') }}
-            </div>
-            <div v-if="minutesRecordingAt" class="chip text-rose-300" data-testid="minutes-recording-indicator">
-              <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
-              {{ t('minutes_recording_badge') }}
-            </div>
-            <div v-if="audioRecordingAt" class="chip text-rose-300" data-testid="audio-recording-indicator">
-              <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
-              {{ t('audio_recording_badge') }}
-            </div>
-          </div>
         </div>
       </div>
       <MeetingPanel v-if="chatOpen" kind="chat" @close="chatOpen = false">
@@ -766,27 +781,27 @@ onUnmounted(() => {
     <p v-if="whip.mediaNegotiationFailed" class="px-4 pb-2 text-center text-sm text-danger" role="alert" data-testid="media-negotiation-failed">{{ t('media_negotiation_failed') }}</p>
     <p v-else-if="whip.videoUnavailable" class="px-4 pb-2 text-center text-sm text-warning" role="status" data-testid="video-negotiation-unavailable">{{ t('video_negotiation_unavailable') }}</p>
     <div class="flex justify-center px-2 pb-4 sm:px-4" :style="{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom, 0px))' }">
-      <div class="panel flex w-full flex-nowrap items-center justify-center gap-1 px-2 py-2 sm:gap-3 sm:px-4 md:w-auto md:overflow-x-auto" data-testid="meeting-controls">
-        <button class="hidden md:flex items-center gap-2 rounded-xl bg-transparent px-3 py-2 text-accent transition-colors hover:bg-control-hover" data-testid="meeting-id-copy" @click="copyMeetingLink">
+      <div class="panel flex w-full flex-nowrap items-center justify-center gap-1 px-2 py-2 sm:gap-3 sm:px-4 lg:w-auto lg:overflow-x-auto" data-testid="meeting-controls">
+        <button class="hidden lg:flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-transparent px-3 py-2 text-accent transition-colors hover:bg-control-hover" data-testid="meeting-id-copy" @click="copyMeetingLink">
           <code class="font-mono text-sm tracking-wider" data-testid="meeting-id">{{ meetingId }}</code>
           <span class="inline-grid place-items-center text-success" :style="{ visibility: copyStatus ? 'visible' : 'hidden' }">
             <SvgDone />
           </span>
         </button>
 
-        <DeviceBar class="max-md:contents" :stream-id="selfStreamId" />
+        <DeviceBar class="max-lg:contents" :stream-id="selfStreamId" />
 
-        <button class="icon-btn max-md:order-3" :aria-label="t('members')" data-testid="members-toggle" @click="toggleMembers">
+        <button class="icon-btn max-lg:order-3" :aria-label="t('members')" data-testid="members-toggle" @click="toggleMembers">
           <SvgMembers />
           <span class="absolute -top-1 -right-1 inline-grid place-items-center min-w-4 h-4 px-0.5 rounded-full bg-indigo-500 text-white text-[10px] font-bold" data-testid="members-count">{{ activeCount }}</span>
         </button>
 
-        <button class="icon-btn max-md:order-4" :aria-label="t('chat')" data-testid="chat-toggle" @click="toggleChat">
+        <button class="icon-btn max-lg:order-4" :aria-label="t('chat')" data-testid="chat-toggle" @click="toggleChat">
           <SvgChat />
           <span v-if="unread" class="absolute -top-1 -right-1 inline-grid place-items-center min-w-4 h-4 px-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold" data-testid="chat-unread">{{ unread }}</span>
         </button>
 
-        <button class="inline-grid place-items-center w-11 h-11 rounded-full text-white bg-rose-600 shadow-lg shadow-rose-950/40 transition-colors hover:bg-rose-500 max-md:order-6 md:w-14 md:h-10" data-testid="hang-up" :aria-label="t('hang_up')" @click="callEnd()">
+        <button class="inline-grid place-items-center w-11 h-11 rounded-full text-white bg-rose-600 shadow-lg shadow-rose-950/40 transition-colors hover:bg-rose-500 max-lg:order-6 lg:w-14 lg:h-10" data-testid="hang-up" :aria-label="t('hang_up')" @click="callEnd()">
           <SvgEnd />
         </button>
       </div>

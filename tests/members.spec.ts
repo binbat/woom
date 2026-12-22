@@ -41,6 +41,7 @@ test.describe('members panel and host controls', () => {
       )
       await bob.getByTestId('members-toggle').click()
       await expect(bob.getByTestId('asr-keywords-input')).toHaveCount(0)
+      await expect(bob.getByTestId('recording-controls')).toHaveCount(0)
 
       // both published media by default: mic-on icons appear (may take a
       // moment until presence snapshots arrive)

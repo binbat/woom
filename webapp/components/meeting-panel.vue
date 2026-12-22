@@ -11,7 +11,7 @@ const emit = defineEmits<{
   close: []
 }>()
 
-const media = window.matchMedia('(max-width: 767px)')
+const media = window.matchMedia('(max-width: 1023px)')
 const compact = ref(media.matches)
 const update = () => {
   compact.value = media.matches
