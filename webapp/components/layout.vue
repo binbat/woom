@@ -793,6 +793,7 @@ onUnmounted(() => {
               :audio="focusedStatus?.audio"
               :video="focusedVideoEnabled"
               :name="focusedStatus?.name"
+              :avatar="focusedStatus?.avatar"
               :self="focusedStreamId === selfStreamId"
               :screen="focusedStatus?.screen"
               :facing-mode="focusedStreamId === selfStreamId ? whip.cameraFacingMode : undefined"

@@ -165,6 +165,34 @@ async fn response_text(response: reqwest::Response) -> String {
 }
 
 #[tokio::test]
+async fn presence_snapshot_includes_avatar() {
+    let (server, state) = spawn_app("http://127.0.0.1:9").await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    let stream_id = join(&client, &server, &room_id, &owner).await;
+    let avatar = "https://cdn.example.com/avatars/alice.png";
+
+    let response = bearer(
+        client.patch(format!("{}/room/{room_id}/presence", server.origin)),
+        &owner,
+    )
+    .json(&json!({
+        "name": "Alice",
+        "avatar": avatar,
+        "state": "connected",
+        "audio": true
+    }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::NO_CONTENT);
+
+    let snapshot = serde_json::to_value(state.store.snapshot(&room_id).await.unwrap()).unwrap();
+    assert_eq!(snapshot["streams"][stream_id.as_str()]["avatar"], avatar);
+}
+
+#[tokio::test]
 async fn active_membership_passwords_and_lobby_redaction_are_enforced() {
     let (server, _state) = spawn_app("http://127.0.0.1:9").await;
     let client = reqwest::Client::new();

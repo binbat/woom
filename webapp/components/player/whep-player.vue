@@ -123,7 +123,7 @@ watch(
 
 <template>
   <div class="relative flex flex-col" data-testid="video-tile" :data-stream-id="streamId">
-    <Player :stream="whep.stream" :muted="false" :width="width" :audio="userStatus.audio" :video="tileVideoVisible" :self="false" :name="userStatus.name" :show-avatar-name="videoEnabled" :disabled-tip="!videoEnabled && userStatus.video ? t('audio_only') : undefined" @playback-element="tilePlaybackElement = $event" />
+    <Player :stream="whep.stream" :muted="false" :width="width" :audio="userStatus.audio" :video="tileVideoVisible" :self="false" :name="userStatus.name" :avatar="userStatus.avatar" :show-avatar-name="videoEnabled" :disabled-tip="!videoEnabled && userStatus.video ? t('audio_only') : undefined" @playback-element="tilePlaybackElement = $event" />
     <Pin :pinned="pinned" :name="userStatus.name" @toggle="emit('togglePin')" />
     <Detail :stream-id="streamId" :conn-status="whep.connStatus" :user-status="userStatus" :restart="whep.restart" />
     <Teleport :to="issueTarget" :disabled="!issueTarget">

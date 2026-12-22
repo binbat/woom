@@ -13,6 +13,7 @@ import {
   isPictureInPictureSupported,
 } from '../../lib/util'
 import { deviceSpeaker, speakerStatus } from '../../store/atoms'
+import Avatar from '../avatar.vue'
 import SvgExitFullscreen from '../svg/exit-fullscreen.vue'
 import SvgExitPictureInPicture from '../svg/exit-pip.vue'
 import SvgFullscreen from '../svg/fullscreen.vue'
@@ -33,6 +34,7 @@ const props = defineProps<{
   screen?: boolean
   facingMode?: 'user' | 'environment'
   name?: string
+  avatar?: string
   showAvatarName?: boolean
   showMicIndicator?: boolean
   disabledTip?: string
@@ -56,7 +58,6 @@ const mediaDisabledTip = computed(
     props.disabledTip ||
     t(props.self ? 'all_your_media_disabled' : 'all_their_media_disabled')
 )
-const initial = computed(() => (props.name || '?').charAt(0).toUpperCase())
 const mirrorVideo = computed(
   () => props.self && !props.screen && props.facingMode !== 'environment'
 )
@@ -231,10 +232,12 @@ https://webkit.org/blog/6784/new-video-policies-for-ios/ -->
         style="width: clamp(4.5rem, 62cqmin, 17rem); height: clamp(4.5rem, 62cqmin, 17rem)"
       >
         <CircleWave v-if="audioTrack && audio" :stream="stream" />
-        <span
-          class="relative z-10 inline-grid h-1/2 w-1/2 place-items-center rounded-full bg-indigo-600/85 font-bold text-white shadow-lg"
+        <Avatar
+          :name="name"
+          :avatar="avatar"
+          class="relative z-10 h-1/2 w-1/2 bg-indigo-600/85 font-bold text-white shadow-lg"
           style="font-size: clamp(1rem, 13cqmin, 3.25rem)"
-        >{{ initial }}</span>
+        />
       </div>
       <p
         v-if="name && showAvatarName !== false"

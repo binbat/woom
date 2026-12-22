@@ -156,6 +156,7 @@ enum StreamState {
 interface Stream {
   userId?: string
   name: string
+  avatar?: string
   state: StreamState
   audio: boolean
   video: boolean

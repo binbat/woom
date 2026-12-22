@@ -4,6 +4,7 @@ import { kickParticipant, muteAll, Participant, Stream } from '../lib/api'
 import { errorText, t } from '../lib/i18n'
 import { getStorageUserId } from '../lib/storage'
 import { roomInfo, roomParticipants } from '../store/atoms'
+import Avatar from './avatar.vue'
 import SvgAudio from './svg/audio.vue'
 import SvgClose from './svg/close.vue'
 import SvgVideo from './svg/video.vue'
@@ -40,6 +41,7 @@ const presenceOf = (p: Participant): Partial<Stream> | undefined => {
     audio: entries.some(([, s]) => s.audio),
     video: entries.some(([, s]) => s.video),
     screen: entries.some(([, s]) => s.screen),
+    avatar: entries.find(([, s]) => s.avatar)?.[1].avatar,
   }
 }
 
@@ -91,9 +93,11 @@ const onKick = async (userId: string) => {
           class="flex items-center gap-2.5 rounded-xl px-2 py-1.5 hover:bg-control-hover"
           data-testid="member-row"
         >
-          <span class="inline-grid h-8 w-8 shrink-0 place-items-center rounded-full bg-indigo-600/70 text-sm font-semibold text-white">
-            {{ (p.name || '?').charAt(0).toUpperCase() }}
-          </span>
+          <Avatar
+            :name="p.name"
+            :avatar="presenceOf(p)?.avatar"
+            class="h-8 w-8 shrink-0 bg-indigo-600/70 text-sm font-semibold text-white"
+          />
           <div class="min-w-0 flex-1">
             <p class="truncate text-sm text-foreground">
               {{ p.name }}<span v-if="p.userId === localUserId" class="text-subtle"> {{ t('me_suffix') }}</span>

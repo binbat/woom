@@ -29,6 +29,7 @@ const loading = ref<boolean>(false)
 const joinError = ref<unknown>('')
 const password = ref('')
 const displayName = ref<string>('')
+const displayAvatar = ref<string>('')
 const deviceBar = ref<{ retryPermissions: () => Promise<void> }>()
 const mediaState = ref({
   initializing: true,
@@ -77,6 +78,7 @@ const join = async () => {
     localStreamId.value = joined.streamId
     whip.value.setStreamId(joined.streamId)
     whip.value.setUserName(name)
+    whip.value.setUserAvatar(displayAvatar.value)
     setStorageName(displayName.value)
 
     handedOff = true
@@ -99,8 +101,9 @@ const join = async () => {
 
 onMounted(() => {
   void ensureAuth()
-  const urlName = new URLSearchParams(window.location.search).get('name')
-  displayName.value = urlName || getStorageName() || ''
+  const params = new URLSearchParams(window.location.search)
+  displayName.value = params.get('name') || getStorageName() || ''
+  displayAvatar.value = params.get('avatar') || ''
 })
 
 onUnmounted(() => {
@@ -123,7 +126,7 @@ onUnmounted(() => {
         <code class="font-mono tracking-wider text-accent">{{ props.meetingId }}</code>
       </div>
       <div class="relative w-full">
-        <Player class="max-w-full" :stream="whip.stream" :muted="true" width="min(22.5rem, 92vw)" :audio="whip.userStatus.audio" :video="whip.userStatus.video" :self="true" :screen="whip.userStatus.screen" :facing-mode="whip.cameraFacingMode" :name="displayName" :show-mic-indicator="false" />
+        <Player class="max-w-full" :stream="whip.stream" :muted="true" width="min(22.5rem, 92vw)" :audio="whip.userStatus.audio" :video="whip.userStatus.video" :self="true" :screen="whip.userStatus.screen" :facing-mode="whip.cameraFacingMode" :name="displayName" :avatar="displayAvatar" :show-mic-indicator="false" />
         <div
           v-if="mediaState.initializing && !whip.userStatus.video"
           class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 rounded-2xl bg-slate-950/90 p-4 text-center text-slate-200"
