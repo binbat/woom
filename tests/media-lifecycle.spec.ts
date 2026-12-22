@@ -484,6 +484,18 @@ test.describe('device and media lifecycle', () => {
       await page.getByTestId('mobile-switch-camera').click()
 
       await expect(page.getByTestId('device-error')).toBeVisible()
+      const sheetBox = await page.getByTestId('more-menu').boundingBox()
+      const mobileToastBox = await page
+        .getByTestId('device-error')
+        .boundingBox()
+      expect(sheetBox).not.toBeNull()
+      expect(mobileToastBox).not.toBeNull()
+      expect(
+        (mobileToastBox?.y ?? 0) + (mobileToastBox?.height ?? 0)
+      ).toBeLessThan(sheetBox?.y ?? 0)
+      await page.getByTestId('device-error-dismiss').click()
+      await expect(page.getByTestId('device-error')).toHaveCount(0)
+      await expect(page.getByTestId('more-menu')).toBeVisible()
       await expect(page.getByTestId('toggle-video')).toHaveAttribute(
         'data-active',
         'false'
@@ -699,6 +711,23 @@ test.describe('device and media lifecycle', () => {
     await expect(page.getByTestId('device-error')).toBeVisible()
     await expect(selector).toBeEnabled()
     await expect(page.getByTestId('toggle-video')).toBeEnabled()
+    await page.getByTestId('device-error-dismiss').click()
+    await expect(page.getByTestId('device-error')).toHaveCount(0)
+
+    await joinRoom(page, 'Alice')
+    const controlsBefore = await page
+      .getByTestId('meeting-controls')
+      .boundingBox()
+    await selector.selectOption('camera-under-test')
+    await expect(page.getByTestId('device-error')).toBeVisible()
+    expect(await page.getByTestId('meeting-controls').boundingBox()).toEqual(
+      controlsBefore
+    )
+    const toastBox = await page.getByTestId('device-error').boundingBox()
+    expect(toastBox).not.toBeNull()
+    expect(toastBox?.y ?? 0).toBeLessThan(controlsBefore?.y ?? 0)
+    await page.getByTestId('device-error-dismiss').click()
+    await expect(page.getByTestId('device-error')).toHaveCount(0)
   })
 
   test('hang up invalidates a delayed publish start', async ({ page }) => {

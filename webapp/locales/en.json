@@ -208,6 +208,7 @@
   "invalid_credentials": "Invalid username or password",
   "recording_unavailable": "Recording is not available on this server",
   "minutes_unavailable": "Recording or audio transcription is not available on this server",
+  "close_error": "Dismiss error",
   "request_failed": "The request failed. Please try again.",
   "network_error": "Unable to connect. Please check your network.",
   "unsupported_browser": "This browser does not support WebRTC. Open the meeting in a browser that supports WebRTC, such as Chrome, Firefox, or Safari.",
