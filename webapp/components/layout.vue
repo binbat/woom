@@ -18,12 +18,13 @@ import {
 } from '../lib/api'
 import { t } from '../lib/i18n'
 import { log, setLogMeeting } from '../lib/log'
-import { getStorageStream } from '../lib/storage'
+import { getStorageUserId } from '../lib/storage'
 import {
   audioRecordingAt,
   enabledPresentation,
   joinedMeetingNo,
   joinPassword,
+  localStreamId,
   meetingAi,
   meetingAiVersion,
   meetingJoined,
@@ -59,22 +60,28 @@ const props = defineProps<{ meetingId: string }>()
 
 const copyStatus = ref(false)
 
-const localStreamId = getStorageStream()
+const localUserId = getStorageUserId()
+const selfStreamId = localStreamId.value
 const remoteUserStatus = ref<Record<string, UserStatus>>({})
 
-const whip = useWhipClient(localStreamId)
+const whip = useWhipClient(selfStreamId)
+
+const streamOwner = (id: string) => remoteUserStatus.value[id]?.userId || id
 
 const orderedRemoteIds = computed(() =>
   Object.keys(remoteUserStatus.value)
-    .map(id => ({
-      id,
-      joinAt:
-        roomParticipants.value.find(p => p.userId === id)?.joinAt ??
-        Number.MAX_SAFE_INTEGER,
-    }))
+    .map(id => {
+      const owner = streamOwner(id)
+      return {
+        id,
+        joinAt:
+          roomParticipants.value.find(p => p.userId === owner)?.joinAt ??
+          Number.MAX_SAFE_INTEGER,
+      }
+    })
     .sort((a, b) => {
       const rank = (id: string) => {
-        if (roomInfo.value.presenter === id) return 0
+        if (roomInfo.value.presenter === streamOwner(id)) return 0
         if (remoteUserStatus.value[id].screen) return 1
         return 2
       }
@@ -108,7 +115,7 @@ watch(
   }
 )
 watch(remoteUserStatus, status => {
-  if (pinnedStreamId.value !== localStreamId && !status[pinnedStreamId.value])
+  if (pinnedStreamId.value !== selfStreamId && !status[pinnedStreamId.value])
     pinnedStreamId.value = ''
 })
 const showPresentation = computed(
@@ -124,12 +131,17 @@ const focusedStreamId = computed(() => {
   if (setting.layout !== 'speaker' || showPresentation.value) return ''
   if (pinnedStreamId.value) return pinnedStreamId.value
   const presenter = roomInfo.value.presenter
-  if (presenter === localStreamId || remoteUserStatus.value[presenter])
-    return presenter
-  return orderedRemoteIds.value[0] ?? localStreamId
+  if (presenter) {
+    if (presenter === localUserId) return selfStreamId
+    const match = orderedRemoteIds.value.find(
+      id => streamOwner(id) === presenter
+    )
+    if (match) return match
+  }
+  return orderedRemoteIds.value[0] ?? selfStreamId
 })
 const focusedStatus = computed(() =>
-  focusedStreamId.value === localStreamId
+  focusedStreamId.value === selfStreamId
     ? whip.value.userStatus
     : remoteUserStatus.value[focusedStreamId.value]
 )
@@ -140,7 +152,7 @@ const mainPlaybackElement = shallowRef<HTMLVideoElement>()
 const visibleRemoteIds = computed(() => {
   const ids = orderedRemoteIds.value.slice(0, MAX_VISIBLE_TILES - 1)
   const focused = focusedStreamId.value
-  if (focused && focused !== localStreamId && !ids.includes(focused)) {
+  if (focused && focused !== selfStreamId && !ids.includes(focused)) {
     ids.splice(MAX_VISIBLE_TILES - 2, 1, focused)
   }
   return ids
@@ -151,7 +163,7 @@ const hiddenRemoteIds = computed(() =>
 watch(visibleRemoteIds, ids => {
   tileStreams.value = Object.fromEntries(
     Object.entries(tileStreams.value).filter(
-      ([id]) => id === localStreamId || ids.includes(id)
+      ([id]) => id === selfStreamId || ids.includes(id)
     )
   )
 })
@@ -255,7 +267,7 @@ const isRemoteVideoEnabled = (id: string) => {
 const focusedVideoEnabled = computed(
   () =>
     !!focusedStatus.value?.video &&
-    (focusedStreamId.value === localStreamId ||
+    (focusedStreamId.value === selfStreamId ||
       isRemoteVideoEnabled(focusedStreamId.value))
 )
 const mainPlaybackStreamId = computed(() => {
@@ -324,7 +336,7 @@ const roomEventDispatcher = () => {
       if (!seenMessages.has(data.message.id)) {
         seenMessages.add(data.message.id)
         messages.value.push(data.message)
-        if (!chatOpen.value && data.message.userId !== localStreamId)
+        if (!chatOpen.value && data.message.userId !== localUserId)
           unread.value++
       }
     } else if (data.type === 'caption') {
@@ -361,7 +373,7 @@ const callEnd = () => {
   meetingJoined.value = false
   whip.value.setSyncUserStatus(() => {})
   void whip.value.stop()
-  void leaveMeeting(props.meetingId).catch(e => {
+  void leaveMeeting(props.meetingId, selfStreamId).catch(e => {
     log('warn', 'leave_meeting_failed', String(e), {
       meetingId: props.meetingId,
     })
@@ -388,15 +400,13 @@ const applySnapshot = (data: RoomSnapshot) => {
   // heal unread for messages missed as live events (e.g. fired while the
   // events transport was connecting): unseen, post-join, not mine. Messages
   // from before my join are history, never unread.
-  const myJoinAt = data.participants.find(
-    p => p.userId === localStreamId
-  )?.joinAt
+  const myJoinAt = data.participants.find(p => p.userId === localUserId)?.joinAt
   let healed = 0
   for (const message of data.messages) {
     if (!seenMessages.has(message.id)) {
       if (
         !chatOpen.value &&
-        message.userId !== localStreamId &&
+        message.userId !== localUserId &&
         myJoinAt !== undefined &&
         message.ts >= myJoinAt
       )
@@ -406,8 +416,11 @@ const applySnapshot = (data: RoomSnapshot) => {
   }
   if (healed > 0) unread.value += healed
   messages.value = data.messages
-  const me = data.participants.find(p => p.userId === localStreamId)
-  if (data.meetingNo && me?.leaveAt) {
+  const me = data.participants.find(p => p.userId === localUserId)
+  if (
+    data.meetingNo &&
+    (me?.leaveAt || (me?.streams && !me.streams.includes(selfStreamId)))
+  ) {
     callEnd()
     return
   }
@@ -415,13 +428,13 @@ const applySnapshot = (data: RoomSnapshot) => {
     lastMuteAllAt = data.muteAllAt
   } else if (data.muteAllAt > lastMuteAllAt) {
     lastMuteAllAt = data.muteAllAt
-    if (roomInfo.value.owner !== localStreamId && whip.value.userStatus.audio) {
+    if (roomInfo.value.owner !== localUserId && whip.value.userStatus.audio) {
       void whip.value.toggleEnableAudio()
     }
   }
   streamsAll.value = data.streams || {}
   remoteUserStatus.value = Object.keys(data.streams || {})
-    .filter(i => i !== localStreamId && !!i)
+    .filter(i => i !== selfStreamId && !!i)
     .reduce(
       (map, i) => {
         map[i] = data.streams[i]
@@ -438,7 +451,7 @@ const copyMeetingLink = () => {
 }
 
 const cleanup = () => {
-  if (active) leaveMeetingKeepalive(props.meetingId)
+  if (active) leaveMeetingKeepalive(props.meetingId, selfStreamId)
 }
 
 const handleOffline = () => {
@@ -475,9 +488,13 @@ const restoreMeeting = (): Promise<void> => {
       const detail = await getRoom(props.meetingId)
       if (!isCurrent(generation)) return
       const me = detail.participants.find(
-        p => p.userId === localStreamId && !p.leaveAt
+        p => p.userId === localUserId && !p.leaveAt
       )
-      if (detail.meeting?.meetingNo !== joinedMeetingNo.value || !me) {
+      if (
+        detail.meeting?.meetingNo !== joinedMeetingNo.value ||
+        !me ||
+        (me.streams && !me.streams.includes(selfStreamId))
+      ) {
         callEnd()
         return
       }
@@ -487,7 +504,13 @@ const restoreMeeting = (): Promise<void> => {
         eventsStream = detail.eventsStream
         void connectEvents()
       }
-      if (!(await setPresence(props.meetingId, whip.value.userStatus))) {
+      if (
+        !(await setPresence(
+          props.meetingId,
+          whip.value.userStatus,
+          selfStreamId
+        ))
+      ) {
         throw new Error('presence rejected')
       }
       if (!isCurrent(generation)) return
@@ -518,7 +541,11 @@ const heartbeatPresence = async () => {
   const generation = lifecycle
   if (setting.captionTranslationEnabled)
     void setCaptionTranslation(props.meetingId, true, setting.captionLanguage)
-  const present = await setPresence(props.meetingId, whip.value.userStatus)
+  const present = await setPresence(
+    props.meetingId,
+    whip.value.userStatus,
+    selfStreamId
+  )
   if (isCurrent(generation) && !present) await restoreMeeting()
 }
 
@@ -655,7 +682,7 @@ onUnmounted(() => {
           <LayoutSelect />
           <select v-if="setting.layout === 'speaker'" :value="pinnedStreamId" class="input-control min-w-0 max-w-48 px-2 py-1.5 text-sm" :aria-label="t('focus_participant')" data-testid="focus-participant" @change="pinnedStreamId = ($event.target as HTMLSelectElement).value">
             <option value="">{{ t('automatic_focus') }}</option>
-            <option :value="localStreamId">{{ whip.userStatus.name }}{{ t('me_suffix') }}</option>
+            <option :value="selfStreamId">{{ whip.userStatus.name }}{{ t('me_suffix') }}</option>
             <option v-for="id in orderedRemoteIds" :key="id" :value="id">{{ remoteUserStatus[id].name }}</option>
           </select>
         </div>
@@ -684,9 +711,9 @@ onUnmounted(() => {
               :audio="focusedStatus?.audio"
               :video="focusedVideoEnabled"
               :name="focusedStatus?.name"
-              :self="focusedStreamId === localStreamId"
+              :self="focusedStreamId === selfStreamId"
               :screen="focusedStatus?.screen"
-              :facing-mode="focusedStreamId === localStreamId ? whip.cameraFacingMode : undefined"
+              :facing-mode="focusedStreamId === selfStreamId ? whip.cameraFacingMode : undefined"
               width="100%"
               class="h-auto lg:h-full max-w-full"
               @playback-element="mainPlaybackElement = $event"
@@ -699,7 +726,7 @@ onUnmounted(() => {
           <div ref="videoGrid" :class="showMain
             ? 'flex lg:flex-col flex-row gap-3 shrink-0 overflow-auto lg:w-40'
             : 'flex-1 min-h-0 w-full self-center flex flex-wrap items-center justify-center content-center-safe gap-4 overflow-y-auto'" :style="{ maxWidth: showMain ? undefined : galleryLayout.maxWidth }" data-testid="video-grid">
-            <WhipPlayer class="shrink-0" :style="{ width: tileWidth }" :stream-id="localStreamId" width="100%" :pinned="pinnedStreamId === localStreamId" :show-screen="!showPresentation" @toggle-pin="togglePin(localStreamId)" @stream-change="setTileStream(localStreamId, $event)" />
+            <WhipPlayer class="shrink-0" :style="{ width: tileWidth }" :stream-id="selfStreamId" width="100%" :pinned="pinnedStreamId === selfStreamId" :show-screen="!showPresentation" @toggle-pin="togglePin(selfStreamId)" @stream-change="setTileStream(selfStreamId, $event)" />
             <WhepPlayer v-for="i in visibleRemoteIds" :key="i" class="shrink-0" :style="{ width: tileWidth }" :stream-id="i" :user-status="remoteUserStatus[i]" width="100%" :video-enabled="isRemoteVideoEnabled(i)" :video-overridden="isRemoteVideoOverridden(i) || focusedStreamId === i" :main-playback-element="mainPlaybackStreamId === i ? mainPlaybackElement : undefined" @toggle-video="toggleRemoteVideo(i)" :pinned="pinnedStreamId === i" :show-screen="!showPresentation" @toggle-pin="togglePin(i)" @stream-change="setTileStream(i, $event)" />
 
             <div v-if="hiddenRemoteIds.length" class="aspect-ratio-[4/3] shrink-0 flex flex-col justify-center items-center rounded-2xl bg-control ring-1 ring-line" :style="{ width: tileWidth }" :title="hiddenRemoteIds.map(i => remoteUserStatus[i].name).join(', ')" data-testid="overflow-tile">
@@ -747,7 +774,7 @@ onUnmounted(() => {
           </span>
         </button>
 
-        <DeviceBar class="max-md:contents" :stream-id="localStreamId" />
+        <DeviceBar class="max-md:contents" :stream-id="selfStreamId" />
 
         <button class="icon-btn max-md:order-3" :aria-label="t('members')" data-testid="members-toggle" @click="toggleMembers">
           <SvgMembers />

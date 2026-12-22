@@ -51,6 +51,7 @@ interface Participant {
   role: 'owner' | 'member'
   joinAt: number
   leaveAt?: number
+  streams?: string[]
 }
 
 interface RoomDetail extends Room {
@@ -67,6 +68,7 @@ interface RoomDetail extends Room {
 interface JoinResponse {
   meetingNo: string
   userId: string
+  streamId: string
   role: 'owner' | 'member'
   name: string
 }
@@ -152,6 +154,7 @@ enum StreamState {
 }
 
 interface Stream {
+  userId?: string
   name: string
   state: StreamState
   audio: boolean
@@ -296,19 +299,21 @@ async function joinMeeting(
   return res.json()
 }
 
-async function leaveMeeting(id: string): Promise<void> {
+async function leaveMeeting(id: string, streamId?: string): Promise<void> {
   await fetch(`/room/${id}/leave`, {
     headers: authHeaders(),
     method: 'POST',
+    body: streamId ? JSON.stringify({ streamId }) : undefined,
     keepalive: true,
   })
 }
 
 /** keepalive variant for page-unload cleanup */
-function leaveMeetingKeepalive(id: string) {
+function leaveMeetingKeepalive(id: string, streamId?: string) {
   void fetch(`/room/${id}/leave`, {
     headers: authHeaders(),
     method: 'POST',
+    body: streamId ? JSON.stringify({ streamId }) : undefined,
     keepalive: true,
   }).catch(() => {})
 }
@@ -337,12 +342,16 @@ async function kickParticipant(id: string, userId: string): Promise<void> {
   if (!res.ok) throw new ApiError(res.status, await res.text())
 }
 
-async function setPresence(id: string, status: Stream): Promise<boolean> {
+async function setPresence(
+  id: string,
+  status: Stream,
+  streamId?: string
+): Promise<boolean> {
   try {
     const res = await fetch(`/room/${id}/presence`, {
       headers: authHeaders(),
       method: 'PATCH',
-      body: JSON.stringify(status),
+      body: JSON.stringify(streamId ? { ...status, streamId } : status),
     })
     if (!res.ok) console.warn('presence rejected:', res.status)
     return res.ok

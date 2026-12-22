@@ -300,9 +300,9 @@ async fn wait_for_record(
     panic!("timed out waiting for archived recording state");
 }
 
-async fn publish(client: &reqwest::Client, server: &TestServer, user: &TestUser) {
+async fn publish(client: &reqwest::Client, server: &TestServer, user: &TestUser, stream_id: &str) {
     let response = bearer(
-        client.post(format!("{}/whip/{}", server.origin, user.stream_id)),
+        client.post(format!("{}/whip/{}", server.origin, stream_id)),
         user,
     )
     .body("offer")
@@ -441,17 +441,17 @@ async fn recording_streams_follow_publishers_and_stop_on_leave_and_end() {
     let owner = new_user(&client, &server).await;
     let guest = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
-    join(&client, &server, &room_id, &guest).await;
-    publish(&client, &server, &owner).await;
-    publish(&client, &server, &guest).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+    let guest_stream = join(&client, &server, &room_id, &guest).await;
+    publish(&client, &server, &owner, &owner_stream).await;
+    publish(&client, &server, &guest, &guest_stream).await;
     assert!(upstream_state.starts.lock().unwrap().is_empty());
 
     let started = start_recording(&client, &server, &room_id, &owner).await;
     assert_eq!(started.status(), ReqwestStatus::OK);
     let mut starts = upstream_state.starts.lock().unwrap().clone();
     starts.sort();
-    let mut expected = vec![owner.stream_id.clone(), guest.stream_id.clone()];
+    let mut expected = vec![owner_stream.clone(), guest_stream.clone()];
     expected.sort();
     assert_eq!(starts, expected);
 
@@ -466,7 +466,7 @@ async fn recording_streams_follow_publishers_and_stop_on_leave_and_end() {
     assert_eq!(left.status(), ReqwestStatus::NO_CONTENT);
     assert_eq!(
         upstream_state.stops.lock().unwrap().as_slice(),
-        std::slice::from_ref(&guest.stream_id)
+        std::slice::from_ref(&guest_stream)
     );
 
     // Ending the meeting stops the rest and archives the entries.
@@ -525,16 +525,16 @@ async fn recording_starts_for_late_publishers() {
     let client = reqwest::Client::new();
     let owner = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
 
     // Recording is on before anyone publishes; publishing picks it up.
     let started = start_recording(&client, &server, &room_id, &owner).await;
     assert_eq!(started.status(), ReqwestStatus::OK);
     assert!(upstream_state.starts.lock().unwrap().is_empty());
-    publish(&client, &server, &owner).await;
+    publish(&client, &server, &owner, &owner_stream).await;
     assert_eq!(
         upstream_state.starts.lock().unwrap().as_slice(),
-        std::slice::from_ref(&owner.stream_id)
+        std::slice::from_ref(&owner_stream)
     );
 }
 
@@ -546,8 +546,8 @@ async fn audio_and_video_recording_switches_are_independent() {
     let client = reqwest::Client::new();
     let owner = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
-    publish(&client, &server, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+    publish(&client, &server, &owner, &owner_stream).await;
 
     let started = set_audio_recording(&client, &server, &room_id, &owner, true).await;
     assert_eq!(started.status(), ReqwestStatus::OK);
@@ -561,7 +561,7 @@ async fn audio_and_video_recording_switches_are_independent() {
     );
     assert_eq!(
         upstream_state.start_modes.lock().unwrap().as_slice(),
-        &[(owner.stream_id.clone(), true, false)]
+        &[(owner_stream.clone(), true, false)]
     );
 
     let started = start_recording(&client, &server, &room_id, &owner).await;
@@ -577,8 +577,8 @@ async fn audio_and_video_recording_switches_are_independent() {
     assert_eq!(
         upstream_state.start_modes.lock().unwrap().as_slice(),
         &[
-            (owner.stream_id.clone(), true, false),
-            (owner.stream_id.clone(), true, true)
+            (owner_stream.clone(), true, false),
+            (owner_stream.clone(), true, true)
         ]
     );
     assert_eq!(upstream_state.stops.lock().unwrap().len(), 1);
@@ -620,7 +620,7 @@ async fn audio_and_video_recording_switches_are_independent() {
     assert_eq!(upstream_state.start_modes.lock().unwrap().len(), 3);
     assert_eq!(
         upstream_state.start_modes.lock().unwrap()[2],
-        (owner.stream_id.clone(), true, false)
+        (owner_stream.clone(), true, false)
     );
     assert_eq!(upstream_state.stops.lock().unwrap().len(), 2);
 
@@ -665,8 +665,8 @@ async fn temporary_minutes_audio_is_deleted_only_after_transcription() {
     let client = reqwest::Client::new();
     let owner = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
-    publish(&client, &server, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+    publish(&client, &server, &owner, &owner_stream).await;
 
     let started = set_minutes_recording(&client, &server, &room_id, &owner, true).await;
     assert_eq!(started.status(), ReqwestStatus::OK);
@@ -680,7 +680,7 @@ async fn temporary_minutes_audio_is_deleted_only_after_transcription() {
     );
     assert_eq!(
         upstream_state.start_modes.lock().unwrap().as_slice(),
-        &[(owner.stream_id.clone(), true, false)]
+        &[(owner_stream.clone(), true, false)]
     );
     let record_dir = upstream_state.record_dirs.lock().unwrap()[0].clone();
     seed_recorded_audio(&upstream_state, &record_dir);
@@ -776,8 +776,8 @@ async fn failed_minutes_transcription_retains_audio_for_retry() {
     let client = reqwest::Client::new();
     let owner = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
-    publish(&client, &server, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+    publish(&client, &server, &owner, &owner_stream).await;
     let started = set_minutes_recording(&client, &server, &room_id, &owner, true).await;
     assert_eq!(started.status(), ReqwestStatus::OK);
     let record_dir = upstream_state.record_dirs.lock().unwrap()[0].clone();
@@ -851,8 +851,8 @@ async fn minutes_cleanup_preserves_retained_audio_segments() {
     let client = reqwest::Client::new();
     let owner = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
-    publish(&client, &server, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+    publish(&client, &server, &owner, &owner_stream).await;
     assert_eq!(
         set_minutes_recording(&client, &server, &room_id, &owner, true)
             .await
@@ -932,12 +932,12 @@ async fn recording_toggle_surfaces_a_missing_recorder_feature() {
 async fn archived_recording(
     client: &reqwest::Client,
     server: &TestServer,
-) -> (TestUser, TestUser, String, String) {
+) -> (TestUser, TestUser, String, String, String) {
     let owner = new_user(client, server).await;
     let outsider = new_user(client, server).await;
     let room_id = new_room(client, server, &owner).await;
-    join(client, server, &room_id, &owner).await;
-    publish(client, server, &owner).await;
+    let owner_stream = join(client, server, &room_id, &owner).await;
+    publish(client, server, &owner, &owner_stream).await;
     let started = start_recording(client, server, &room_id, &owner).await;
     assert_eq!(started.status(), ReqwestStatus::OK);
     let ended = bearer(
@@ -959,7 +959,7 @@ async fn archived_recording(
     .await
     .unwrap();
     let meeting_no = records[0]["meetingNo"].as_str().unwrap().to_string();
-    (owner, outsider, room_id, meeting_no)
+    (owner, outsider, room_id, meeting_no, owner_stream)
 }
 
 #[tokio::test]
@@ -968,9 +968,10 @@ async fn playback_proxy_serves_objects_with_tickets() {
     let upstream = serve(recorder_router(upstream_state.clone())).await;
     let (server, _state) = spawn_recording_app(&upstream.origin).await;
     let client = reqwest::Client::new();
-    let (owner, outsider, room_id, meeting_no) = archived_recording(&client, &server).await;
+    let (owner, outsider, room_id, meeting_no, owner_stream) =
+        archived_recording(&client, &server).await;
 
-    let manifest_path = format!("{}/1762842203/manifest.mpd", owner.stream_id);
+    let manifest_path = format!("{}/1762842203/manifest.mpd", owner_stream);
     upstream_state.objects.lock().unwrap().insert(
         manifest_path.clone(),
         ("application/dash+xml".to_string(), b"<MPD/>".to_vec()),
@@ -1099,9 +1100,10 @@ async fn admin_deletes_recording_entries() {
     let upstream = serve(recorder_router(upstream_state.clone())).await;
     let (server, _state) = spawn_recording_app(&upstream.origin).await;
     let client = reqwest::Client::new();
-    let (owner, _outsider, _room_id, meeting_no) = archived_recording(&client, &server).await;
+    let (_owner, _outsider, _room_id, meeting_no, owner_stream) =
+        archived_recording(&client, &server).await;
     let token = admin_login_token(&client, &server).await;
-    let record_dir = format!("{}/1762842203", owner.stream_id);
+    let record_dir = format!("{}/1762842203", owner_stream);
 
     let deleted = client
         .delete(format!(
@@ -1142,6 +1144,6 @@ async fn admin_deletes_recording_entries() {
     assert!(writes[0].starts_with("PATCH"));
     assert!(writes[1].starts_with("DELETE"));
     assert!(writes[1].contains("\"delete_files\":true"));
-    assert!(writes[0].contains(&owner.stream_id));
+    assert!(writes[0].contains(&owner_stream));
     assert!(writes[0].contains("1762842203"));
 }

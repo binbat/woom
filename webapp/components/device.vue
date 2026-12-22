@@ -11,6 +11,7 @@ import {
 } from '../lib/api'
 import { Device, deviceNone, deviceScreen } from '../lib/device'
 import { errorText, t } from '../lib/i18n'
+import { getStorageUserId } from '../lib/storage'
 import { isMobile, isScreenShareSupported } from '../lib/util'
 import {
   audioRecordingAt,
@@ -73,8 +74,9 @@ const deviceVideo = ref<Device[]>([deviceNone])
 const isSetting = ref(false)
 const mobileActionsOpen = ref(false)
 
+const localUserId = getStorageUserId()
 const recordLoading = ref<'audio' | 'video' | 'minutes' | null>(null)
-const isOwner = computed(() => roomInfo.value.owner === props.streamId)
+const isOwner = computed(() => roomInfo.value.owner === localUserId)
 
 const toggleRecording = async (mode: 'audio' | 'video' | 'minutes') => {
   if (recordLoading.value) return
@@ -274,7 +276,7 @@ const screenResolutions = [
 watch(
   [() => roomInfo.value.presenter, () => whip.value.userStatus.screen],
   ([presenter]) => {
-    if (presenter && presenter !== props.streamId) {
+    if (presenter && presenter !== localUserId) {
       void whip.value.revokeScreenSharing()
     }
   },
@@ -305,7 +307,7 @@ const canShareScreen = computed(
     (whip.value.userStatus.screen ||
       (isScreenShareSupported &&
         (!roomInfo.value.presenter ||
-          roomInfo.value.presenter === props.streamId)))
+          roomInfo.value.presenter === localUserId)))
 )
 
 const showCameraSwitch = computed(

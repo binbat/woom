@@ -107,8 +107,17 @@ export async function getApiToken(page: Page): Promise<string> {
   return token
 }
 
+export async function getUserId(page: Page): Promise<string> {
+  const userId = await page.evaluate(() => localStorage.getItem('stream'))
+  if (!userId) throw new Error('User id is missing')
+  return userId
+}
+
 export async function getStreamId(page: Page): Promise<string> {
-  const stream = await page.evaluate(() => localStorage.getItem('stream'))
+  const stream = await page
+    .getByTestId('video-tile')
+    .first()
+    .getAttribute('data-stream-id')
   if (!stream) throw new Error('Stream id is missing')
   return stream
 }

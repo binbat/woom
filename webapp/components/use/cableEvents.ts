@@ -23,6 +23,7 @@ import { WHEPClient } from 'whip-whep/whep'
 import { type RoomEvent, token } from '../../lib/api'
 import { log } from '../../lib/log'
 import { hasWebRtc } from '../../lib/util'
+import { localStreamId } from '../../store/atoms'
 
 const RECONNECT_BASE_MS = 500
 const RECONNECT_MAX_MS = 10_000
@@ -154,9 +155,12 @@ export default function connectCableEvents(
       scheduleReconnect()
     }
     try {
+      const clientQuery = localStreamId.value
+        ? `?client=${encodeURIComponent(localStreamId.value)}`
+        : ''
       current.view = current.client.view(
         pc,
-        `${location.origin}/whep/${eventsStream}`,
+        `${location.origin}/whep/${eventsStream}${clientQuery}`,
         token
       )
       await current.view

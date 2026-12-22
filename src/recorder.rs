@@ -210,10 +210,16 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
         return;
     };
     let name = room
-        .participants
-        .iter()
-        .find(|participant| participant.user_id == session.user_id)
-        .map(|participant| participant.name.clone())
+        .streams
+        .get(&session.stream_id)
+        .map(|presence| presence.name.clone())
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            room.participants
+                .iter()
+                .find(|participant| participant.user_id == session.user_id)
+                .map(|participant| participant.name.clone())
+        })
         .unwrap_or_default();
     start_stream(
         state,

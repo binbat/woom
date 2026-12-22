@@ -139,7 +139,12 @@ async fn new_room(client: &reqwest::Client, server: &TestServer, owner: &TestUse
         .to_string()
 }
 
-async fn join(client: &reqwest::Client, server: &TestServer, room_id: &str, user: &TestUser) {
+async fn join(
+    client: &reqwest::Client,
+    server: &TestServer,
+    room_id: &str,
+    user: &TestUser,
+) -> String {
     let response = bearer(
         client.post(format!("{}/room/{room_id}/join", server.origin)),
         user,
@@ -149,6 +154,10 @@ async fn join(client: &reqwest::Client, server: &TestServer, room_id: &str, user
     .await
     .unwrap();
     assert_eq!(response.status(), ReqwestStatus::OK);
+    response.json::<Value>().await.unwrap()["streamId"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 async fn response_text(response: reqwest::Response) -> String {
@@ -430,14 +439,11 @@ async fn media_proxy_authorizes_nested_routes_and_preserves_headers() {
     let owner = new_user(&client, &server).await;
     let guest = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
-    join(&client, &server, &room_id, &guest).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+    let guest_stream = join(&client, &server, &room_id, &guest).await;
 
     let response = bearer(
-        client.post(format!(
-            "{}/whip/{}/session",
-            server.origin, owner.stream_id
-        )),
+        client.post(format!("{}/whip/{}/session", server.origin, owner_stream)),
         &owner,
     )
     .header(header::IF_MATCH.as_str(), "\"etag\"")
@@ -449,7 +455,7 @@ async fn media_proxy_authorizes_nested_routes_and_preserves_headers() {
     assert_eq!(response.status(), ReqwestStatus::CREATED);
     assert_eq!(
         response.headers()[header::LOCATION.as_str()],
-        format!("/whip/{}/session", owner.stream_id)
+        format!("/whip/{}/session", owner_stream)
     );
     let body = response.json::<Value>().await.unwrap();
     assert_eq!(body["authorization"], "Bearer upstream-token");
@@ -460,7 +466,7 @@ async fn media_proxy_authorizes_nested_routes_and_preserves_headers() {
     let other_room = new_room(&client, &server, &outsider).await;
     join(&client, &server, &other_room, &outsider).await;
     let different_meeting = bearer(
-        client.get(format!("{}/whep/{}", server.origin, owner.stream_id)),
+        client.get(format!("{}/whep/{}", server.origin, owner_stream)),
         &outsider,
     )
     .send()
@@ -468,7 +474,7 @@ async fn media_proxy_authorizes_nested_routes_and_preserves_headers() {
     .unwrap();
     assert_eq!(different_meeting.status(), ReqwestStatus::FORBIDDEN);
     let shared = bearer(
-        client.get(format!("{}/whep/{}", server.origin, owner.stream_id)),
+        client.get(format!("{}/whep/{}", server.origin, owner_stream)),
         &guest,
     )
     .send()
@@ -487,7 +493,7 @@ async fn media_proxy_authorizes_nested_routes_and_preserves_headers() {
     .unwrap();
     assert_eq!(kicked.status(), ReqwestStatus::NO_CONTENT);
     let after_kick = bearer(
-        client.get(format!("{}/whep/{}", server.origin, owner.stream_id)),
+        client.get(format!("{}/whep/{}", server.origin, owner_stream)),
         &guest,
     )
     .send()
@@ -495,12 +501,13 @@ async fn media_proxy_authorizes_nested_routes_and_preserves_headers() {
     .unwrap();
     assert_eq!(after_kick.status(), ReqwestStatus::FORBIDDEN);
     let missing_auth = client
-        .post(format!("{}/whip/{}", server.origin, owner.stream_id))
+        .post(format!("{}/whip/{}", server.origin, owner_stream))
         .body("sdp")
         .send()
         .await
         .unwrap();
     assert_eq!(missing_auth.status(), ReqwestStatus::UNAUTHORIZED);
+    let _ = guest_stream;
 }
 
 async fn session_upstream(headers: HeaderMap, OriginalUri(uri): OriginalUri) -> Response {
@@ -538,13 +545,13 @@ async fn media_sessions_preserve_location_and_enforce_binding_and_membership() {
     let guest = new_user(&client, &server).await;
     let outsider = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
     join(&client, &server, &room_id, &guest).await;
     let other_room = new_room(&client, &server, &outsider).await;
     join(&client, &server, &other_room, &outsider).await;
 
     let initial = bearer(
-        client.post(format!("{}/whip/{}", server.origin, owner.stream_id)),
+        client.post(format!("{}/whip/{}", server.origin, owner_stream)),
         &owner,
     )
     .body("offer")
@@ -661,7 +668,7 @@ async fn media_sessions_preserve_location_and_enforce_binding_and_membership() {
     assert_eq!(after_delete.status(), ReqwestStatus::FORBIDDEN);
 
     let initial = bearer(
-        client.post(format!("{}/whep/{}", server.origin, owner.stream_id)),
+        client.post(format!("{}/whep/{}", server.origin, owner_stream)),
         &guest,
     )
     .body("offer")
@@ -761,9 +768,9 @@ async fn proxy_response_body_errors_are_bad_gateway() {
     let client = reqwest::Client::new();
     let owner = new_user(&client, &server).await;
     let room_id = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room_id, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
     let response = bearer(
-        client.post(format!("{}/whip/{}", server.origin, owner.stream_id)),
+        client.post(format!("{}/whip/{}", server.origin, owner_stream)),
         &owner,
     )
     .body("sdp")
@@ -1496,7 +1503,7 @@ async fn caption_streams_lists_audio_speakers_for_rooms_with_meetings() {
     let body = response.json::<Value>().await.unwrap();
     assert!(body["rooms"].as_array().unwrap().is_empty());
 
-    join(&client, &server, &room_id, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
     join(&client, &server, &room_id, &guest).await;
     join(&client, &server, &other_room, &other).await;
     for (user, presence) in [
@@ -1530,6 +1537,7 @@ async fn caption_streams_lists_audio_speakers_for_rooms_with_meetings() {
     let speakers = room["speakers"].as_array().unwrap();
     assert_eq!(speakers.len(), 1);
     assert_eq!(speakers[0]["userId"], owner.stream_id);
+    assert_eq!(speakers[0]["streamId"], owner_stream);
     assert_eq!(speakers[0]["name"], "test-user");
     let quiet = rooms
         .iter()

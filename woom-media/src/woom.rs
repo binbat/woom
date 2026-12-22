@@ -4,8 +4,9 @@
 //! `CAPTION_TOKEN`):
 //!
 //! - `GET {WOOM_URL}/caption/streams` lists rooms with ongoing meetings and
-//!   the participants currently publishing audio. A speaker's `userId` is the
-//!   Live777 stream id they publish WHIP under.
+//!   the participant streams currently publishing audio. A speaker's
+//!   `streamId` is the Live777 stream id they publish WHIP under (falling back
+//!   to `userId` for older servers).
 //! - `POST {WOOM_URL}/room/{roomId}/caption` submits a caption segment
 //!   (`201 Created`). Posts sharing an `id` revise the same segment
 //!   client-side: partials of one utterance share an id, the final commits it.
@@ -52,6 +53,8 @@ pub struct SpeakerInfo {
     #[serde(default)]
     pub meeting_no: String,
     pub user_id: String,
+    #[serde(default)]
+    pub stream_id: String,
     #[serde(default)]
     pub name: String,
 }
@@ -156,9 +159,14 @@ mod tests {
             vec![SpeakerInfo {
                 meeting_no: String::new(),
                 user_id: "<uuid>".to_string(),
+                stream_id: String::new(),
                 name: "Alice".to_string(),
             }]
         );
+
+        let body = r#"{"rooms":[{"roomId":"123-456-789","speakers":[{"userId":"u1","streamId":"s1","name":"Alice"}]}]}"#;
+        let streams: CaptionStreams = serde_json::from_str(body).unwrap();
+        assert_eq!(streams.rooms[0].speakers[0].stream_id, "s1");
     }
 
     #[test]

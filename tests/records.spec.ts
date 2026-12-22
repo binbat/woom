@@ -2,7 +2,7 @@ import { type APIRequestContext, expect, test } from '@playwright/test'
 import {
   createMeeting,
   getApiToken,
-  getStreamId,
+  getUserId,
   joinMeetingFromWelcome,
   joinRoom,
 } from './helper'
@@ -35,7 +35,7 @@ test.describe('meeting records', () => {
   test('owner sees transcript in room history', async ({ page, request }) => {
     const roomId = await createMeeting(page)
     await joinRoom(page, 'Alice')
-    const userId = await getStreamId(page)
+    const userId = await getUserId(page)
 
     // final segments are archived into the record; partials never persist
     for (const body of [

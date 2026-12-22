@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { endMeeting, patchRoom } from '../lib/api'
 import { t } from '../lib/i18n'
-import { delStorage, getStorageStream } from '../lib/storage'
+import { delStorage, getStorageUserId } from '../lib/storage'
 import { meetingId, roomInfo, roomParticipants } from '../store/atoms'
 import { setting } from '../store/setting'
 import SettingItem from './setting-item.vue'
@@ -10,7 +10,7 @@ import SettingItem from './setting-item.vue'
 const isReset = ref(false)
 
 const isOwner = computed(
-  () => !!meetingId.value && roomInfo.value.owner === getStorageStream()
+  () => !!meetingId.value && roomInfo.value.owner === getStorageUserId()
 )
 
 const activeParticipants = computed(() =>

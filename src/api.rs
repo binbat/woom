@@ -647,6 +647,7 @@ fn join_response(result: JoinResult) -> Response {
     Json(json!({
         "meetingNo": result.meeting_no,
         "userId": result.user_id,
+        "streamId": result.stream_id,
         "role": result.role,
         "name": result.name,
     }))
@@ -673,15 +674,31 @@ async fn join_meeting(
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct LeaveRequest {
+    stream_id: Option<String>,
+}
+
 async fn leave_meeting(
     State(state): State<AppState>,
     Path(room_id): Path<String>,
     axum::Extension(user): axum::Extension<UserId>,
+    body: Option<Json<LeaveRequest>>,
 ) -> Response {
+    let stream_id = body
+        .and_then(|b| b.0.stream_id)
+        .filter(|sid| !sid.is_empty());
     let guard = state.write_gate.lock().await;
-    match state.store.leave(&room_id, &user.0).await {
+    match state
+        .store
+        .leave(&room_id, &user.0, stream_id.as_deref())
+        .await
+    {
         Ok(command) => {
-            let sessions = proxy::take_media_sessions(&state, &room_id, Some(&user.0)).await;
+            let sessions =
+                proxy::take_media_sessions(&state, &room_id, Some(&user.0), stream_id.as_deref())
+                    .await;
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
@@ -701,7 +718,7 @@ async fn end_meeting(
     let guard = state.write_gate.lock().await;
     match state.store.end(&room_id, &user.0).await {
         Ok(command) => {
-            let sessions = proxy::take_media_sessions(&state, &room_id, None).await;
+            let sessions = proxy::take_media_sessions(&state, &room_id, None, None).await;
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
@@ -736,7 +753,7 @@ async fn remove_participant(
     let guard = state.write_gate.lock().await;
     match state.store.kick(&room_id, &user.0, &target).await {
         Ok(command) => {
-            let sessions = proxy::take_media_sessions(&state, &room_id, Some(&target)).await;
+            let sessions = proxy::take_media_sessions(&state, &room_id, Some(&target), None).await;
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
@@ -1270,14 +1287,37 @@ async fn start_audio_transcription(
 
 // ---------- presence ----------
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct PresenceRequest {
+    stream_id: Option<String>,
+    name: String,
+    state: String,
+    audio: bool,
+    video: bool,
+    screen: bool,
+}
+
 async fn set_presence(
     State(state): State<AppState>,
     Path(room_id): Path<String>,
     axum::Extension(user): axum::Extension<UserId>,
-    Json(presence): Json<Presence>,
+    Json(body): Json<PresenceRequest>,
 ) -> Response {
+    let presence = Presence {
+        user_id: user.0.clone(),
+        name: body.name,
+        state: body.state,
+        audio: body.audio,
+        video: body.video,
+        screen: body.screen,
+    };
     let _guard = state.write_gate.lock().await;
-    match state.store.set_presence(&room_id, &user.0, presence).await {
+    match state
+        .store
+        .set_presence(&room_id, &user.0, body.stream_id.as_deref(), presence)
+        .await
+    {
         Ok(command) => {
             publish(&state, &command).await;
             StatusCode::NO_CONTENT.into_response()

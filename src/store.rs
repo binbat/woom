@@ -144,6 +144,7 @@ struct Inner {
     /// number and user id. This is runtime state and is not persisted.
     caption_translations: HashMap<String, HashMap<String, TimedCaptionTranslation>>,
     last_seen: HashMap<(String, String), i64>,
+    stream_last_seen: HashMap<(String, String), i64>,
     revisions: HashMap<String, u64>,
 }
 
@@ -319,6 +320,10 @@ impl Inner {
                 if participant.leave_at.is_none() {
                     participant.leave_at = Some(ended_at);
                 }
+                for stream_id in participant.streams.drain(..) {
+                    self.stream_last_seen
+                        .remove(&(meeting_no.to_string(), stream_id));
+                }
                 self.last_seen
                     .remove(&(meeting_no.to_string(), participant.user_id.clone()));
             }
@@ -406,6 +411,7 @@ pub struct RoomPatch {
 pub struct JoinResult {
     pub meeting_no: String,
     pub user_id: String,
+    pub stream_id: String,
     pub role: Role,
     pub name: String,
 }
@@ -505,14 +511,25 @@ impl Store {
             data,
             ..Inner::default()
         };
-        for (meeting_no, participants) in &inner.data.participants {
-            for participant in participants
-                .iter()
-                .filter(|participant| participant.leave_at.is_none())
-            {
-                inner
-                    .last_seen
-                    .insert((meeting_no.clone(), participant.user_id.clone()), now);
+        let active_meetings: Vec<String> = inner.data.current.values().cloned().collect();
+        for meeting_no in active_meetings {
+            if let Some(participants) = inner.data.participants.get_mut(&meeting_no) {
+                for participant in participants
+                    .iter_mut()
+                    .filter(|participant| participant.leave_at.is_none())
+                {
+                    if participant.streams.is_empty() {
+                        participant.streams.push(participant.user_id.clone());
+                    }
+                    inner
+                        .last_seen
+                        .insert((meeting_no.clone(), participant.user_id.clone()), now);
+                    for stream_id in &participant.streams {
+                        inner
+                            .stream_last_seen
+                            .insert((meeting_no.clone(), stream_id.clone()), now);
+                    }
+                }
             }
         }
         Ok(Self {
@@ -632,15 +649,28 @@ impl Store {
         Ok(())
     }
 
-    pub async fn whip_authorization(&self, user_id: &str, stream_id: &str) -> Option<MediaGrant> {
-        if user_id != stream_id {
-            return None;
+    pub async fn owns_stream(
+        &self,
+        room_id: &str,
+        meeting_no: &str,
+        user_id: &str,
+        stream_id: &str,
+    ) -> bool {
+        let inner = self.inner.read().await;
+        if inner.data.current.get(room_id).map(String::as_str) != Some(meeting_no) {
+            return false;
         }
+        inner
+            .active_participant(meeting_no, user_id)
+            .is_some_and(|participant| participant.streams.iter().any(|s| s == stream_id))
+    }
+
+    pub async fn whip_authorization(&self, user_id: &str, stream_id: &str) -> Option<MediaGrant> {
         let inner = self.inner.read().await;
         inner.data.current.iter().find_map(|(room_id, meeting_no)| {
             inner
                 .active_participant(meeting_no, user_id)
-                .is_some()
+                .is_some_and(|participant| participant.streams.iter().any(|s| s == stream_id))
                 .then(|| MediaGrant {
                     room_id: room_id.clone(),
                     meeting_no: meeting_no.clone(),
@@ -651,9 +681,19 @@ impl Store {
     pub async fn whep_authorization(&self, user_id: &str, target_id: &str) -> Option<MediaGrant> {
         let inner = self.inner.read().await;
         inner.data.current.iter().find_map(|(room_id, meeting_no)| {
-            (inner.active_participant(meeting_no, user_id).is_some()
-                && inner.active_participant(meeting_no, target_id).is_some())
-            .then(|| MediaGrant {
+            let caller_active = inner.active_participant(meeting_no, user_id).is_some();
+            let target_active =
+                inner
+                    .data
+                    .participants
+                    .get(meeting_no)
+                    .is_some_and(|participants| {
+                        participants.iter().any(|participant| {
+                            participant.leave_at.is_none()
+                                && participant.streams.iter().any(|s| s == target_id)
+                        })
+                    });
+            (caller_active && target_active).then(|| MediaGrant {
                 room_id: room_id.clone(),
                 meeting_no: meeting_no.clone(),
             })
@@ -741,6 +781,7 @@ impl Store {
             let name = name
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| user_id.to_string());
+            let stream_id = uuid::Uuid::new_v4().to_string();
             let participants = inner
                 .data
                 .participants
@@ -753,6 +794,9 @@ impl Store {
                 participant.leave_at = None;
                 participant.name = name.clone();
                 participant.role = role.clone();
+                if !participant.streams.iter().any(|s| s == &stream_id) {
+                    participant.streams.push(stream_id.clone());
+                }
             } else {
                 participants.push(Participant {
                     user_id: user_id.to_string(),
@@ -760,11 +804,15 @@ impl Store {
                     role: role.clone(),
                     join_at: now,
                     leave_at: None,
+                    streams: vec![stream_id.clone()],
                 });
             }
             inner
                 .last_seen
                 .insert((meeting_no.clone(), user_id.to_string()), now);
+            inner
+                .stream_last_seen
+                .insert((meeting_no.clone(), stream_id.clone()), now);
             let active = participants
                 .iter()
                 .filter(|participant| participant.leave_at.is_none())
@@ -775,6 +823,7 @@ impl Store {
             let result = JoinResult {
                 meeting_no,
                 user_id: user_id.to_string(),
+                stream_id,
                 role,
                 name,
             };
@@ -783,7 +832,12 @@ impl Store {
         .await
     }
 
-    pub async fn leave(&self, room_id: &str, user_id: &str) -> Result<Command<()>, StoreError> {
+    pub async fn leave(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        stream_id: Option<&str>,
+    ) -> Result<Command<()>, StoreError> {
         self.persistent_command(|inner| {
             if !inner.data.rooms.contains_key(room_id) {
                 return Err(StoreError::NotFound);
@@ -795,34 +849,68 @@ impl Store {
                 return Ok(((), Change::None));
             }
             let now = now_secs();
-            if let Some(participants) = inner.data.participants.get_mut(&meeting_no) {
+            let stream_id = stream_id.filter(|sid| !sid.is_empty());
+            let mut removed_streams = Vec::new();
+            let mut participant_left = false;
+            if let Some(sid) = stream_id {
+                if let Some(participants) = inner.data.participants.get_mut(&meeting_no) {
+                    if let Some(participant) = participants
+                        .iter_mut()
+                        .find(|participant| participant.user_id == user_id)
+                    {
+                        let before = participant.streams.len();
+                        participant.streams.retain(|s| s != sid);
+                        if participant.streams.len() == before {
+                            return Ok(((), Change::None));
+                        }
+                        removed_streams.push(sid.to_string());
+                        if participant.streams.is_empty() {
+                            participant.leave_at = Some(now);
+                            participant_left = true;
+                        }
+                    }
+                }
+            } else if let Some(participants) = inner.data.participants.get_mut(&meeting_no) {
                 if let Some(participant) = participants
                     .iter_mut()
                     .find(|participant| participant.user_id == user_id)
                 {
+                    removed_streams.append(&mut participant.streams);
                     participant.leave_at = Some(now);
+                    participant_left = true;
                 }
             }
-            inner
-                .last_seen
-                .remove(&(meeting_no.clone(), user_id.to_string()));
-            if let Some(presence) = inner.presence.get_mut(&meeting_no) {
-                presence.remove(user_id);
+            for sid in &removed_streams {
+                inner
+                    .stream_last_seen
+                    .remove(&(meeting_no.clone(), sid.clone()));
+                if let Some(presence) = inner.presence.get_mut(&meeting_no) {
+                    presence.remove(sid);
+                }
             }
-            if let Some(translations) = inner.caption_translations.get_mut(&meeting_no) {
-                translations.remove(user_id);
-            }
-            let has_active = inner
-                .data
-                .participants
-                .get(&meeting_no)
-                .is_some_and(|participants| {
-                    participants
-                        .iter()
-                        .any(|participant| participant.leave_at.is_none())
-                });
-            if !has_active {
-                inner.end_meeting(room_id, &meeting_no, now);
+            if participant_left {
+                inner
+                    .last_seen
+                    .remove(&(meeting_no.clone(), user_id.to_string()));
+                if let Some(presence) = inner.presence.get_mut(&meeting_no) {
+                    presence.remove(user_id);
+                }
+                if let Some(translations) = inner.caption_translations.get_mut(&meeting_no) {
+                    translations.remove(user_id);
+                }
+                let has_active =
+                    inner
+                        .data
+                        .participants
+                        .get(&meeting_no)
+                        .is_some_and(|participants| {
+                            participants
+                                .iter()
+                                .any(|participant| participant.leave_at.is_none())
+                        });
+                if !has_active {
+                    inner.end_meeting(room_id, &meeting_no, now);
+                }
             }
             Ok(((), Change::Snapshot(room_id.to_string())))
         })
@@ -868,12 +956,22 @@ impl Store {
                 return Err(StoreError::Forbidden);
             }
             let now = now_secs();
+            let mut removed_streams = Vec::new();
             if let Some(participants) = inner.data.participants.get_mut(&meeting_no) {
                 if let Some(participant) = participants
                     .iter_mut()
                     .find(|participant| participant.user_id == target_id)
                 {
+                    removed_streams.append(&mut participant.streams);
                     participant.leave_at = Some(now);
+                }
+            }
+            for sid in removed_streams {
+                inner
+                    .stream_last_seen
+                    .remove(&(meeting_no.clone(), sid.clone()));
+                if let Some(presence) = inner.presence.get_mut(&meeting_no) {
+                    presence.remove(&sid);
                 }
             }
             inner
@@ -954,7 +1052,8 @@ impl Store {
         &self,
         room_id: &str,
         user_id: &str,
-        presence: Presence,
+        stream_id: Option<&str>,
+        mut presence: Presence,
     ) -> Result<Command<()>, StoreError> {
         let mut inner = self.inner.write().await;
         let room = inner.data.rooms.get(room_id).ok_or(StoreError::NotFound)?;
@@ -971,16 +1070,30 @@ impl Store {
             .get(room_id)
             .cloned()
             .ok_or(StoreError::NoMeeting)?;
-        if inner.active_participant(&meeting_no, user_id).is_none() {
-            return Err(StoreError::NotParticipant);
-        }
+        let participant = inner
+            .active_participant(&meeting_no, user_id)
+            .ok_or(StoreError::NotParticipant)?;
+        let target_stream = match stream_id.filter(|sid| !sid.is_empty()) {
+            Some(sid) => {
+                if !participant.streams.iter().any(|s| s == sid) {
+                    return Err(StoreError::NotParticipant);
+                }
+                sid.to_string()
+            }
+            None => participant
+                .streams
+                .last()
+                .cloned()
+                .unwrap_or_else(|| user_id.to_string()),
+        };
+        presence.user_id = user_id.to_string();
         let now = now_secs();
         inner
             .presence
             .entry(meeting_no.clone())
             .or_default()
             .insert(
-                user_id.to_string(),
+                target_stream.clone(),
                 TimedPresence {
                     value: presence,
                     updated_at: now,
@@ -988,7 +1101,10 @@ impl Store {
             );
         inner
             .last_seen
-            .insert((meeting_no, user_id.to_string()), now);
+            .insert((meeting_no.clone(), user_id.to_string()), now);
+        inner
+            .stream_last_seen
+            .insert((meeting_no, target_stream), now);
         let revision = inner.next_revision(room_id);
         let event = RoomEvent::snapshot(room_id, inner.snapshot_at(room_id, revision)?);
         Ok(Command {
@@ -1171,14 +1287,20 @@ impl Store {
                         participants
                             .iter()
                             .filter(|participant| participant.leave_at.is_none())
-                            .filter(|participant| {
-                                presence
-                                    .get(&participant.user_id)
-                                    .is_some_and(|presence| presence.audio)
-                            })
-                            .map(|participant| CaptionSpeaker {
-                                user_id: participant.user_id.clone(),
-                                name: participant.name.clone(),
+                            .flat_map(|participant| {
+                                participant
+                                    .streams
+                                    .iter()
+                                    .filter(|stream_id| {
+                                        presence
+                                            .get(stream_id.as_str())
+                                            .is_some_and(|presence| presence.audio)
+                                    })
+                                    .map(|stream_id| CaptionSpeaker {
+                                        user_id: participant.user_id.clone(),
+                                        stream_id: stream_id.clone(),
+                                        name: participant.name.clone(),
+                                    })
                             })
                             .collect()
                     })
@@ -1845,26 +1967,50 @@ impl Store {
                 changed |= entries.len() != before;
             }
 
-            let stale = next
-                .data
-                .participants
-                .get(&meeting_no)
-                .map(|participants| {
-                    participants
-                        .iter()
-                        .filter(|participant| {
-                            participant.leave_at.is_none()
-                                && next
-                                    .last_seen
-                                    .get(&(meeting_no.clone(), participant.user_id.clone()))
-                                    .is_some_and(|last_seen| {
-                                        now - *last_seen >= participant_ttl_secs as i64
-                                    })
-                        })
-                        .map(|participant| participant.user_id.clone())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            let mut stale_streams = Vec::new();
+            let mut stale = Vec::new();
+            if let Some(participants) = next.data.participants.get_mut(&meeting_no) {
+                for participant in participants.iter_mut().filter(|p| p.leave_at.is_none()) {
+                    if !participant.streams.is_empty() {
+                        let before = participant.streams.len();
+                        let mut kept = Vec::with_capacity(before);
+                        for sid in participant.streams.drain(..) {
+                            let is_stale = next
+                                .stream_last_seen
+                                .get(&(meeting_no.clone(), sid.clone()))
+                                .is_some_and(|last_seen| {
+                                    now - *last_seen >= participant_ttl_secs as i64
+                                });
+                            if is_stale {
+                                stale_streams.push(sid);
+                            } else {
+                                kept.push(sid);
+                            }
+                        }
+                        participant.streams = kept;
+                        if participant.streams.len() != before {
+                            persistent = true;
+                            changed = true;
+                        }
+                        if participant.streams.is_empty() {
+                            stale.push(participant.user_id.clone());
+                        }
+                    } else if next
+                        .last_seen
+                        .get(&(meeting_no.clone(), participant.user_id.clone()))
+                        .is_some_and(|last_seen| now - *last_seen >= participant_ttl_secs as i64)
+                    {
+                        stale.push(participant.user_id.clone());
+                    }
+                }
+            }
+            for sid in stale_streams {
+                next.stream_last_seen
+                    .remove(&(meeting_no.clone(), sid.clone()));
+                if let Some(entries) = next.presence.get_mut(&meeting_no) {
+                    entries.remove(&sid);
+                }
+            }
             if !stale.is_empty() {
                 persistent = true;
                 changed = true;
@@ -2122,7 +2268,7 @@ mod tests {
             .unwrap()
             .event
             .is_none());
-        store.leave(&room_id, "guest").await.unwrap();
+        store.leave(&room_id, "guest", None).await.unwrap();
         store.end(&room_id, "owner").await.unwrap();
         assert!(store.end(&room_id, "owner").await.unwrap().event.is_none());
         assert_eq!(
@@ -2241,7 +2387,7 @@ mod tests {
         let room_id = room_with_owner(&store).await;
         store.join(&room_id, "owner", None, None).await.unwrap();
         store
-            .set_presence(&room_id, "owner", Presence::default())
+            .set_presence(&room_id, "owner", None, Presence::default())
             .await
             .unwrap();
         let now = now_secs();
@@ -2281,12 +2427,12 @@ mod tests {
             .unwrap();
         store.join(&room_id, "owner", None, None).await.unwrap();
         store
-            .set_presence(&room_id, "owner", Presence::default())
+            .set_presence(&room_id, "owner", None, Presence::default())
             .await
             .unwrap();
         let before_heartbeat = tokio::fs::read(&path).await.unwrap();
         store
-            .set_presence(&room_id, "owner", Presence::default())
+            .set_presence(&room_id, "owner", None, Presence::default())
             .await
             .unwrap();
         assert_eq!(before_heartbeat, tokio::fs::read(&path).await.unwrap());
@@ -2926,7 +3072,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        store.leave(&room_id, "owner").await.unwrap();
+        store.leave(&room_id, "owner", None).await.unwrap();
         let records = store.records_for_room(&room_id, "owner").await.unwrap();
         assert_eq!(records.len(), 1);
         let captions = &records[0].captions;
@@ -2965,6 +3111,64 @@ mod tests {
         let result = store.join(&room_id, "owner", None, None).await;
         assert!(result.is_err());
         assert!(store.room_state(&room_id).await.unwrap().meeting.is_none());
+    }
+
+    #[tokio::test]
+    async fn open_seeds_streams_for_legacy_active_participants() {
+        let directory = TestDir::new();
+        let path = directory.data_file();
+        let legacy = serde_json::json!({
+            "version": DATA_VERSION,
+            "rooms": {
+                "123-456-789": {
+                    "roomId": "123-456-789",
+                    "owner": "owner",
+                    "topic": "",
+                    "password": "",
+                    "locked": false,
+                    "presenter": "",
+                    "muteAllAt": 0,
+                    "createdAt": 1
+                }
+            },
+            "meetings": {
+                "m1": {
+                    "meetingNo": "m1",
+                    "roomId": "123-456-789",
+                    "startedAt": 1,
+                    "endedAt": null,
+                    "maxConcurrent": 1
+                }
+            },
+            "current": { "123-456-789": "m1" },
+            "participants": {
+                "m1": [
+                    {
+                        "userId": "owner",
+                        "name": "Owner",
+                        "role": "owner",
+                        "joinAt": 1,
+                        "leaveAt": null
+                    }
+                ]
+            },
+            "messages": {},
+            "records": []
+        });
+        tokio::fs::write(&path, serde_json::to_vec(&legacy).unwrap())
+            .await
+            .unwrap();
+        let store = Store::open(&path).await.unwrap();
+        let state = store.room_state("123-456-789").await.unwrap();
+        assert_eq!(state.participants[0].streams, vec!["owner".to_string()]);
+        assert_eq!(
+            store
+                .whip_authorization("owner", "owner")
+                .await
+                .unwrap()
+                .room_id,
+            "123-456-789"
+        );
     }
 
     #[tokio::test]

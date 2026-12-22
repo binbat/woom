@@ -94,12 +94,13 @@ fn parse_env_u64(key: &str, default: u64) -> Result<u64> {
     }
 }
 
-/// Identifies one speaker pipeline: one publishing participant in one room.
+/// Identifies one speaker pipeline: one publishing stream in one room.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SpeakerKey {
     pub room_id: String,
     pub meeting_no: String,
     pub user_id: String,
+    pub stream_id: String,
 }
 
 struct SpeakerTask {
@@ -179,6 +180,7 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
                     warn!(
                         room_id = %key.room_id,
                         user_id = %key.user_id,
+                        stream_id = %key.stream_id,
                         "speaker pipeline exited unexpectedly; will respawn if still listed"
                     );
                 }
@@ -198,13 +200,13 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
 
         for key in &diff.stop {
             if let Some(task) = running.remove(key) {
-                info!(room_id = %key.room_id, user_id = %key.user_id, "stopping caption pipeline");
+                info!(room_id = %key.room_id, user_id = %key.user_id, stream_id = %key.stream_id, "stopping caption pipeline");
                 task.cancel.cancel();
                 spawn_reaper(key.clone(), task.join);
             }
         }
         for (key, info) in diff.spawn {
-            info!(room_id = %key.room_id, user_id = %key.user_id, name = %info.name, "starting caption pipeline");
+            info!(room_id = %key.room_id, user_id = %key.user_id, stream_id = %key.stream_id, name = %info.name, "starting caption pipeline");
             let cancel = CancellationToken::new();
             let mut url = reqwest::Url::parse(&stt_url)?;
             url.query_pairs_mut()
@@ -252,6 +254,7 @@ fn spawn_reaper(key: SpeakerKey, mut join: JoinHandle<()>) {
             warn!(
                 room_id = %key.room_id,
                 user_id = %key.user_id,
+                stream_id = %key.stream_id,
                 "pipeline did not stop in time; aborting"
             );
             join.abort();
@@ -265,11 +268,17 @@ fn desired_speakers(rooms: Vec<RoomSpeakers>) -> HashMap<SpeakerKey, SpeakerInfo
     for room in rooms {
         for mut speaker in room.speakers {
             speaker.meeting_no = room.meeting_no.clone();
+            let stream_id = if speaker.stream_id.is_empty() {
+                speaker.user_id.clone()
+            } else {
+                speaker.stream_id.clone()
+            };
             desired.insert(
                 SpeakerKey {
                     room_id: room.room_id.clone(),
                     meeting_no: room.meeting_no.clone(),
                     user_id: speaker.user_id.clone(),
+                    stream_id,
                 },
                 speaker,
             );
@@ -341,6 +350,7 @@ mod tests {
             room_id: room.to_string(),
             meeting_no: String::new(),
             user_id: user.to_string(),
+            stream_id: user.to_string(),
         }
     }
 
@@ -348,6 +358,7 @@ mod tests {
         SpeakerInfo {
             meeting_no: String::new(),
             user_id: user.to_string(),
+            stream_id: String::new(),
             name: format!("user-{user}"),
         }
     }
@@ -430,6 +441,33 @@ mod tests {
         let mut sorted = spawned.clone();
         sorted.sort();
         assert_eq!(spawned, sorted);
+    }
+
+    #[test]
+    fn desired_speakers_treats_multiple_streams_of_same_user_as_distinct() {
+        let rooms = vec![RoomSpeakers {
+            meeting_no: "m1".to_string(),
+            room_id: "r1".to_string(),
+            speakers: vec![
+                SpeakerInfo {
+                    meeting_no: String::new(),
+                    user_id: "u1".to_string(),
+                    stream_id: "s1".to_string(),
+                    name: "Alice Tab 1".to_string(),
+                },
+                SpeakerInfo {
+                    meeting_no: String::new(),
+                    user_id: "u1".to_string(),
+                    stream_id: "s2".to_string(),
+                    name: "Alice Tab 2".to_string(),
+                },
+            ],
+            translation_languages: vec![],
+        }];
+        let desired = desired_speakers(rooms);
+        assert_eq!(desired.len(), 2);
+        let keys: HashSet<_> = desired.keys().map(|k| k.stream_id.as_str()).collect();
+        assert_eq!(keys, HashSet::from(["s1", "s2"]));
     }
 
     #[test]
