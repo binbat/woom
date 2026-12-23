@@ -147,7 +147,7 @@ watch(
       type="button"
       class="absolute bottom-2 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-xs whitespace-nowrap text-white shadow-md transition-colors hover:bg-slate-800"
       :aria-label="t(videoEnabled ? 'disable_video_for' : 'enable_video_for', { name: userStatus.name })"
-      :title="t(videoEnabled ? 'disable_video' : 'enable_video')"
+      :data-tooltip="t(videoEnabled ? 'disable_video' : 'enable_video')"
       data-testid="remote-video-toggle"
       :data-stream-id="streamId"
       :data-video-enabled="videoEnabled ? 'true' : 'false'"

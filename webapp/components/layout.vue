@@ -734,6 +734,7 @@ onUnmounted(() => {
             type="button"
             class="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-line bg-control px-2.5 py-1.5 text-xs text-accent transition-colors hover:bg-control-hover lg:hidden"
             :aria-label="t('copy_meeting_link')"
+            :data-tooltip="t(copyStatus ? 'copied' : 'copy_meeting_link')"
             data-testid="mobile-meeting-id-copy"
             @click="copyMeetingLink"
           >
@@ -761,7 +762,7 @@ onUnmounted(() => {
           </div>
           <div class="ml-auto flex items-center gap-2">
             <LayoutSelect />
-            <select v-if="setting.layout === 'speaker'" :value="pinnedStreamId" class="input-control min-w-0 max-w-48 px-2 py-1.5 text-sm" :aria-label="t('focus_participant')" data-testid="focus-participant" @change="pinnedStreamId = ($event.target as HTMLSelectElement).value">
+            <select v-if="setting.layout === 'speaker'" :value="pinnedStreamId" class="input-control min-w-0 max-w-48 px-2 py-1.5 text-sm" :aria-label="t('focus_participant')" :data-tooltip="t('focus_participant')" data-testid="focus-participant" @change="pinnedStreamId = ($event.target as HTMLSelectElement).value">
               <option value="">{{ t('automatic_focus') }}</option>
               <option :value="selfStreamId">{{ whip.userStatus.name }}{{ t('me_suffix') }}</option>
               <option v-for="id in orderedRemoteIds" :key="id" :value="id">{{ remoteUserStatus[id].name }}</option>
@@ -832,7 +833,7 @@ onUnmounted(() => {
     <p v-else-if="whip.videoUnavailable" class="px-4 pb-2 text-center text-sm text-warning" role="status" data-testid="video-negotiation-unavailable">{{ t('video_negotiation_unavailable') }}</p>
     <div class="flex justify-center px-2 pb-4 sm:px-4" :style="{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom, 0px))' }">
       <div class="panel flex w-full flex-nowrap items-center justify-center gap-1 px-2 py-2 sm:gap-3 sm:px-4 lg:w-auto lg:overflow-x-auto" data-testid="meeting-controls">
-        <button class="hidden lg:flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-transparent px-3 py-2 text-accent transition-colors hover:bg-control-hover" :aria-label="t('copy_meeting_link')" :title="t('copy_meeting_link')" data-testid="meeting-id-copy" @click="copyMeetingLink">
+        <button class="hidden lg:flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-transparent px-3 py-2 text-accent transition-colors hover:bg-control-hover" :aria-label="t('copy_meeting_link')" :data-tooltip="t(copyStatus ? 'copied' : 'copy_meeting_link')" data-testid="meeting-id-copy" @click="copyMeetingLink">
           <code class="font-mono text-sm tracking-wider" data-testid="meeting-id">{{ meetingId }}</code>
           <SvgDone v-if="copyStatus" class="size-4 text-success" />
           <SvgCopy v-else class="size-4 opacity-75" />
@@ -840,17 +841,17 @@ onUnmounted(() => {
 
         <DeviceBar class="max-lg:contents" :stream-id="selfStreamId" />
 
-        <button class="icon-btn max-lg:order-3" :aria-label="t('members')" :title="t('members')" data-testid="members-toggle" @click="toggleMembers">
+        <button class="icon-btn max-lg:order-3" :aria-label="t('members')" :data-tooltip="t('members')" data-testid="members-toggle" @click="toggleMembers">
           <SvgMembers />
           <span class="absolute -top-1 -right-1 inline-grid place-items-center min-w-4 h-4 px-0.5 rounded-full bg-indigo-500 text-white text-[10px] font-bold" data-testid="members-count">{{ activeCount }}</span>
         </button>
 
-        <button class="icon-btn max-lg:order-4" :aria-label="t('chat')" :title="t('chat')" data-testid="chat-toggle" @click="toggleChat">
+        <button class="icon-btn max-lg:order-4" :aria-label="t('chat')" :data-tooltip="t('chat')" data-testid="chat-toggle" @click="toggleChat">
           <SvgChat />
           <span v-if="unread" class="absolute -top-1 -right-1 inline-grid place-items-center min-w-4 h-4 px-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold" data-testid="chat-unread">{{ unread }}</span>
         </button>
 
-        <button class="inline-grid place-items-center w-11 h-11 rounded-full text-white bg-rose-600 shadow-lg shadow-rose-950/40 transition-colors hover:bg-rose-500 max-lg:order-6 lg:w-14 lg:h-10" data-testid="hang-up" :aria-label="t('hang_up')" :title="t('hang_up')" @click="callEnd()">
+        <button class="inline-grid place-items-center w-11 h-11 rounded-full text-white bg-rose-600 shadow-lg shadow-rose-950/40 transition-colors hover:bg-rose-500 max-lg:order-6 lg:w-14 lg:h-10" data-testid="hang-up" :aria-label="t('hang_up')" :data-tooltip="t('hang_up')" @click="callEnd()">
           <SvgEnd />
         </button>
       </div>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted } from 'vue'
+import ControlTooltip from './components/control-tooltip.vue'
 import { setStorageMeeting } from './lib/storage'
 import { hasWebRtc } from './lib/util'
 import Admin from './pages/admin.vue'
@@ -67,5 +68,6 @@ onUnmounted(() => {
     <RecordsPage v-else-if="recordsRoomId" :room-id="recordsRoomId" />
     <Meeting v-else-if="meetingId" :meeting-id="meetingId" />
     <Welcome v-else />
+    <ControlTooltip />
   </div>
 </template>
