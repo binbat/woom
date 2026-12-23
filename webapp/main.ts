@@ -6,13 +6,20 @@ import 'virtual:uno.css'
 import App from './app.vue'
 import './index.css'
 import './lib/log'
-import './store/setting'
+import { syncStorageVersion } from './lib/version'
+import { initSetting } from './store/setting'
 
 // PWA: installable app shell (production only; dev proxies would fight the SW cache)
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js')
-  })
+  if (document.readyState === 'complete') {
+    void navigator.serviceWorker.register('/sw.js')
+  } else {
+    window.addEventListener('load', () => {
+      void navigator.serviceWorker.register('/sw.js')
+    })
+  }
 }
 
+await syncStorageVersion()
+initSetting()
 createApp(App).mount('#root')

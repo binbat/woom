@@ -67,53 +67,60 @@ function load(): SettingState {
   }
 }
 
-const setting = reactive<SettingState>(load())
+const setting = reactive<SettingState>(defaultState())
+let initialized = false
 
-watch(
-  () => setting.language,
-  language => {
-    locale.value = language
-    document.documentElement.lang = language
-  },
-  { immediate: true }
-)
+function initSetting() {
+  if (initialized) return
+  initialized = true
+  Object.assign(setting, load())
 
-watch(
-  () => setting.theme,
-  theme => {
-    document.documentElement.dataset.theme = theme
-    document.documentElement.style.colorScheme = theme
-    document
-      .querySelector('meta[name="theme-color"]')
-      ?.setAttribute('content', theme === 'dark' ? '#0a0f1e' : '#f1f5f9')
-  },
-  { immediate: true }
-)
+  watch(
+    () => setting.language,
+    language => {
+      locale.value = language
+      document.documentElement.lang = language
+    },
+    { immediate: true }
+  )
 
-watch(
-  setting,
-  s => {
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          layout: s.layout,
-          language: s.language,
-          captionLanguage: s.captionLanguage,
-          captionTranslationEnabled: s.captionTranslationEnabled,
-          theme: s.theme,
-          virtualBackground: s.virtualBackground,
-          videoResolution: s.videoResolution,
-          screenShareResolution: s.screenShareResolution,
-          screenShareButtonShowed: s.screenShareButtonShowed,
-        })
-      )
-    } catch {
-      // Language and theme switching still work when browser storage is unavailable.
-    }
-  },
-  { immediate: true }
-)
+  watch(
+    () => setting.theme,
+    theme => {
+      document.documentElement.dataset.theme = theme
+      document.documentElement.style.colorScheme = theme
+      document
+        .querySelector('meta[name="theme-color"]')
+        ?.setAttribute('content', theme === 'dark' ? '#0a0f1e' : '#f1f5f9')
+    },
+    { immediate: true }
+  )
+
+  watch(
+    setting,
+    s => {
+      try {
+        localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({
+            layout: s.layout,
+            language: s.language,
+            captionLanguage: s.captionLanguage,
+            captionTranslationEnabled: s.captionTranslationEnabled,
+            theme: s.theme,
+            virtualBackground: s.virtualBackground,
+            videoResolution: s.videoResolution,
+            screenShareResolution: s.screenShareResolution,
+            screenShareButtonShowed: s.screenShareButtonShowed,
+          })
+        )
+      } catch {
+        // Language and theme switching still work when browser storage is unavailable.
+      }
+    },
+    { immediate: true }
+  )
+}
 
 export type { Theme }
-export { setting }
+export { initSetting, setting }

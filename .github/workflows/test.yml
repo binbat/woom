@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -62,6 +64,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -114,8 +118,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Version
+        id: version
+        run: |
+          echo "version=$(git describe --tags --always --abbrev=8)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Build image
-        run: docker build -t woom:ci .
+        run: docker build --build-arg WOOM_VERSION="${{ steps.version.outputs.version }}" --build-arg WOOM_COMMIT_HASH="${{ steps.version.outputs.commit }}" -t woom:ci .
+      - name: Check stamped version
+        run: |
+          docker run --rm woom:ci --version | grep -F "woom ${{ steps.version.outputs.version }}"
+          docker run --rm woom:ci --version | grep -F "commit: ${{ steps.version.outputs.commit }}"
       # Build the local speech binary without model layers; models are tested
       # separately with opt-in integration tests to avoid downloading weights.
       - name: Build woom-media image
@@ -147,6 +162,8 @@ jobs:
           exit 1
       - name: Check SPA and missing asset responses
         run: |
+          curl -fsS http://localhost:4000/api/version | grep -F "\"version\":\"${{ steps.version.outputs.version }}\""
+          curl -fsS http://localhost:4000/api/version | grep -F "\"commit\":\"${{ steps.version.outputs.commit }}\""
           curl -fsS -H 'Accept: text/html' http://localhost:4000/meeting/example >/dev/null
           test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Accept: application/javascript' http://localhost:4000/assets/missing.js)" = 404
       - name: Clean up

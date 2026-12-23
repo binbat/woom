@@ -22,9 +22,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Version
+        id: version
+        run: |
+          echo "version=$(git describe --tags --always --abbrev=8)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Set flyctl
         uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
       - name: Deploy to fly.io
-        run: flyctl deploy --remote-only
+        run: flyctl deploy --remote-only --build-arg "WOOM_VERSION=${WOOM_VERSION}" --build-arg "WOOM_COMMIT_HASH=${WOOM_COMMIT_HASH}"
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          WOOM_VERSION: ${{ steps.version.outputs.version }}
+          WOOM_COMMIT_HASH: ${{ steps.version.outputs.commit }}
