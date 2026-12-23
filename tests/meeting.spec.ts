@@ -26,6 +26,49 @@ test.describe('single user meeting', () => {
     await expect(page.getByTestId('join-room')).toBeVisible()
   })
 
+  test('describes desktop meeting controls with hover labels', async ({
+    page,
+  }) => {
+    await createMeeting(page)
+    await joinRoom(page, 'Alice')
+
+    const labels = {
+      'meeting-id-copy': 'Copy meeting link',
+      'toggle-speaker': 'Mute speaker',
+      'speaker-select': 'Select speaker',
+      'toggle-audio': 'Mute microphone',
+      'audio-select': 'Select microphone',
+      'toggle-video': 'Turn off camera',
+      'video-select': 'Select camera',
+      'toggle-background': 'Enable virtual background',
+      'toggle-screen': 'Share screen',
+      'screen-resolution': 'Screen Share Resolution',
+      'settings-toggle': 'Settings',
+      'members-toggle': 'Members',
+      'chat-toggle': 'Chat',
+      'hang-up': 'Hang up',
+    }
+    for (const [testId, label] of Object.entries(labels)) {
+      await expect(page.getByTestId(testId)).toHaveAttribute('title', label)
+    }
+
+    await page.getByTestId('toggle-speaker').click()
+    await expect(page.getByTestId('toggle-speaker')).toHaveAttribute(
+      'title',
+      'Unmute speaker'
+    )
+    await page.getByTestId('toggle-audio').click()
+    await expect(page.getByTestId('toggle-audio')).toHaveAttribute(
+      'title',
+      'Unmute microphone'
+    )
+    await page.getByTestId('toggle-video').click()
+    await expect(page.getByTestId('toggle-video')).toHaveAttribute(
+      'title',
+      'Turn on camera'
+    )
+  })
+
   test('prejoin preview is silent and microphone test records and replays', async ({
     page,
   }) => {
