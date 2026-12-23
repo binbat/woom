@@ -123,4 +123,68 @@ test.describe('meeting records', () => {
       await bobContext.close()
     }
   })
+
+  test('polls until temporary minutes audio deletion finishes after transcription completes', async ({
+    page,
+    request,
+  }) => {
+    const roomId = await createMeeting(page)
+    await joinRoom(page, 'Alice')
+
+    const headers = { Authorization: `Bearer ${await getApiToken(page)}` }
+    const ended = await request.post(`/room/${roomId}/end`, { headers })
+    expect(ended.ok()).toBe(true)
+
+    let calls = 0
+    await page.route(`**/room/${roomId}/records`, async route => {
+      calls += 1
+      const response = await route.fetch()
+      const list = (await response.json()) as Record<string, unknown>[]
+      if (list[0]) {
+        const startedAt = list[0].startedAt
+        const endedAt = list[0].endedAt
+        list[0] =
+          calls === 1
+            ? {
+                ...list[0],
+                audioTranscriptionStatus: 'completed',
+                audioTranscript: 'E2E transcribed meeting audio',
+                recordings: [
+                  {
+                    streamId: 'temp-stream',
+                    kind: 'audio',
+                    minutes: true,
+                    transcriptionOnly: true,
+                    userId: 'u1',
+                    name: 'Alice',
+                    recordDir: 's/r1',
+                    startedAt,
+                    endedAt,
+                  },
+                ],
+                transcriptionAudioDeletedAt: undefined,
+              }
+            : {
+                ...list[0],
+                audioTranscriptionStatus: 'completed',
+                audioTranscript: 'E2E transcribed meeting audio',
+                recordings: [],
+                transcriptionAudioDeletedAt: endedAt,
+              }
+      }
+      await route.fulfill({ response, json: list })
+    })
+
+    await page.goto(`/${roomId}/records`)
+    await page.getByTestId('record-expand').click()
+    await expect(page.getByTestId('record-audio-transcript')).toContainText(
+      'E2E transcribed meeting audio'
+    )
+    await expect(
+      page.getByTestId('record-transcription-audio-deleted')
+    ).toBeVisible()
+    await expect(page.getByTestId('record-recordings')).toHaveCount(0)
+    await expect(page.getByTestId('record-audio-transcription')).toHaveCount(0)
+    expect(calls).toBeGreaterThanOrEqual(2)
+  })
 })
