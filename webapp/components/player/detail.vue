@@ -86,6 +86,7 @@ onUnmounted(() => {
     type="button"
     class="absolute left-2 top-2 z-10 flex max-w-[calc(100%-3.5rem)] items-center gap-1.5 rounded-full bg-slate-950/70 px-2.5 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur transition-colors hover:bg-slate-800/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
     :aria-label="t('view_connection_details', { name: userStatus.name })"
+    :data-tooltip="t('view_connection_details', { name: userStatus.name })"
     aria-haspopup="dialog"
     data-testid="stream-details-toggle"
     @click="openDetails"

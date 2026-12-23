@@ -102,7 +102,7 @@ onMounted(() => {
         <button
           class="inline-flex items-center justify-center rounded-r-xl border-l border-indigo-400/40 bg-indigo-600 px-2.5 text-white transition-colors hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-300 disabled:pointer-events-none disabled:bg-slate-600"
           :aria-label="t('create_meeting_options')"
-          :title="t('create_meeting_options')"
+          :data-tooltip="t('create_meeting_options')"
           :aria-expanded="showAi"
           aria-controls="create-ai-options"
           :disabled="!webrtcAvailable || creating"
@@ -121,7 +121,7 @@ onMounted(() => {
         @keyup.enter="tmpId && webrtcAvailable && joinMeeting()"
       />
       <button class="btn-primary shrink-0 px-2.5 sm:px-5" data-testid="join-meeting" :disabled="!webrtcAvailable || !tmpId" @click="joinMeeting()">{{ t('join') }}</button>
-      <button class="btn-secondary shrink-0 px-3" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true"><SvgSetting /></button>
+      <button class="btn-secondary shrink-0 px-3" :aria-label="t('settings')" :data-tooltip="t('settings')" data-testid="settings-toggle" @click="isSetting = true"><SvgSetting /></button>
     </div>
     <div v-if="showAi" id="create-ai-options" class="flex flex-col gap-4 rounded-xl border border-line bg-control p-4 sm:p-5" data-testid="create-ai-options">
       <h3 class="text-sm font-semibold text-heading">{{ t('create_meeting_options') }}</h3>

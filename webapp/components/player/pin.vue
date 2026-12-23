@@ -11,7 +11,7 @@ defineEmits<{ toggle: [] }>()
     class="absolute right-2 top-2 z-10 inline-grid h-8 w-8 place-items-center rounded-full bg-slate-950/70 text-white hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-400"
     :class="pinned ? 'ring-2 ring-indigo-400' : ''"
     :aria-label="t(pinned ? 'unpin_participant' : 'pin_participant', { name })"
-    :title="t(pinned ? 'unpin_participant' : 'pin_participant', { name })"
+    :data-tooltip="t(pinned ? 'unpin_participant' : 'pin_participant', { name })"
     :aria-pressed="!!pinned"
     data-testid="participant-pin"
     @click="$emit('toggle')"

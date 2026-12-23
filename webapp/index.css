@@ -18,6 +18,10 @@
   --color-danger: #fda4af;
   --color-success: #34d399;
   --color-warning: #fbbf24;
+  --color-tooltip: rgba(30, 41, 59, 0.96);
+  --color-tooltip-foreground: #f8fafc;
+  --color-tooltip-border: rgba(255, 255, 255, 0.14);
+  --shadow-tooltip: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 @media (min-width: 1920px) {
@@ -51,6 +55,10 @@
   --color-danger: #be123c;
   --color-success: #047857;
   --color-warning: #b45309;
+  --color-tooltip: rgba(15, 23, 42, 0.94);
+  --color-tooltip-foreground: #f8fafc;
+  --color-tooltip-border: rgba(15, 23, 42, 0.12);
+  --shadow-tooltip: 0 8px 20px rgba(15, 23, 42, 0.22);
 }
 
 body {

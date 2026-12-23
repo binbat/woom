@@ -26,6 +26,116 @@ test.describe('single user meeting', () => {
     await expect(page.getByTestId('join-room')).toBeVisible()
   })
 
+  test('describes desktop meeting controls with hover labels', async ({
+    page,
+  }) => {
+    await mockDisplayMedia(page)
+    await createMeeting(page)
+    await joinRoom(page, 'Alice')
+    await expectVideoPlaying(page.getByTestId('video-self'))
+    await expect(page.getByTestId('toggle-background')).toBeEnabled({
+      timeout: 30_000,
+    })
+
+    const tooltip = page.getByTestId('control-tooltip')
+    await page.mouse.move(0, 0)
+    await expect(tooltip).toHaveCount(0)
+
+    const labels = {
+      'meeting-id-copy': 'Copy meeting link',
+      'toggle-speaker': 'Mute speaker',
+      'speaker-select': 'Select speaker',
+      'toggle-audio': 'Mute microphone',
+      'audio-select': 'Select microphone',
+      'toggle-video': 'Turn off camera',
+      'video-select': 'Select camera',
+      'toggle-background': 'Enable virtual background',
+      'toggle-screen': 'Share screen',
+      'screen-resolution': 'Select screen share resolution',
+      'settings-toggle': 'Settings',
+      'members-toggle': 'Members',
+      'chat-toggle': 'Chat',
+      'hang-up': 'Hang up',
+    }
+    for (const [testId, label] of Object.entries(labels)) {
+      const control = page.getByTestId(testId)
+      await control.hover()
+      await expect(tooltip).toBeVisible()
+      await expect(tooltip).toHaveText(label)
+      const [tooltipBox, controlBox] = await Promise.all([
+        tooltip.boundingBox(),
+        control.boundingBox(),
+      ])
+      expect(tooltipBox).not.toBeNull()
+      expect(controlBox).not.toBeNull()
+      if (!tooltipBox || !controlBox) {
+        throw new Error(`Missing bounding box for ${testId}`)
+      }
+      expect(tooltipBox.y + tooltipBox.height).toBeLessThanOrEqual(controlBox.y)
+    }
+
+    await page.getByTestId('participant-pin').hover()
+    await expect(tooltip).toHaveText('Pin Alice')
+    await page.getByTestId('stream-details-toggle').hover()
+    await expect(tooltip).toHaveText('View connection details for Alice')
+    await page.getByTestId('video-self').hover()
+    await page.getByTestId('fullscreen-toggle').hover()
+    await expect(tooltip).toHaveText('Enter fullscreen')
+
+    await page.getByTestId('meeting-id-copy').hover()
+    await page.getByTestId('meeting-id-copy').click()
+    await expect(tooltip).toHaveText('Copied')
+
+    await page.getByTestId('toggle-background').hover()
+    await page.getByTestId('toggle-background').click()
+    await expect(tooltip).toHaveText('Disable virtual background', {
+      timeout: 30_000,
+    })
+    await page.getByTestId('toggle-background').click()
+    await expect(tooltip).toHaveText('Enable virtual background', {
+      timeout: 30_000,
+    })
+
+    await page.getByTestId('toggle-screen').hover()
+    await page.getByTestId('toggle-screen').click()
+    await expect(tooltip).toHaveText('Stop sharing')
+    await page.getByTestId('toggle-screen').click()
+    await expect(tooltip).toHaveText('Share screen')
+
+    await page.getByTestId('toggle-speaker').hover()
+    await page.getByTestId('toggle-speaker').click()
+    await expect(tooltip).toHaveText('Unmute speaker')
+
+    await page.getByTestId('toggle-audio').hover()
+    await page.getByTestId('toggle-audio').click()
+    await expect(tooltip).toHaveText('Unmute microphone')
+
+    await page.getByTestId('toggle-video').hover()
+    await page.getByTestId('toggle-video').click()
+    await expect(tooltip).toHaveText('Turn on camera')
+
+    const bgControl = page.getByTestId('toggle-background')
+    await expect(bgControl).toBeDisabled()
+    const bgBox = await bgControl.boundingBox()
+    if (!bgBox) throw new Error('toggle-background bounding box missing')
+    await page.mouse.move(bgBox.x + bgBox.width / 2, bgBox.y + bgBox.height / 2)
+    await expect(tooltip).toBeVisible()
+    await expect(tooltip).toHaveText('Enable virtual background')
+
+    await page.getByTestId('settings-toggle').click()
+    await page.getByTestId('language-select').selectOption('zh-CN')
+    await page.getByTestId('settings-close').click()
+    await page.getByTestId('toggle-video').hover()
+    await expect(tooltip).toHaveText('开启摄像头')
+    await page.getByTestId('toggle-video').click()
+    await expect(tooltip).toHaveText('关闭摄像头')
+    await page.getByTestId('screen-resolution').hover()
+    await expect(tooltip).toHaveText('选择屏幕共享分辨率')
+
+    await page.mouse.move(0, 0)
+    await expect(tooltip).toHaveCount(0)
+  })
+
   test('prejoin preview is silent and microphone test records and replays', async ({
     page,
   }) => {

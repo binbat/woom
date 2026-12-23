@@ -466,7 +466,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
 <template>
   <div :class="compact ? 'contents' : 'flex flex-nowrap items-center justify-center gap-2'">
     <div class="control-group" :class="{ hidden: compact }">
-      <button class="icon-btn" :aria-label="t('toggle_speaker')" data-testid="toggle-speaker" :disabled="loadingSpeaker" @click="onToggleSpeaker">
+      <button class="icon-btn" :aria-label="t(speakerStatus ? 'mute_speaker' : 'unmute_speaker')" :data-tooltip="t(speakerStatus ? 'mute_speaker' : 'unmute_speaker')" data-testid="toggle-speaker" :disabled="loadingSpeaker" @click="onToggleSpeaker">
         <Loading v-if="loadingSpeaker" />
         <SvgSpeaker v-else />
       </button>
@@ -477,6 +477,8 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="deviceSpeaker"
+          :aria-label="t('select_speaker')"
+          :data-tooltip="t('select_speaker')"
           data-testid="speaker-select"
           :disabled="loadingSpeaker"
           @change="onChangedDeviceSpeaker(selectValue($event))"
@@ -488,7 +490,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     </div>
 
     <div class="control-group" :class="{ 'border-0 bg-transparent p-0': compact }">
-      <button class="icon-btn" :aria-label="t('toggle_microphone')" data-testid="toggle-audio" :disabled="loadingAudio" @click="onToggleAudio">
+      <button class="icon-btn" :aria-label="t(whip.userStatus.audio ? 'mute_microphone' : 'unmute_microphone')" :data-tooltip="t(whip.userStatus.audio ? 'mute_microphone' : 'unmute_microphone')" data-testid="toggle-audio" :disabled="loadingAudio" @click="onToggleAudio">
         <Loading v-if="loadingAudio" />
         <SvgAudio v-else />
       </button>
@@ -500,6 +502,8 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="whip.currentDeviceAudio"
+          :aria-label="t('select_microphone')"
+          :data-tooltip="t('select_microphone')"
           data-testid="audio-select"
           :disabled="loadingAudio"
           @change="onChangedDeviceAudio(selectValue($event))"
@@ -511,7 +515,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     </div>
 
     <div class="control-group" :class="{ 'border-0 bg-transparent p-0': compact }">
-      <button class="icon-btn" :aria-label="t('toggle_camera')" data-testid="toggle-video" :data-active="whip.userStatus.video ? 'true' : 'false'" :disabled="loadingVideo || whip.videoUnavailable" @click="onToggleVideo">
+      <button class="icon-btn" :aria-label="t(whip.userStatus.video ? 'turn_off_camera' : 'turn_on_camera')" :data-tooltip="t(whip.userStatus.video ? 'turn_off_camera' : 'turn_on_camera')" data-testid="toggle-video" :data-active="whip.userStatus.video ? 'true' : 'false'" :disabled="loadingVideo || whip.videoUnavailable" @click="onToggleVideo">
         <Loading v-if="loadingVideo" />
         <SvgVideo v-else />
       </button>
@@ -523,6 +527,8 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="whip.currentDeviceVideo"
+          :aria-label="t('select_camera')"
+          :data-tooltip="t('select_camera')"
           data-testid="video-select"
           :disabled="loadingVideo || whip.videoUnavailable"
           @change="onChangedDeviceVideo(selectValue($event))"
@@ -531,13 +537,13 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         </select>
         <span class="pointer-events-none text-muted text-xs">&#9662;</span>
       </div>
-      <button v-if="showCameraSwitch" class="icon-btn" :class="{ hidden: compact }" :aria-label="t('switch_camera')" data-testid="switch-camera" :disabled="loadingVideo" @click="onSwitchCamera">
+      <button v-if="showCameraSwitch" class="icon-btn" :class="{ hidden: compact }" :aria-label="t('switch_camera')" :data-tooltip="t('switch_camera')" data-testid="switch-camera" :disabled="loadingVideo" @click="onSwitchCamera">
         <SvgSwitchCamera />
       </button>
     </div>
 
     <div class="control-group" :class="{ hidden: compact }">
-      <button class="icon-btn" :aria-label="t('toggle_virtual_background')" :aria-pressed="virtualBackgroundEnabled" data-testid="toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video || whip.userStatus.screen" @click="onToggleBackground">
+      <button class="icon-btn" :aria-label="t(virtualBackgroundEnabled ? 'disable_virtual_background' : 'enable_virtual_background')" :data-tooltip="t(virtualBackgroundEnabled ? 'disable_virtual_background' : 'enable_virtual_background')" data-testid="toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video || whip.userStatus.screen" @click="onToggleBackground">
         <Loading v-if="loadingBackground" />
         <SvgBackgroundCancel v-else-if="virtualBackgroundEnabled" />
         <SvgBackground v-else />
@@ -547,6 +553,8 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     <div v-if="!setting.screenShareButtonShowed" class="control-group" :class="{ hidden: compact }">
       <button
         class="icon-btn"
+        :aria-label="t(whip.userStatus.screen ? 'stop_sharing' : 'share_screen')"
+        :data-tooltip="t(whip.userStatus.screen ? 'stop_sharing' : 'share_screen')"
         data-testid="toggle-screen"
         :data-active="whip.userStatus.screen ? 'true' : 'false'"
         :disabled="loadingScreen || !canShareScreen"
@@ -560,6 +568,8 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
         <select
           class="absolute inset-0 opacity-0 cursor-pointer"
           :value="setting.screenShareResolution"
+          :aria-label="t('select_screen_share_resolution')"
+          :data-tooltip="t('select_screen_share_resolution')"
           data-testid="screen-resolution"
           :disabled="loadingScreen || !canShareScreen"
           @change="onChangeScreenShareResolution(selectValue($event))"
@@ -571,12 +581,12 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     </div>
 
     <div class="control-group" :class="{ hidden: compact }">
-      <button class="icon-btn" :aria-label="t('settings')" data-testid="settings-toggle" @click="isSetting = true">
+      <button class="icon-btn" :aria-label="t('settings')" :data-tooltip="t('settings')" data-testid="settings-toggle" @click="isSetting = true">
         <SvgSetting />
       </button>
     </div>
 
-    <button class="icon-btn" :class="compact ? 'order-5' : 'hidden'" :aria-label="t('more_options')" data-testid="more-toggle" @click="mobileActionsOpen = true">
+    <button class="icon-btn" :class="compact ? 'order-5' : 'hidden'" :aria-label="t('more_options')" :data-tooltip="t('more_options')" data-testid="more-toggle" @click="mobileActionsOpen = true">
       <SvgMore />
     </button>
 

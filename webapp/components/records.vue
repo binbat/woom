@@ -113,14 +113,36 @@ const generate = async (kind: 'minutes' | 'cleanup', record: MeetingRecord) => {
 const generateMinutes = (record: MeetingRecord) => generate('minutes', record)
 const polishTranscript = (record: MeetingRecord) => generate('cleanup', record)
 
+const CLEANUP_POLL_LIMIT = 20
+
+const hasTemporaryAudio = (record: MeetingRecord) =>
+  record.recordings.some(recording => recording.transcriptionOnly)
+
 const transcriptionPending = (record: MeetingRecord) =>
   record.audioTranscriptionStatus === 'processing' ||
   (record.audioTranscriptionStatus === 'idle' &&
     record.recordings.some(recording => recording.minutes))
 
+const needsTranscriptionPoll = (record: MeetingRecord) =>
+  transcriptionPending(record) ||
+  (record.audioTranscriptionStatus === 'completed' && hasTemporaryAudio(record))
+
 const pollTranscription = async (record: MeetingRecord) => {
-  while (!disposed.value && transcriptionPending(record)) {
-    await new Promise(resolve => window.setTimeout(resolve, 1500))
+  let cleanupPolls = 0
+  while (
+    !disposed.value &&
+    (transcriptionPending(record) ||
+      (record.audioTranscriptionStatus === 'completed' &&
+        hasTemporaryAudio(record) &&
+        cleanupPolls < CLEANUP_POLL_LIMIT))
+  ) {
+    const waitingCleanup =
+      !transcriptionPending(record) &&
+      record.audioTranscriptionStatus === 'completed'
+    if (waitingCleanup) cleanupPolls += 1
+    await new Promise(resolve =>
+      window.setTimeout(resolve, waitingCleanup ? 300 : 1500)
+    )
     if (disposed.value) return
     try {
       const latest = await getRoomRecords(props.roomId)
@@ -155,7 +177,7 @@ const transcribeAudio = async (record: MeetingRecord) => {
     record.audioTranscriptionStatus = result.status
     record.audioTranscriptionError = ''
     if (result.audioTranscript) record.audioTranscript = result.audioTranscript
-    if (record.audioTranscriptionStatus === 'processing') {
+    if (needsTranscriptionPoll(record)) {
       await pollTranscription(record)
     }
   } catch (error) {
@@ -221,7 +243,7 @@ onMounted(async () => {
     const list = await getRoomRecords(props.roomId)
     records.value = list.sort((a, b) => b.startedAt - a.startedAt)
     for (const record of records.value) {
-      if (transcriptionPending(record)) {
+      if (needsTranscriptionPoll(record)) {
         void pollTranscription(record)
       }
     }

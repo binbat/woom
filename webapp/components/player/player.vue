@@ -271,6 +271,9 @@ https://webkit.org/blog/6784/new-video-policies-for-ios/ -->
       <button
         class="inline-grid place-items-center w-8 h-8 rounded-lg text-white transition-colors hover:bg-white/15"
         :class="muted ? 'opacity-0 pointer-events-none' : 'disabled:opacity-40'"
+        :aria-label="t(isMuted ? 'unmute_audio' : 'mute_audio')"
+        :data-tooltip="showControls && !muted ? t(isMuted ? 'unmute_audio' : 'mute_audio') : undefined"
+        data-testid="player-mute-toggle"
         :disabled="!speakerStatus"
         @click="toggleMute"
       >
@@ -281,6 +284,7 @@ https://webkit.org/blog/6784/new-video-policies-for-ios/ -->
         <button
           class="inline-grid place-items-center w-8 h-8 rounded-lg text-white transition-colors hover:bg-white/15 disabled:hidden"
           :aria-label="isFullscreened ? t('exit_fullscreen') : t('enter_fullscreen')"
+          :data-tooltip="showControls ? t(isFullscreened ? 'exit_fullscreen' : 'enter_fullscreen') : undefined"
           data-testid="fullscreen-toggle"
           :disabled="!isFullscreenSupported || isPictureInPictured"
           @click="toggleFullscreen"
@@ -290,6 +294,9 @@ https://webkit.org/blog/6784/new-video-policies-for-ios/ -->
         </button>
         <button
           class="inline-grid place-items-center w-8 h-8 rounded-lg text-white transition-colors hover:bg-white/15 disabled:hidden"
+          :aria-label="t(isPictureInPictured ? 'exit_pip' : 'enter_pip')"
+          :data-tooltip="showControls ? t(isPictureInPictured ? 'exit_pip' : 'enter_pip') : undefined"
+          data-testid="pip-toggle"
           :disabled="!isPictureInPictureSupported || !video"
           @click="togglePictureInPicture"
         >
