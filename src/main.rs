@@ -55,6 +55,7 @@ async fn main() {
     let state = AppState::new(store, events::new_bus(), cfg.clone());
     usage::spawn(state.clone());
     asr_keywords::spawn(state.clone());
+    proxy::spawn_revocation_retry(state.clone());
 
     {
         let state = state.clone();

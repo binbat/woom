@@ -4,6 +4,7 @@ use axum::{
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
 };
+use futures_util::{stream, StreamExt};
 
 use crate::{
     api::{AppState, UserId},
@@ -94,27 +95,27 @@ fn stripped(name: &HeaderName, connection: &[HeaderName], request: bool) -> bool
         || connection.contains(name)
 }
 
+fn canonical_media_path(path: &str) -> Option<&str> {
+    ["/whip/", "/whep/", "/session/"]
+        .into_iter()
+        .filter_map(|marker| path.find(marker))
+        .min()
+        .map(|index| &path[index..])
+}
+
 fn rewritten_location(
     value: &HeaderValue,
     upstream_url: &reqwest::Url,
 ) -> Option<RewrittenLocation> {
     let location = value.to_str().ok()?;
     let url = upstream_url.join(location).ok()?;
-    let mut resource = url.path().to_string();
+    let path = canonical_media_path(url.path())?;
+    let mut resource = path.to_string();
     if let Some(query) = url.query() {
         resource.push('?');
         resource.push_str(query);
     }
-    if !(url.path().starts_with("/whip/")
-        || url.path().starts_with("/whep/")
-        || url.path().starts_with("/session/"))
-    {
-        return None;
-    }
-    let session_path = url
-        .path()
-        .starts_with("/session/")
-        .then(|| url.path().to_string());
+    let session_path = path.starts_with("/session/").then(|| path.to_string());
     let session_resource = session_path.as_ref().map(|_| resource.clone());
     if let Some(fragment) = url.fragment() {
         resource.push('#');
@@ -219,7 +220,14 @@ async fn register_media_session(
         }
         !replace
     });
+    let resource = session.resource.clone();
     sessions.insert(path, session);
+    drop(sessions);
+    state
+        .pending_media_revocations
+        .lock()
+        .await
+        .remove(&resource);
     Ok(replaced)
 }
 
@@ -283,31 +291,77 @@ pub(crate) async fn take_invalid_media_sessions(state: &AppState) -> Vec<MediaSe
 }
 
 pub(crate) async fn revoke_media_sessions(state: &AppState, sessions: Vec<MediaSession>) {
-    for session in sessions {
-        let url = format!(
-            "{}{}",
-            state.cfg.live777_url.trim_end_matches('/'),
-            session.resource
-        );
-        let mut request = state.http.delete(url);
-        if !state.cfg.live777_token.is_empty() {
-            request = request.bearer_auth(&state.cfg.live777_token);
-        }
-        match request.send().await {
-            Ok(response) if response.status().is_success() || response.status() == 404 => {}
-            Ok(response) => tracing::warn!(
-                "Live777 media revocation for {} returned {}",
-                session.resource,
-                response.status()
-            ),
-            Err(error) => {
-                tracing::warn!(
-                    "Live777 media revocation for {} failed: {error}",
-                    session.resource
-                )
+    stream::iter(sessions)
+        .for_each_concurrent(16, |session| async move {
+            state
+                .pending_media_revocations
+                .lock()
+                .await
+                .insert(session.resource.clone(), session.clone());
+            let url = format!(
+                "{}{}",
+                state.cfg.live777_url.trim_end_matches('/'),
+                session.resource
+            );
+            let mut request = state
+                .http
+                .delete(url)
+                .timeout(std::time::Duration::from_secs(5));
+            if !state.cfg.live777_token.is_empty() {
+                request = request.bearer_auth(&state.cfg.live777_token);
             }
-        }
+            let removed = match request.send().await {
+                Ok(response) if response.status().is_success() || response.status() == 404 => true,
+                Ok(response) => {
+                    tracing::warn!(
+                        "Live777 media revocation for {} returned {}",
+                        session.resource,
+                        response.status()
+                    );
+                    false
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "Live777 media revocation for {} failed: {error}",
+                        session.resource
+                    );
+                    false
+                }
+            };
+            if removed {
+                let mut pending = state.pending_media_revocations.lock().await;
+                if pending.get(&session.resource) == Some(&session) {
+                    pending.remove(&session.resource);
+                }
+            }
+        })
+        .await;
+}
+
+pub(crate) async fn retry_pending_media_revocations(state: &AppState) {
+    let pending: Vec<MediaSession> = state
+        .pending_media_revocations
+        .lock()
+        .await
+        .values()
+        .cloned()
+        .collect();
+    if !pending.is_empty() {
+        revoke_media_sessions(state, pending).await;
     }
+}
+
+/// Retry failed upstream DELETEs in the background so repeated upstream errors
+/// do not stall presence and room sweeps.
+pub fn spawn_revocation_retry(state: AppState) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            retry_pending_media_revocations(&state).await;
+        }
+    });
 }
 
 pub async fn forward(

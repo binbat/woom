@@ -27,6 +27,7 @@ struct RecordingUpstream {
     next_id: Arc<AtomicUsize>,
     deletes: Arc<std::sync::Mutex<Vec<DeleteRecord>>>,
     fail_next: Arc<AtomicBool>,
+    fail_delete_once: Arc<AtomicBool>,
     delay_initial: bool,
     initial_started: Arc<tokio::sync::Notify>,
     release_initial: Arc<tokio::sync::Notify>,
@@ -60,6 +61,9 @@ async fn recording_upstream(
                 .unwrap_or("")
                 .to_string(),
         });
+        if upstream.fail_delete_once.swap(false, Ordering::SeqCst) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         if upstream.delay_delete {
             upstream.delete_started.notify_one();
             upstream.release_delete.notified().await;
@@ -672,4 +676,138 @@ async fn missing_or_inactive_rooms_do_not_grow_the_event_bus() {
     .unwrap();
     assert_eq!(active.status(), ReqwestStatus::OK);
     assert_eq!(state.bus.room_count(), 1);
+}
+
+#[tokio::test]
+async fn failed_media_revocation_is_retried_by_the_retry_worker() {
+    let recorder = RecordingUpstream {
+        fail_delete_once: Arc::new(AtomicBool::new(true)),
+        ..RecordingUpstream::default()
+    };
+    let upstream = serve(upstream_router(recorder.clone())).await;
+    let (server, state) = spawn_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+    let session = start_media(&client, &server, &owner, "whip", &owner_stream).await;
+
+    let left = bearer(
+        client.post(format!("{}/room/{room_id}/leave", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(left.status(), ReqwestStatus::NO_CONTENT);
+    assert_eq!(session_count(&state).await, 0);
+    assert_eq!(recorder.deleted().len(), 1);
+    assert_eq!(state.pending_media_revocations.lock().await.len(), 1);
+
+    crate::proxy::retry_pending_media_revocations(&state).await;
+    assert_eq!(recorder.deleted().len(), 2);
+    assert!(state.pending_media_revocations.lock().await.is_empty());
+    assert!(recorder
+        .deleted()
+        .iter()
+        .all(|call| call.resource == session));
+}
+
+#[tokio::test]
+async fn subpath_mounted_upstream_location_normalizes_without_double_prefix() {
+    type SeenRequests = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+    async fn mounted_upstream(
+        method: Method,
+        OriginalUri(uri): OriginalUri,
+        State(seen): State<SeenRequests>,
+    ) -> Response {
+        let path = uri.path().to_string();
+        seen.lock()
+            .unwrap()
+            .push((method.as_str().to_string(), path.clone()));
+        if method == Method::POST && path.starts_with("/liveman/whip/") {
+            let stream = path.trim_start_matches("/liveman/whip/");
+            let location = format!("/liveman/session/{stream}/1");
+            return (
+                StatusCode::CREATED,
+                [(header::LOCATION, HeaderValue::from_str(&location).unwrap())],
+                "answer",
+            )
+                .into_response();
+        }
+        if method == Method::PATCH && path.starts_with("/liveman/session/") {
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        if method == Method::DELETE && path.starts_with("/liveman/session/") {
+            return StatusCode::OK.into_response();
+        }
+        StatusCode::NOT_FOUND.into_response()
+    }
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let router = Router::new()
+        .route("/liveman/whip/{uuid}", any(mounted_upstream))
+        .route("/liveman/session/{*rest}", any(mounted_upstream))
+        .with_state(seen.clone());
+    let upstream = serve(router).await;
+    let (server, _state) = spawn_app(&format!("{}/liveman", upstream.origin)).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+
+    let created = bearer(
+        client.post(format!("{}/whip/{owner_stream}", server.origin)),
+        &owner,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(created.status(), ReqwestStatus::CREATED);
+    let expected_location = format!("/session/{owner_stream}/1");
+    assert_eq!(
+        created
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        expected_location
+    );
+
+    let patched = bearer(
+        client.patch(format!("{}{expected_location}", server.origin)),
+        &owner,
+    )
+    .body("trickle")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(patched.status(), ReqwestStatus::NO_CONTENT);
+
+    let deleted = bearer(
+        client.delete(format!("{}{expected_location}", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(deleted.status(), ReqwestStatus::OK);
+
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![
+            ("POST".to_string(), format!("/liveman/whip/{owner_stream}")),
+            (
+                "PATCH".to_string(),
+                format!("/liveman/session/{owner_stream}/1"),
+            ),
+            (
+                "DELETE".to_string(),
+                format!("/liveman/session/{owner_stream}/1"),
+            ),
+        ]
+    );
 }

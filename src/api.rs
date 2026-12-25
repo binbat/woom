@@ -59,6 +59,8 @@ pub struct AppState {
     pub bus: EventBus,
     pub cfg: Config,
     pub http: reqwest::Client,
+    /// Failed upstream DELETEs remain here until the retry worker confirms removal.
+    pub(crate) pending_media_revocations: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
     pub ai: woom_ai::Client,
     pub usage: woom_usage::Journal,
     pub(crate) cable: Option<CableEvents>,
@@ -94,6 +96,7 @@ impl AppState {
             bus,
             cfg,
             http,
+            pending_media_revocations: Arc::new(Mutex::new(HashMap::new())),
             cable,
             logs: ClientLogStore::new(),
             media_sessions: Arc::new(Mutex::new(HashMap::new())),
