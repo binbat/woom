@@ -50,7 +50,8 @@ WOOM is a self-hosted meeting service built on the
   `DATA_FILE=:memory:` is available for tests. Do not run multiple
   processes against one JSON file.
 - `src/config.rs` — Environment configuration. `SECRET` is required and must
-  contain at least 32 bytes. Other variables: `PORT` 4000, `LIVE777_URL`,
+  contain at least 32 bytes. Other variables: `PORT` 4000, `WOOM_BIND_IP`
+  (default `0.0.0.0`), `LIVE777_URL`,
   `LIVE777_TOKEN`, `DATA_FILE` (default `./data/woom.json`), optional
   `LOG_READ_TOKEN` for admin-only diagnostic export, optional
   `CAPTION_TOKEN` enabling the woom-media API, optional
@@ -212,7 +213,8 @@ The caption bot is optional and builds separately: `cargo run` inside
 - Rust format, Clippy and tests: `npm run test:rust`
 - Browser codec and recovery regression tests: `npm run test:webrtc` (starts
   Vite and uses browser-local WebRTC peers; no Live777 or backend required).
-- E2E (Playwright, Chromium only):
+- E2E (Playwright, Chromium by default; opt-in Firefox with
+  `E2E_FIREFOX=1 --project=firefox`):
 
 ```bash
 docker compose up -d

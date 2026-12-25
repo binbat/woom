@@ -100,6 +100,7 @@ preserved.
 | --- | --- | --- |
 | `SECRET` | required | HS512 signing secret; at least 32 bytes, not a known default |
 | `PORT` | `4000` | WOOM HTTP port |
+| `WOOM_BIND_IP` | `0.0.0.0` | WOOM listen IP; set `127.0.0.1` when an HTTPS reverse proxy runs on the same host |
 | `LIVE777_URL` | `http://localhost:7777` | Upstream Live777/Liveion URL |
 | `LIVE777_TOKEN` | empty | Optional upstream bearer token |
 | `DATA_FILE` | `./data/woom.json` | Durable state file; `:memory:` disables persistence for tests |
@@ -289,7 +290,7 @@ Rust format, lint and unit/API/store tests:
 npm run test:rust
 ```
 
-Browser E2E tests use Chromium with fake media devices:
+Browser E2E tests use Chromium with fake media devices by default (opt in to Firefox with `E2E_FIREFOX=1 npx playwright test --project=firefox`):
 
 ```bash
 docker compose up -d
