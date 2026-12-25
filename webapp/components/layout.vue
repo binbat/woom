@@ -46,6 +46,7 @@ import DeviceBar from './device.vue'
 import LayoutSelect from './layout-select.vue'
 import MeetingPanel from './meeting-panel.vue'
 import Members from './members.vue'
+import AudioOnlyRemote from './player/audio-only-remote.vue'
 import Player from './player/player.vue'
 import WhepPlayer from './player/whep-player.vue'
 import WhipPlayer from './player/whip-player.vue'
@@ -812,6 +813,7 @@ onUnmounted(() => {
             : 'flex-1 min-h-0 w-full self-center flex flex-wrap items-center justify-center content-center-safe gap-4 overflow-y-auto'" :style="{ maxWidth: showMain ? undefined : galleryLayout.maxWidth }" data-testid="video-grid">
             <WhipPlayer class="shrink-0" :style="{ width: tileWidth }" :stream-id="selfStreamId" width="100%" :pinned="pinnedStreamId === selfStreamId" :show-screen="!showPresentation" @toggle-pin="togglePin(selfStreamId)" @stream-change="setTileStream(selfStreamId, $event)" />
             <WhepPlayer v-for="i in visibleRemoteIds" :key="i" class="shrink-0" :style="{ width: tileWidth }" :stream-id="i" :user-status="remoteUserStatus[i]" width="100%" :video-enabled="isRemoteVideoEnabled(i)" :video-overridden="isRemoteVideoOverridden(i) || focusedStreamId === i" :main-playback-element="mainPlaybackStreamId === i ? mainPlaybackElement : undefined" @toggle-video="toggleRemoteVideo(i)" :pinned="pinnedStreamId === i" :show-screen="!showPresentation" @toggle-pin="togglePin(i)" @stream-change="setTileStream(i, $event)" />
+            <AudioOnlyRemote v-for="i in hiddenRemoteIds" :key="i" :stream-id="i" :user-status="remoteUserStatus[i]" />
 
             <div v-if="hiddenRemoteIds.length" class="aspect-ratio-[4/3] shrink-0 flex flex-col justify-center items-center rounded-2xl bg-control ring-1 ring-line" :style="{ width: tileWidth }" :title="hiddenRemoteIds.map(i => remoteUserStatus[i].name).join(', ')" data-testid="overflow-tile">
               <p class="text-3xl font-bold text-foreground">+{{ hiddenRemoteIds.length }}</p>
