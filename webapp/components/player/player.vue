@@ -112,9 +112,6 @@ const onEnterPictureInPicture = () => {
 const onLeavePictureInPicture = () => {
   isPictureInPictured.value = false
 }
-const onVolumeChange = () => {
-  if (refVideo.value) isMuted.value = refVideo.value.muted
-}
 
 onMounted(() => {
   const video = refVideo.value
@@ -124,7 +121,6 @@ onMounted(() => {
     video?.addEventListener('enterpictureinpicture', onEnterPictureInPicture)
     video?.addEventListener('leavepictureinpicture', onLeavePictureInPicture)
   }
-  video?.addEventListener('volumechange', onVolumeChange)
   const container = refControls.value?.parentElement
   container?.addEventListener('mousemove', handleMouseMove)
 })
@@ -134,7 +130,6 @@ onUnmounted(() => {
   document.removeEventListener('fullscreenchange', onFullScreenChange)
   video?.removeEventListener('enterpictureinpicture', onEnterPictureInPicture)
   video?.removeEventListener('leavepictureinpicture', onLeavePictureInPicture)
-  video?.removeEventListener('volumechange', onVolumeChange)
   const container = refControls.value?.parentElement
   container?.removeEventListener('mousemove', handleMouseMove)
   if (timeoutId) clearTimeout(timeoutId)
