@@ -1147,3 +1147,132 @@ async fn admin_deletes_recording_entries() {
     assert!(writes[0].contains(&owner_stream));
     assert!(writes[0].contains("1762842203"));
 }
+
+#[tokio::test]
+async fn playback_tickets_are_stateless_signed_jwts() {
+    let upstream_state = RecorderUpstream::default().available();
+    let upstream = serve(recorder_router(upstream_state.clone())).await;
+    let (server, state) = spawn_recording_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let (owner, _outsider, room_id, meeting_no, owner_stream) =
+        archived_recording(&client, &server).await;
+
+    let manifest_path = format!("{owner_stream}/1762842203/manifest.mpd");
+    upstream_state.objects.lock().unwrap().insert(
+        manifest_path.clone(),
+        ("application/dash+xml".to_string(), b"<MPD/>".to_vec()),
+    );
+
+    let ticket = bearer(
+        client.post(format!(
+            "{}/room/{room_id}/records/{meeting_no}/playback/ticket",
+            server.origin
+        )),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap()
+    .json::<Value>()
+    .await
+    .unwrap()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let replica_state = AppState::new(
+        state.store.clone(),
+        crate::events::new_bus(),
+        state.cfg.clone(),
+    );
+    let replica = serve(router(replica_state)).await;
+    let ok = client
+        .get(format!(
+            "{}/room/{room_id}/records/{meeting_no}/playback/{manifest_path}?ticket={ticket}",
+            replica.origin
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), ReqwestStatus::OK);
+
+    let mut other_cfg = state.cfg.clone();
+    other_cfg.secret = "other-secret-0123456789abcdef0123456789".to_string();
+    let other_secret_state =
+        AppState::new(state.store.clone(), crate::events::new_bus(), other_cfg);
+    let other_secret = serve(router(other_secret_state)).await;
+    let wrong_secret = client
+        .get(format!(
+            "{}/room/{room_id}/records/{meeting_no}/playback/{manifest_path}?ticket={ticket}",
+            other_secret.origin
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_secret.status(), ReqwestStatus::UNAUTHORIZED);
+
+    let past = crate::store::now_secs() - 10;
+    let expired = sign_ticket(
+        &state.cfg.secret,
+        &PlaybackClaims {
+            meeting_no: meeting_no.clone(),
+            playback: true,
+            exp: (past + 5) as usize,
+            iat: past as usize,
+            nbf: past as usize,
+        },
+    )
+    .unwrap();
+    let expired_res = client
+        .get(format!(
+            "{}/room/{room_id}/records/{meeting_no}/playback/{manifest_path}?ticket={expired}",
+            replica.origin
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(expired_res.status(), ReqwestStatus::UNAUTHORIZED);
+
+    let sse_ticket = sign_ticket(
+        &state.cfg.secret,
+        &EventTicketClaims {
+            room_id: room_id.clone(),
+            user_id: owner.stream_id.clone(),
+            event_ticket: true,
+            exp: (crate::store::now_secs() + 60) as usize,
+            iat: crate::store::now_secs() as usize,
+            nbf: crate::store::now_secs() as usize,
+        },
+    )
+    .unwrap();
+    let wrong_kind = client
+        .get(format!(
+            "{}/room/{room_id}/records/{meeting_no}/playback/{manifest_path}?ticket={sse_ticket}",
+            replica.origin
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_kind.status(), ReqwestStatus::UNAUTHORIZED);
+
+    let admin_token = admin_login_token(&client, &server).await;
+    let admin_as_ticket = client
+        .get(format!(
+            "{}/room/{room_id}/records/{meeting_no}/playback/{manifest_path}?ticket={admin_token}",
+            replica.origin
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(admin_as_ticket.status(), ReqwestStatus::UNAUTHORIZED);
+
+    let user_as_ticket = client
+        .get(format!(
+            "{}/room/{room_id}/records/{meeting_no}/playback/{manifest_path}?ticket={}",
+            replica.origin, owner.token
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(user_as_ticket.status(), ReqwestStatus::UNAUTHORIZED);
+}

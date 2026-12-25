@@ -1724,3 +1724,120 @@ async fn version_endpoint_is_public_and_uncached() {
     assert_eq!(body["commit"], crate::version::COMMIT_HASH);
     assert_eq!(body["buildTime"], crate::version::BUILD_TIME_3339);
 }
+
+#[tokio::test]
+async fn sse_event_tickets_are_stateless_and_scoped() {
+    let (server, state) = spawn_app("http://127.0.0.1:9").await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    let other_room = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room_id, &owner).await;
+
+    let ticket = bearer(
+        client.post(format!("{}/room/{room_id}/events/ticket", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap()
+    .json::<Value>()
+    .await
+    .unwrap()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let replica_state = AppState::new(
+        state.store.clone(),
+        crate::events::new_bus(),
+        state.cfg.clone(),
+    );
+    let replica = serve(router(replica_state)).await;
+    let ok = client
+        .get(format!(
+            "{}/room/{room_id}/events?ticket={ticket}",
+            replica.origin
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), ReqwestStatus::OK);
+
+    let wrong_room = client
+        .get(format!(
+            "{}/room/{other_room}/events?ticket={ticket}",
+            replica.origin
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_room.status(), ReqwestStatus::UNAUTHORIZED);
+
+    let mut other_cfg = state.cfg.clone();
+    other_cfg.secret = "other-secret-0123456789abcdef0123456789".to_string();
+    let other_secret_state =
+        AppState::new(state.store.clone(), crate::events::new_bus(), other_cfg);
+    let other_secret = serve(router(other_secret_state)).await;
+    let wrong_secret = client
+        .get(format!(
+            "{}/room/{room_id}/events?ticket={ticket}",
+            other_secret.origin
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_secret.status(), ReqwestStatus::UNAUTHORIZED);
+
+    let past = crate::store::now_secs() - 10;
+    let expired = sign_ticket(
+        &state.cfg.secret,
+        &EventTicketClaims {
+            room_id: room_id.clone(),
+            user_id: owner.stream_id.clone(),
+            event_ticket: true,
+            exp: (past + 5) as usize,
+            iat: past as usize,
+            nbf: past as usize,
+        },
+    )
+    .unwrap();
+    let expired_res = client
+        .get(format!(
+            "{}/room/{room_id}/events?ticket={expired}",
+            replica.origin
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(expired_res.status(), ReqwestStatus::UNAUTHORIZED);
+
+    let playback_ticket = sign_ticket(
+        &state.cfg.secret,
+        &PlaybackClaims {
+            meeting_no: "meeting-1".to_string(),
+            playback: true,
+            exp: (crate::store::now_secs() + 60) as usize,
+            iat: crate::store::now_secs() as usize,
+            nbf: crate::store::now_secs() as usize,
+        },
+    )
+    .unwrap();
+    let wrong_kind = client
+        .get(format!(
+            "{}/room/{room_id}/events?ticket={playback_ticket}",
+            replica.origin
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_kind.status(), ReqwestStatus::UNAUTHORIZED);
+
+    let as_bearer = client
+        .get(format!("{}/room/{room_id}", replica.origin))
+        .bearer_auth(&ticket)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(as_bearer.status(), ReqwestStatus::UNAUTHORIZED);
+}

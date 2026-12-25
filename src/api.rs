@@ -38,19 +38,45 @@ use crate::{
 const TICKET_TTL_SECS: i64 = 60;
 const MAX_CLIENT_LOG_BODY: usize = 64 * 1024;
 
-#[derive(Clone)]
-struct EventTicket {
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EventTicketClaims {
     room_id: String,
     user_id: String,
-    expires_at: i64,
+    event_ticket: bool,
+    exp: usize,
+    iat: usize,
+    nbf: usize,
 }
 
-/// Playback tickets authorize media GETs (DASH manifest/segments) that cannot
-/// carry an Authorization header; they bind to one archived meeting.
-#[derive(Clone)]
-struct PlaybackTicket {
+/// Signed playback tickets authorize media GETs (DASH manifest/segments) that
+/// cannot carry an Authorization header and survive restarts or replicas sharing SECRET.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaybackClaims {
     meeting_no: String,
-    expires_at: i64,
+    playback: bool,
+    exp: usize,
+    iat: usize,
+    nbf: usize,
+}
+
+fn sign_ticket<T: Serialize>(
+    secret: &str,
+    claims: &T,
+) -> Result<String, jsonwebtoken::errors::Error> {
+    let key = EncodingKey::from_secret(secret.as_bytes())?;
+    encode(&Header::new(Algorithm::HS512), claims, &key)
+}
+
+fn decode_ticket<T: serde::de::DeserializeOwned>(
+    secret: &str,
+    ticket: &str,
+) -> Result<T, jsonwebtoken::errors::Error> {
+    let key = DecodingKey::from_secret(secret.as_bytes())?;
+    let mut validation = Validation::new(Algorithm::HS512);
+    validation.leeway = 0;
+    Ok(decode::<T>(ticket, &key, &validation)?.claims)
 }
 
 #[derive(Clone)]
@@ -65,8 +91,6 @@ pub struct AppState {
     pub(crate) logs: ClientLogStore,
     pub(crate) media_sessions: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
     pub(crate) write_gate: Arc<Mutex<()>>,
-    tickets: Arc<Mutex<HashMap<String, EventTicket>>>,
-    playback_tickets: Arc<Mutex<HashMap<String, PlaybackTicket>>>,
     transcription_tasks: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
@@ -98,8 +122,6 @@ impl AppState {
             logs: ClientLogStore::new(),
             media_sessions: Arc::new(Mutex::new(HashMap::new())),
             write_gate: Arc::new(Mutex::new(())),
-            tickets: Arc::new(Mutex::new(HashMap::new())),
-            playback_tickets: Arc::new(Mutex::new(HashMap::new())),
             transcription_tasks: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
     }
@@ -1537,21 +1559,20 @@ const PLAYBACK_TICKET_TTL_SECS: i64 = 3600;
 async fn issue_playback_ticket(state: &AppState, meeting_no: &str) -> Response {
     let now = crate::store::now_secs();
     let expires_at = now + PLAYBACK_TICKET_TTL_SECS;
-    let ticket = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    let mut tickets = state.playback_tickets.lock().await;
-    tickets.retain(|_, ticket| ticket.expires_at > now);
-    tickets.insert(
-        ticket.clone(),
-        PlaybackTicket {
-            meeting_no: meeting_no.to_string(),
-            expires_at,
-        },
-    );
-    Json(json!({ "ticket": ticket, "expiresAt": expires_at })).into_response()
+    let claims = PlaybackClaims {
+        meeting_no: meeting_no.to_string(),
+        playback: true,
+        exp: expires_at as usize,
+        iat: now as usize,
+        nbf: now as usize,
+    };
+    match sign_ticket(&state.cfg.secret, &claims) {
+        Ok(ticket) => Json(json!({ "ticket": ticket, "expiresAt": expires_at })).into_response(),
+        Err(error) => {
+            tracing::error!("playback ticket JWT encoding failed: {error}");
+            self::error(StatusCode::INTERNAL_SERVER_ERROR, "token error")
+        }
+    }
 }
 
 /// Playback tickets follow the same visibility rule as minutes: the room
@@ -1575,12 +1596,8 @@ async fn valid_playback_ticket(state: &AppState, meeting_no: &str, ticket: Optio
     let Some(ticket_value) = ticket else {
         return false;
     };
-    let now = crate::store::now_secs();
-    let mut tickets = state.playback_tickets.lock().await;
-    tickets.retain(|_, ticket| ticket.expires_at > now);
-    tickets
-        .get(ticket_value)
-        .is_some_and(|ticket| ticket.meeting_no == meeting_no && ticket.expires_at > now)
+    decode_ticket::<PlaybackClaims>(&state.cfg.secret, ticket_value)
+        .is_ok_and(|claims| claims.playback && claims.meeting_no == meeting_no)
 }
 
 /// Proxy one recording object (DASH manifest or fMP4 segment) from Live777
@@ -2209,22 +2226,21 @@ async fn create_event_ticket(
     }
     let now = crate::store::now_secs();
     let expires_at = now + TICKET_TTL_SECS;
-    let ticket = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    let mut tickets = state.tickets.lock().await;
-    tickets.retain(|_, ticket| ticket.expires_at > now);
-    tickets.insert(
-        ticket.clone(),
-        EventTicket {
-            room_id,
-            user_id: user.0,
-            expires_at,
-        },
-    );
-    Json(json!({ "ticket": ticket, "expiresAt": expires_at })).into_response()
+    let claims = EventTicketClaims {
+        room_id,
+        user_id: user.0,
+        event_ticket: true,
+        exp: expires_at as usize,
+        iat: now as usize,
+        nbf: now as usize,
+    };
+    match sign_ticket(&state.cfg.secret, &claims) {
+        Ok(ticket) => Json(json!({ "ticket": ticket, "expiresAt": expires_at })).into_response(),
+        Err(error) => {
+            tracing::error!("event ticket JWT encoding failed: {error}");
+            self::error(StatusCode::INTERNAL_SERVER_ERROR, "token error")
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -2244,11 +2260,12 @@ async fn event_user(
             .map(|claims| UserId(claims.id));
     }
     let ticket_value = query.ticket.as_deref()?;
-    let now = crate::store::now_secs();
-    let mut tickets = state.tickets.lock().await;
-    tickets.retain(|_, ticket| ticket.expires_at > now);
-    let ticket = tickets.get(ticket_value)?;
-    (ticket.room_id == room_id && ticket.expires_at > now).then(|| UserId(ticket.user_id.clone()))
+    decode_ticket::<EventTicketClaims>(&state.cfg.secret, ticket_value)
+        .ok()
+        .filter(|claims| {
+            claims.event_ticket && claims.room_id == room_id && !claims.user_id.is_empty()
+        })
+        .map(|claims| UserId(claims.user_id))
 }
 
 type SnapshotFuture = Pin<Box<dyn Future<Output = Option<RoomEvent>> + Send>>;

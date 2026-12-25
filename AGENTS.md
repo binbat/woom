@@ -11,8 +11,10 @@ WOOM is a self-hosted meeting service built on the
   reverse-proxies `/whip/*`, `/whep/*` and their `/session/*` resources to
   Live777, pushes room state over SSE (`/room/{id}/events`), and serves the
   WebApp. Media and room APIs require current active-participant
-  authorization. SSE uses short-lived tickets from
-  `POST /room/{id}/events/ticket`; `snapshot` and `message` events carry a
+  authorization. SSE uses short-lived signed JWT tickets
+  (`EventTicketClaims`) from `POST /room/{id}/events/ticket`, distinct from
+  user/admin bearer tokens and playback tickets; `snapshot` and `message`
+  events carry a
   per-room monotonically increasing `revision`. With `EVENTS_CABLE` enabled
   (off by default), every published event is also injected into a per-room
   `{roomId}-events` Live777 cable stream (`src/cable.rs`); active
@@ -87,8 +89,9 @@ WOOM is a self-hosted meeting service built on the
   temporary audio is deleted, the saved transcript can still generate
   minutes, but force re-transcription is rejected because the complete
   source no longer exists.
-  Playback proxies Live777 `/api/record/object/*` behind
-  one-hour tickets (DASH players cannot send Authorization headers), streaming
+  Playback proxies Live777 `/api/record/object/*` behind one-hour signed JWT
+  tickets (`PlaybackClaims`, distinct from user/admin bearer tokens and SSE
+  tickets; DASH players cannot send Authorization headers), streaming
   bodies and forwarding Range. Admin deletion also removes the Live777 index
   row and, on Live777 builds with the `delete_files` fix, the media files.
   Publishers prefer H264, then VP9, retaining all other supported codecs as
