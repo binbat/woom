@@ -191,7 +191,7 @@ function cameraSwitchConfirmation(
   return 'unverified'
 }
 
-class WHIPContext extends Context {
+export class WHIPContext extends Context {
   cache: WHIPData
 
   currentDeviceAudio = deviceNone.deviceId
@@ -406,6 +406,21 @@ class WHIPContext extends Context {
       }
       this.sync()
       this.syncUserStatus(this.userStatus)
+      if (pc.connectionState === 'disconnected') {
+        // The regular watchdog runs every five seconds. Give brief glitches
+        // one second to heal, then rebuild once.
+        window.setTimeout(() => {
+          if (
+            this.session !== session ||
+            !this.isRunningGeneration(session.generation) ||
+            this.startOperation ||
+            pc.connectionState !== 'disconnected'
+          )
+            return
+          log('warn', 'whip_disconnect_restart', '', { id: this.id })
+          void this.restart()
+        }, 1_000)
+      }
     }
     pc.addEventListener('connectionstatechange', session.onStateChange)
     return session
