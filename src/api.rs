@@ -90,6 +90,7 @@ pub struct AppState {
     pub ai: woom_ai::Client,
     pub usage: woom_usage::Journal,
     pub(crate) cable: Option<CableEvents>,
+    pub(crate) oidc: Option<Arc<crate::auth::OidcClient>>,
     pub(crate) cluster: crate::cluster::MediaCluster,
     pub(crate) logs: ClientLogStore,
     pub(crate) media_sessions: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
@@ -102,6 +103,10 @@ impl AppState {
         let http = reqwest::Client::new();
         let cluster =
             crate::cluster::MediaCluster::new(http.clone(), &cfg.live777_url, &cfg.live777_token);
+        let oidc = cfg
+            .oidc
+            .clone()
+            .map(|oidc_cfg| Arc::new(crate::auth::OidcClient::new(oidc_cfg)));
         let cable = cfg.events_cable.then(|| {
             CableEvents::spawn(
                 http.clone(),
@@ -130,6 +135,7 @@ impl AppState {
             http,
             pending_media_revocations: Arc::new(Mutex::new(HashMap::new())),
             cable,
+            oidc,
             cluster,
             logs: ClientLogStore::new(),
             media_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -198,6 +204,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(protected)
         .merge(admin_routes(&state))
+        .merge(crate::auth::routes())
         .route("/user/", post(create_user))
         .route("/api/version", get(app_version))
         .route(
@@ -353,9 +360,36 @@ pub(crate) struct UserId(pub String);
 #[derive(Serialize, Deserialize)]
 struct Claims {
     id: String,
+    #[serde(default)]
+    oidc: bool,
     exp: usize,
     iat: usize,
     nbf: usize,
+}
+
+pub(crate) fn encode_user_token(
+    secret: &str,
+    id: &str,
+    oidc: bool,
+    ttl_secs: usize,
+) -> Result<String, jsonwebtoken::errors::Error> {
+    let now = jsonwebtoken::get_current_timestamp() as usize;
+    let claims = Claims {
+        id: id.to_string(),
+        oidc,
+        exp: now.saturating_add(ttl_secs),
+        iat: now,
+        nbf: now,
+    };
+    let key = EncodingKey::from_secret(secret.as_bytes())?;
+    encode(&Header::new(Algorithm::HS512), &claims, &key)
+}
+
+fn valid_user_claims(cfg: &Config, claims: &Claims) -> bool {
+    !claims.id.is_empty()
+        && claims.oidc == cfg.oidc.is_some()
+        && (!claims.oidc
+            || claims.exp.saturating_sub(claims.iat) <= crate::auth::OIDC_ACCESS_TTL_SECS)
 }
 
 fn token_from_header(headers: &HeaderMap) -> Option<&str> {
@@ -374,7 +408,7 @@ async fn jwt_auth(State(state): State<AppState>, mut req: Request, next: Next) -
         return error(StatusCode::UNAUTHORIZED, "invalid token");
     };
     match decode_token(&state.cfg.secret, token) {
-        Ok(claims) if !claims.id.is_empty() => {
+        Ok(claims) if valid_user_claims(&state.cfg, &claims) => {
             req.extensions_mut().insert(UserId(claims.id));
             next.run(req).await
         }
@@ -468,17 +502,11 @@ async fn app_version() -> Response {
 // ---------- user ----------
 
 async fn create_user(State(state): State<AppState>) -> Response {
+    if state.cfg.oidc.is_some() {
+        return error(StatusCode::FORBIDDEN, "OIDC login required");
+    }
     let stream_id = uuid::Uuid::new_v4().to_string();
-    let now = jsonwebtoken::get_current_timestamp();
-    let claims = Claims {
-        id: stream_id.clone(),
-        exp: (now + 10 * 365 * 24 * 3600) as usize,
-        iat: now as usize,
-        nbf: now as usize,
-    };
-    let result = EncodingKey::from_secret(state.cfg.secret.as_bytes())
-        .and_then(|key| encode(&Header::new(Algorithm::HS512), &claims, &key));
-    match result {
+    match encode_user_token(&state.cfg.secret, &stream_id, false, 10 * 365 * 24 * 3600) {
         Ok(token) => Json(json!({ "streamId": stream_id, "token": token })).into_response(),
         Err(error) => {
             tracing::error!("JWT encoding failed: {error}");
@@ -2299,6 +2327,7 @@ async fn event_user(
     if let Some(token) = token_from_header(headers) {
         return decode_token(&state.cfg.secret, token)
             .ok()
+            .filter(|claims| valid_user_claims(&state.cfg, claims))
             .map(|claims| UserId(claims.id));
     }
     let ticket_value = query.ticket.as_deref()?;

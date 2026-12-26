@@ -64,6 +64,7 @@ export default defineConfig({
       '^/whep/.*': 'http://localhost:4000',
       '^/log(?:/|$)': 'http://localhost:4000',
       '^/room/.*': 'http://localhost:4000',
+      '^/auth/.*': 'http://localhost:4000',
       '^/user/.*': 'http://localhost:4000',
       '^/api/.*': 'http://localhost:4000',
       '^/ai/.*': 'http://localhost:4000',

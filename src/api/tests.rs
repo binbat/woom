@@ -17,6 +17,7 @@ mod caption_translation;
 mod cluster;
 mod logging;
 mod minutes;
+mod oidc;
 mod recording;
 mod revocation;
 mod usage;
@@ -76,6 +77,7 @@ fn test_config(live777_url: &str) -> Config {
         ai_token: None,
         admin_user: None,
         admin_password: None,
+        oidc: None,
         events_cable: false,
         usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
@@ -989,6 +991,7 @@ async fn event_stream_recovers_a_full_snapshot_after_lag() {
         ai_token: None,
         admin_user: None,
         admin_password: None,
+        oidc: None,
         events_cable: false,
         usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),

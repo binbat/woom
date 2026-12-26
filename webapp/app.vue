@@ -32,7 +32,7 @@ const syncRoute = () => {
     return
   }
   const roomMatch = /^\/([^/]+)$/.exec(path)
-  if (roomMatch && roomMatch[1] !== '__webrtc') {
+  if (roomMatch && roomMatch[1] !== '__webrtc' && roomMatch[1] !== 'auth') {
     adminMode.value = false
     recordsRoomId.value = ''
     if (hasWebRtc()) {

@@ -2656,6 +2656,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "woom"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "futures-util",
@@ -2675,9 +2676,11 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "woom-ai",
  "woom-audio",
+ "woom-dev-oidc",
  "woom-usage",
 ]
 
@@ -2707,6 +2710,24 @@ name = "woom-audio"
 version = "0.1.0"
 dependencies = [
  "ogg",
+]
+
+[[package]]
+name = "woom-dev-oidc"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "base64 0.22.1",
+ "jsonwebtoken",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
 ]
 
 [[package]]

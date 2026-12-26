@@ -163,6 +163,18 @@ interface Stream {
   screen: boolean
 }
 
+interface AuthConfig {
+  required: boolean
+}
+
+interface OidcTokenResponse {
+  token: string
+  userId: string
+  streamId: string
+  name: string
+  expiresIn: number
+}
+
 interface User {
   streamId: string
   token: string
@@ -220,6 +232,25 @@ function authHeaders(): HeadersInit {
   return {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
+  }
+}
+
+async function getAuthConfig(): Promise<AuthConfig> {
+  const res = await fetch('/auth/config', { cache: 'no-store' })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+  return res.json()
+}
+
+async function getOidcToken(): Promise<OidcTokenResponse> {
+  const res = await fetch('/auth/token', { cache: 'no-store' })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+  return res.json()
+}
+
+async function logoutOidc(): Promise<void> {
+  const res = await fetch('/auth/logout', { method: 'POST' })
+  if (!res.ok && res.status !== 204) {
+    throw new ApiError(res.status, await res.text())
   }
 }
 
@@ -714,11 +745,13 @@ async function deleteAdminRecording(
 
 export type {
   AdminRecordSummary,
+  AuthConfig,
   Caption,
   JoinResponse,
   Meeting,
   MeetingRecord,
   Message,
+  OidcTokenResponse,
   Participant,
   PlaybackTicket,
   RecordingInfo,
@@ -744,13 +777,16 @@ export {
   endMeeting,
   getAdminRecord,
   getAdminRecords,
+  getAuthConfig,
   getMyRecords,
+  getOidcToken,
   getRoom,
   getRoomRecords,
   joinMeeting,
   kickParticipant,
   leaveMeeting,
   leaveMeetingKeepalive,
+  logoutOidc,
   muteAll,
   newRoom,
   newUser,

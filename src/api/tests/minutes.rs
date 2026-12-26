@@ -112,6 +112,7 @@ async fn spawn_app_with_providers(
         ai_token: None,
         admin_user: None,
         admin_password: None,
+        oidc: None,
         events_cable: false,
         usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),

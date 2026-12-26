@@ -36,6 +36,7 @@ async fn spawn_admin_app(minutes_url: Option<&str>) -> (TestServer, AppState) {
         ai_token: None,
         admin_user: Some(TEST_ADMIN_USER.to_string()),
         admin_password: Some(TEST_ADMIN_PASSWORD.to_string()),
+        oidc: None,
         events_cable: false,
         usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),

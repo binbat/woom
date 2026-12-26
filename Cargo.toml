@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [workspace]
-members = ["crates/woom-audio", "crates/woom-usage"]
+members = ["crates/woom-audio", "crates/woom-usage", "crates/woom-dev-oidc"]
 exclude = ["woom-media", "woom-ai"]
 
 [dependencies]
@@ -12,6 +12,7 @@ woom-usage = { path = "crates/woom-usage" }
 woom-ai = { path = "woom-ai", default-features = false }
 woom-audio = { path = "crates/woom-audio" }
 mp4-atom = "0.17"
+aws-lc-rs = "1"
 base64 = "0.22"
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
@@ -29,6 +30,7 @@ tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 tower-http = { version = "0.7", features = ["trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [build-dependencies]
@@ -37,3 +39,4 @@ shadow-rs = "2.0"
 [dev-dependencies]
 ogg = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+woom-dev-oidc = { path = "crates/woom-dev-oidc" }

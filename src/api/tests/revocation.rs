@@ -418,6 +418,7 @@ async fn lag_after_kick_and_new_meeting_returns_only_safe_end_snapshot() {
         ai_token: None,
         admin_user: None,
         admin_password: None,
+        oidc: None,
         events_cable: false,
         usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
