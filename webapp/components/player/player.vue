@@ -12,7 +12,7 @@ import {
   isFullscreenSupported,
   isPictureInPictureSupported,
 } from '../../lib/util'
-import { deviceSpeaker, speakerStatus } from '../../store/atoms'
+import { speakerStatus } from '../../store/atoms'
 import Avatar from '../avatar.vue'
 import SvgExitFullscreen from '../svg/exit-fullscreen.vue'
 import SvgExitPictureInPicture from '../svg/exit-pip.vue'
@@ -21,6 +21,7 @@ import SvgMuted from '../svg/muted.vue'
 import SvgPictureInPicture from '../svg/pip.vue'
 import SvgProgress from '../svg/progress.vue'
 import SvgUnmuted from '../svg/unmuted.vue'
+import { useAudioPlayback } from '../use/audioPlayback'
 import CircleWave from './circle-wave.vue'
 import Mic from './mic.vue'
 
@@ -45,10 +46,15 @@ const emit = defineEmits<{
 
 const refVideo = ref<HTMLVideoElement>()
 const refControls = ref<HTMLDivElement>()
-const audioTrack = computed(() => props.stream.getAudioTracks()[0])
+const localMuted = ref(false)
+const { audioTrack, playbackMuted } = useAudioPlayback({
+  stream: () => props.stream,
+  remoteAudio: () => props.audio,
+  disabled: () => props.muted,
+  localMuted,
+})
 const videoTrack = computed(() => props.stream.getVideoTracks()[0])
 const showControls = ref(false)
-const isMuted = ref(false)
 const isFullscreened = ref(false)
 const isPictureInPictured = ref(false)
 const hasTracks = computed(() => props.stream.getTracks().length > 0)
@@ -69,7 +75,6 @@ const videoStyle = computed(() => ({
 }))
 
 let timeoutId: number | undefined
-let playPromise: Promise<void> | undefined
 
 const handleMouseMove = () => {
   showControls.value = true
@@ -80,7 +85,7 @@ const handleMouseMove = () => {
 }
 
 const toggleMute = () => {
-  isMuted.value = !isMuted.value
+  localMuted.value = !localMuted.value
 }
 
 const toggleFullscreen = () => {
@@ -112,73 +117,6 @@ const onEnterPictureInPicture = () => {
 const onLeavePictureInPicture = () => {
   isPictureInPictured.value = false
 }
-const onVolumeChange = () => {
-  if (refVideo.value) isMuted.value = refVideo.value.muted
-}
-
-onMounted(() => {
-  const video = refVideo.value
-  if (isFullscreenSupported)
-    document.addEventListener('fullscreenchange', onFullScreenChange)
-  if (isPictureInPictureSupported) {
-    video?.addEventListener('enterpictureinpicture', onEnterPictureInPicture)
-    video?.addEventListener('leavepictureinpicture', onLeavePictureInPicture)
-  }
-  video?.addEventListener('volumechange', onVolumeChange)
-  const container = refControls.value?.parentElement
-  container?.addEventListener('mousemove', handleMouseMove)
-})
-
-onUnmounted(() => {
-  const video = refVideo.value
-  document.removeEventListener('fullscreenchange', onFullScreenChange)
-  video?.removeEventListener('enterpictureinpicture', onEnterPictureInPicture)
-  video?.removeEventListener('leavepictureinpicture', onLeavePictureInPicture)
-  video?.removeEventListener('volumechange', onVolumeChange)
-  const container = refControls.value?.parentElement
-  container?.removeEventListener('mousemove', handleMouseMove)
-  if (timeoutId) clearTimeout(timeoutId)
-})
-
-watch(
-  speakerStatus,
-  status => {
-    isMuted.value = !status
-  },
-  { immediate: true }
-)
-
-// play the audio track through a detached <audio> element so that the
-// speaker device (setSinkId) and the mute button can be controlled
-// independently of the <video> element
-let audioEl: HTMLAudioElement | undefined
-const teardownAudio = () => {
-  const el = audioEl
-  audioEl = undefined
-  playPromise = undefined
-  if (el) {
-    el.pause()
-    el.srcObject = null
-    el.remove()
-  }
-}
-const setupAudio = () => {
-  teardownAudio()
-  const track = audioTrack.value
-  const video = refVideo.value
-  if (!video) return
-  video.muted = true
-  if (track && props.audio && !props.muted) {
-    const el = document.createElement('audio')
-    el.srcObject = new MediaStream([track])
-    el.muted = !speakerStatus.value || isMuted.value
-    audioEl = el
-
-    if (el.setSinkId) void el.setSinkId(deviceSpeaker.value).catch(() => {})
-    playPromise = el.play()
-    void playPromise.catch(() => {})
-  }
-}
 
 const applyStream = () => {
   const video = refVideo.value
@@ -191,29 +129,32 @@ const applyStream = () => {
   void video.play().catch(() => {})
 }
 
-// NOTE: template refs are only attached after mount, so both bindings must
-// be (re)applied from onMounted as well as on later changes
+// NOTE: template refs are only attached after mount, so stream binding and
+// listener setup run once the <video> element exists.
 onMounted(() => {
-  setupAudio()
+  const video = refVideo.value
+  if (isFullscreenSupported)
+    document.addEventListener('fullscreenchange', onFullScreenChange)
+  if (isPictureInPictureSupported) {
+    video?.addEventListener('enterpictureinpicture', onEnterPictureInPicture)
+    video?.addEventListener('leavepictureinpicture', onLeavePictureInPicture)
+  }
+  const container = refControls.value?.parentElement
+  container?.addEventListener('mousemove', handleMouseMove)
   applyStream()
-  emit('playbackElement', refVideo.value)
+  emit('playbackElement', video)
 })
-watch(
-  [
-    audioTrack,
-    deviceSpeaker,
-    speakerStatus,
-    isMuted,
-    () => props.audio,
-    () => props.muted,
-  ],
-  setupAudio
-)
 watch(videoTrack, applyStream)
 onBeforeUnmount(() => emit('playbackElement', undefined))
 onUnmounted(() => {
-  teardownAudio()
-  if (refVideo.value) refVideo.value.srcObject = null
+  const video = refVideo.value
+  document.removeEventListener('fullscreenchange', onFullScreenChange)
+  video?.removeEventListener('enterpictureinpicture', onEnterPictureInPicture)
+  video?.removeEventListener('leavepictureinpicture', onLeavePictureInPicture)
+  const container = refControls.value?.parentElement
+  container?.removeEventListener('mousemove', handleMouseMove)
+  if (timeoutId) clearTimeout(timeoutId)
+  if (video) video.srcObject = null
 })
 </script>
 
@@ -271,13 +212,13 @@ https://webkit.org/blog/6784/new-video-policies-for-ios/ -->
       <button
         class="inline-grid place-items-center w-8 h-8 rounded-lg text-white transition-colors hover:bg-white/15"
         :class="muted ? 'opacity-0 pointer-events-none' : 'disabled:opacity-40'"
-        :aria-label="t(isMuted ? 'unmute_audio' : 'mute_audio')"
-        :data-tooltip="showControls && !muted ? t(isMuted ? 'unmute_audio' : 'mute_audio') : undefined"
+        :aria-label="t(playbackMuted ? 'unmute_audio' : 'mute_audio')"
+        :data-tooltip="showControls && !muted ? t(playbackMuted ? 'unmute_audio' : 'mute_audio') : undefined"
         data-testid="player-mute-toggle"
         :disabled="!speakerStatus"
         @click="toggleMute"
       >
-        <SvgMuted v-if="isMuted" />
+        <SvgMuted v-if="playbackMuted" />
         <SvgUnmuted v-else />
       </button>
       <div class="flex items-center gap-1">
