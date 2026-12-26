@@ -9,8 +9,8 @@ WOOM is a self-hosted meeting service built on the
 
 - `src/` — Rust backend (axum). Serves the REST API (`/user/`, `/room/*`),
   reverse-proxies `/whip/*`, `/whep/*` and their `/session/*` resources
-  (including `/session/*/*/layer` and mounted `liveman` `Location`/`Link`
-  rewriting) to Live777 or `liveman`, pushes room state over SSE
+  (including mounted `liveman` `Location` rewriting) to Live777 or `liveman`,
+  pushes room state over SSE
   (`/room/{id}/events`), and serves the WebApp. Media and room APIs require
   current active-participant authorization. SSE uses short-lived signed JWT
   tickets (`EventTicketClaims`) from `POST /room/{id}/events/ticket`, distinct

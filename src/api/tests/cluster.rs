@@ -198,12 +198,8 @@ async fn pinned_whep_subscribe(
 fn whep_created(state: MockLivemanState, stream: String) -> Response {
     let id = state.next_id.fetch_add(1, Ordering::SeqCst);
     let location = format!("/liveman/session/{stream}/whep-{id}");
-    let layer_link = format!(
-        "</liveman/session/{stream}/whep-{id}/layer>; rel=\"urn:ietf:params:whep:ext:core:layer\""
-    );
     let mut headers = HeaderMap::new();
     headers.insert(header::LOCATION, HeaderValue::from_str(&location).unwrap());
-    headers.append(header::LINK, HeaderValue::from_str(&layer_link).unwrap());
     headers.append(
         header::LINK,
         HeaderValue::from_static("<stun:stun.example:3478>; rel=\"ice-server\""),
@@ -425,7 +421,7 @@ async fn same_room_publishers_colocate_and_distinct_rooms_spread_across_nodes() 
         ]
     );
 
-    // WHEP stays unpinned, rewrites mounted Location + layer Link, preserves ice-server Link.
+    // WHEP stays unpinned, rewrites mounted Location, and preserves ice-server Link.
     let whep = bearer(
         client.post(format!("{}/whep/{s1}?nodes[0]=evil", server.origin)),
         &guest1,
@@ -448,33 +444,13 @@ async fn same_room_publishers_colocate_and_distinct_rooms_spread_across_nodes() 
         .collect();
     assert_eq!(
         links,
-        vec![
-            format!("</session/{s1}/whep-3/layer>; rel=\"urn:ietf:params:whep:ext:core:layer\""),
-            "<stun:stun.example:3478>; rel=\"ice-server\"".to_string(),
-        ]
+        vec!["<stun:stun.example:3478>; rel=\"ice-server\"".to_string()]
     );
     assert_eq!(
         *liveman_state.whep_calls.lock().unwrap(),
         vec![(s1.clone(), None)]
     );
 
-    // Layer operations must not drop the underlying session mapping.
-    let layer_post = bearer(
-        client.post(format!("{}{session_loc}/layer", server.origin)),
-        &guest1,
-    )
-    .send()
-    .await
-    .unwrap();
-    assert_eq!(layer_post.status(), ReqwestStatus::NO_CONTENT);
-    let layer_del = bearer(
-        client.delete(format!("{}{session_loc}/layer", server.origin)),
-        &guest1,
-    )
-    .send()
-    .await
-    .unwrap();
-    assert_eq!(layer_del.status(), ReqwestStatus::NO_CONTENT);
     let session_del = bearer(
         client.delete(format!("{}{session_loc}", server.origin)),
         &guest1,

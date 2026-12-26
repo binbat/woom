@@ -123,87 +123,6 @@ fn rewritten_location(
     })
 }
 
-const WHEP_LAYER_REL: &str = "urn:ietf:params:whep:ext:core:layer";
-
-fn split_link_header(value: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut in_angle = false;
-    let mut in_quotes = false;
-    for (idx, ch) in value.char_indices() {
-        match ch {
-            '<' if !in_quotes => in_angle = true,
-            '>' if !in_quotes => in_angle = false,
-            '"' if !in_angle => in_quotes = !in_quotes,
-            ',' if !in_angle && !in_quotes => {
-                parts.push(value[start..idx].trim());
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    let tail = value[start..].trim();
-    if !tail.is_empty() {
-        parts.push(tail);
-    }
-    parts
-}
-
-fn rewritten_link(value: &HeaderValue, upstream_url: &reqwest::Url) -> HeaderValue {
-    let Ok(raw) = value.to_str() else {
-        return value.clone();
-    };
-    let mut changed = false;
-    let rewritten: Vec<String> = split_link_header(raw)
-        .into_iter()
-        .map(|entry| {
-            let Some(start) = entry.find('<') else {
-                return entry.to_string();
-            };
-            let Some(rel_end) = entry[start..].find('>') else {
-                return entry.to_string();
-            };
-            let end = start + rel_end;
-            let params = &entry[end + 1..];
-            let is_layer = params.split(';').any(|param| {
-                let Some((name, val)) = param.split_once('=') else {
-                    return false;
-                };
-                name.trim().eq_ignore_ascii_case("rel")
-                    && val.trim().trim_matches('"') == WHEP_LAYER_REL
-            });
-            if !is_layer {
-                return entry.to_string();
-            }
-            let target = &entry[start + 1..end];
-            let Some(url) = upstream_url.join(target).ok() else {
-                return entry.to_string();
-            };
-            let Some(path) = canonical_media_path(url.path()) else {
-                return entry.to_string();
-            };
-            let mut resource = path.to_string();
-            if let Some(query) = url.query() {
-                resource.push('?');
-                resource.push_str(query);
-            }
-            if let Some(fragment) = url.fragment() {
-                resource.push('#');
-                resource.push_str(fragment);
-            }
-            if resource == target {
-                return entry.to_string();
-            }
-            changed = true;
-            format!("{}<{resource}>{}", &entry[..start], params)
-        })
-        .collect();
-    if !changed {
-        return value.clone();
-    }
-    HeaderValue::from_str(&rewritten.join(", ")).unwrap_or_else(|_| value.clone())
-}
-
 async fn authorize(
     state: &AppState,
     kind: &str,
@@ -484,14 +403,8 @@ pub async fn forward(
     let Some(route_kind) = segments.next() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let is_session_subresource = route_kind == "session" && uri.path().ends_with("/layer");
-    let session_key = if is_session_subresource {
-        uri.path().strip_suffix("/layer").unwrap_or(uri.path())
-    } else {
-        uri.path()
-    };
     let (kind, stream_id, existing_session) = if route_kind == "session" {
-        let session = state.media_sessions.lock().await.get(session_key).cloned();
+        let session = state.media_sessions.lock().await.get(uri.path()).cloned();
         let Some(session) = session else {
             return (StatusCode::FORBIDDEN, "media session is not authorized").into_response();
         };
@@ -647,30 +560,24 @@ pub async fn forward(
                 }
                 builder = builder.header(name, location.value);
             }
-        } else if name == header::LINK {
-            builder = builder.header(name, rewritten_link(value, &upstream_url));
         } else {
             builder = builder.header(name, value);
         }
     }
     match response.bytes().await {
         Ok(body) => {
-            if !is_session_subresource && route_kind == "session" && status == StatusCode::NOT_FOUND
-            {
+            if route_kind == "session" && status == StatusCode::NOT_FOUND {
                 if let Some(expected) = existing_session.as_ref() {
                     let mut sessions = state.media_sessions.lock().await;
-                    if sessions.get(session_key) == Some(expected) {
-                        sessions.remove(session_key);
+                    if sessions.get(uri.path()) == Some(expected) {
+                        sessions.remove(uri.path());
                     }
                 }
-            } else if !is_session_subresource
-                && is_delete
-                && (status.is_success() || status == StatusCode::NOT_FOUND)
-            {
+            } else if is_delete && (status.is_success() || status == StatusCode::NOT_FOUND) {
                 let mut sessions = state.media_sessions.lock().await;
                 if let Some(expected) = existing_session.as_ref() {
-                    if sessions.get(session_key) == Some(expected) {
-                        sessions.remove(session_key);
+                    if sessions.get(uri.path()) == Some(expected) {
+                        sessions.remove(uri.path());
                     }
                 } else {
                     sessions.retain(|_, session| {
@@ -790,35 +697,6 @@ mod tests {
         assert_eq!(
             upstream_resource_and_client(&uri),
             ("/whip/abc/session?x=1".to_string(), None)
-        );
-    }
-
-    #[test]
-    fn rewritten_link_normalizes_mounted_whep_layer_links_only() {
-        let upstream = reqwest::Url::parse("http://liveman:8888/liveman/whep/abc").unwrap();
-        let layer = HeaderValue::from_static(
-            "</liveman/session/abc/s1/layer?x=1>; rel=\"urn:ietf:params:whep:ext:core:layer\"",
-        );
-        assert_eq!(
-            rewritten_link(&layer, &upstream),
-            HeaderValue::from_static(
-                "</session/abc/s1/layer?x=1>; rel=\"urn:ietf:params:whep:ext:core:layer\""
-            )
-        );
-
-        let ice = HeaderValue::from_static(
-            "<turn:turn.example:3478>; rel=\"ice-server\"; username=\"u,1\"; credential=\"p\"",
-        );
-        assert_eq!(rewritten_link(&ice, &upstream), ice);
-
-        let combined = HeaderValue::from_static(
-            "</liveman/session/abc/s1/layer>; rel=urn:ietf:params:whep:ext:core:layer, <stun:stun.example:3478>; rel=\"ice-server\"",
-        );
-        assert_eq!(
-            rewritten_link(&combined, &upstream),
-            HeaderValue::from_static(
-                "</session/abc/s1/layer>; rel=urn:ietf:params:whep:ext:core:layer, <stun:stun.example:3478>; rel=\"ice-server\""
-            )
         );
     }
 
