@@ -381,15 +381,18 @@ pub(crate) async fn retry_pending_media_revocations(state: &AppState) {
 
 /// Retry failed upstream DELETEs in the background so repeated upstream errors
 /// do not stall presence and room sweeps.
-pub fn spawn_revocation_retry(state: AppState) {
+pub fn spawn_revocation_retry(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
         interval.tick().await;
         loop {
             interval.tick().await;
+            if state.is_draining() {
+                break;
+            }
             retry_pending_media_revocations(&state).await;
         }
-    });
+    })
 }
 
 fn build_forward_request(

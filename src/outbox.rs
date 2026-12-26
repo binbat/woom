@@ -2,11 +2,11 @@ use std::time::Duration;
 
 use crate::api::AppState;
 
-pub fn spawn(state: AppState, deliver_cable: bool) {
+pub fn spawn(state: AppState, deliver_cable: bool) -> Option<tokio::task::JoinHandle<()>> {
     if !state.store.is_shared() {
-        return;
+        return None;
     }
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let mut sequence = match state.store.outbox_latest_sequence().await {
             Ok(sequence) => sequence,
             Err(error) => {
@@ -15,6 +15,9 @@ pub fn spawn(state: AppState, deliver_cable: bool) {
             }
         };
         loop {
+            if state.is_draining() {
+                break;
+            }
             match state.store.outbox_after(sequence, 500).await {
                 Ok(events) if events.is_empty() => {
                     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -39,5 +42,5 @@ pub fn spawn(state: AppState, deliver_cable: bool) {
                 }
             }
         }
-    });
+    }))
 }

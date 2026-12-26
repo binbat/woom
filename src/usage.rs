@@ -100,15 +100,32 @@ async fn attribute_media_records(
     }
     Ok(completed)
 }
-pub fn spawn(s: AppState) {
+pub fn spawn(s: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            sync(&s).await;
+            if s.is_draining() {
+                break;
+            }
+            if s.store.is_shared() {
+                let lease = match s
+                    .store
+                    .acquire_lease("usage:collector", &s.instance_id, 120)
+                    .await
+                {
+                    Ok(Some(lease)) => lease,
+                    Ok(None) => continue,
+                    Err(_) => continue,
+                };
+                sync(&s).await;
+                let _ = s.store.release_lease(&lease).await;
+            } else {
+                sync(&s).await;
+            }
         }
-    });
+    })
 }
 /// A hung usage source must not stall the collector loop, so every page fetch
 /// is bounded even when the HTTP client has its own timeout.

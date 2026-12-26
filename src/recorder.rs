@@ -415,6 +415,9 @@ pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_i
 /// start publishers that lack an open entry (WOOM restart, hook misses), and
 /// stop entries whose publisher session is gone.
 pub(crate) async fn reconcile(state: &AppState) {
+    if state.is_draining() {
+        return;
+    }
     for (room_id, meeting_no) in state.store.recording_meetings().await {
         if state.store.is_shared() {
             let resource = format!("recording:{meeting_no}");
@@ -431,6 +434,7 @@ pub(crate) async fn reconcile(state: &AppState) {
                 }
             };
             sync_meeting_with_lease(state, &room_id, &meeting_no, Some(&lease)).await;
+            let _ = state.store.release_lease(&lease).await;
         } else {
             sync_meeting(state, &room_id, &meeting_no).await;
         }

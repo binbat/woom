@@ -184,6 +184,25 @@ const removeRecording = async (recording: RecordingInfo) => {
   }
 }
 
+const waitForArtifact = async (
+  kind: 'minutes' | 'cleanup',
+  record: MeetingRecord,
+  previous: string,
+  force: boolean
+) => {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    await new Promise(resolve => window.setTimeout(resolve, 750))
+    const current = await getAdminRecord(record.meetingNo)
+    const value =
+      kind === 'minutes' ? current.minutes : current.polishedTranscript
+    if (value && (!force || value !== previous)) {
+      detail.value = current
+      return
+    }
+  }
+  throw new Error('artifact generation timed out')
+}
+
 const generate = async (kind: 'minutes' | 'cleanup') => {
   const record = detail.value
   if (!record) return
@@ -204,14 +223,22 @@ const generate = async (kind: 'minutes' | 'cleanup') => {
         force,
         recordModels.value.minutes
       )
-      record.minutes = res.minutes
+      if (res.status === 'processing') {
+        await waitForArtifact(kind, record, record.minutes, force)
+      } else if (res.minutes !== undefined) {
+        record.minutes = res.minutes
+      }
     } else {
       const res = await createAdminCleanup(
         record.meetingNo,
         force,
         recordModels.value.cleanup
       )
-      record.polishedTranscript = res.polishedTranscript
+      if (res.status === 'processing') {
+        await waitForArtifact(kind, record, record.polishedTranscript, force)
+      } else if (res.polishedTranscript !== undefined) {
+        record.polishedTranscript = res.polishedTranscript
+      }
     }
     const summary = summaries.value.find(
       item => item.meetingNo === record.meetingNo

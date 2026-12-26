@@ -96,6 +96,7 @@ pub struct AppState {
     pub(crate) logs: ClientLogStore,
     pub(crate) media_sessions: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
     pub(crate) write_gate: Arc<Mutex<()>>,
+    pub(crate) draining: tokio::sync::watch::Sender<bool>,
     transcription_tasks: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
@@ -151,8 +152,21 @@ impl AppState {
             logs: ClientLogStore::new(),
             media_sessions: Arc::new(Mutex::new(HashMap::new())),
             write_gate: Arc::new(Mutex::new(())),
+            draining: tokio::sync::watch::channel(false).0,
             transcription_tasks: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
+    }
+
+    pub fn begin_drain(&self) {
+        self.draining.send_replace(true);
+    }
+
+    pub fn is_draining(&self) -> bool {
+        *self.draining.borrow()
+    }
+
+    pub fn drain_watch(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.draining.subscribe()
     }
 }
 
@@ -950,12 +964,26 @@ const CLEANUP_SYSTEM_PROMPT: &str = "You are cleaning up an automatically transc
      not summarize or omit content, and respond in the language(s) of the transcript.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ArtifactKind {
+pub enum ArtifactKind {
     Minutes,
     Cleanup,
 }
 
 impl ArtifactKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minutes => "minutes",
+            Self::Cleanup => "cleanup",
+        }
+    }
+
+    pub fn transcript_limit(self) -> usize {
+        match self {
+            Self::Minutes => MINUTES_TRANSCRIPT_LIMIT,
+            Self::Cleanup => CLEANUP_CHUNK_LIMIT,
+        }
+    }
+
     fn system_prompt(self) -> &'static str {
         match self {
             Self::Minutes => MINUTES_SYSTEM_PROMPT,
@@ -1108,10 +1136,6 @@ async fn generate_artifact(
     let Some(()) = minutes_config(state) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let feature = match kind {
-        ArtifactKind::Minutes => "minutes",
-        ArtifactKind::Cleanup => "cleanup",
-    };
     let transcript = transcript_for_record(record);
     if transcript.trim().is_empty() {
         return error(StatusCode::BAD_REQUEST, "no transcript");
@@ -1123,10 +1147,44 @@ async fn generate_artifact(
     if model_id.is_none() && !force && !cached.is_empty() {
         return Json(json!({ kind.response_key(): cached, "cached": true })).into_response();
     }
-    let selected = match record_ai(state, record, feature, model_id).await {
-        Ok(ai) => ai,
-        Err(e) => return *e,
-    };
+    if state.store.is_shared() {
+        let resource = format!("{}:{}:{}", record.room_id, record.meeting_no, kind.as_str());
+        if let Err(error) = state
+            .store
+            .enqueue_job(
+                "artifact",
+                &resource,
+                json!({
+                    "roomId": record.room_id,
+                    "meetingNo": record.meeting_no,
+                    "kind": kind.as_str(),
+                    "modelId": model_id,
+                }),
+            )
+            .await
+        {
+            return store_error(error);
+        }
+        return (StatusCode::ACCEPTED, Json(json!({"status": "processing"}))).into_response();
+    }
+    match generate_artifact_content(state, record, kind, size, model_id).await {
+        Ok(content) => {
+            Json(json!({ kind.response_key(): content, "cached": false })).into_response()
+        }
+        Err(response) => *response,
+    }
+}
+
+pub async fn generate_artifact_content(
+    state: &AppState,
+    record: &Record,
+    kind: ArtifactKind,
+    size: usize,
+    model_id: Option<&str>,
+) -> Result<String, Box<Response>> {
+    let feature = kind.as_str();
+    let transcript = transcript_for_record(record);
+    let selected = record_ai(state, record, feature, model_id).await?;
     let mut attributed = state.clone();
     attributed.ai = selected.scoped(
         crate::usage::context(&record.meeting_no, "", feature),
@@ -1147,17 +1205,14 @@ async fn generate_artifact(
             for chunk in transcript_chunks(&transcript, size) {
                 match call_minutes_upstream(state, kind.system_prompt(), chunk).await {
                     Ok(part) => parts.push(part),
-                    Err(response) => return *response,
+                    Err(response) => return Err(response),
                 }
             }
             Ok(parts.join("\n\n"))
         }
     };
-    let content = match generated {
-        Ok(content) => content,
-        Err(response) => return *response,
-    };
-    if let Err(error) = state
+    let content = generated?;
+    state
         .store
         .save_record_artifact(
             &record.room_id,
@@ -1167,10 +1222,8 @@ async fn generate_artifact(
             record.transcript_revision,
         )
         .await
-    {
-        return store_error(error);
-    }
-    Json(json!({ kind.response_key(): content, "cached": false })).into_response()
+        .map_err(|error| Box::new(store_error(error)))?;
+    Ok(content)
 }
 
 #[derive(Deserialize)]

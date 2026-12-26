@@ -5,44 +5,124 @@ use crate::{
     execution::Job,
 };
 
-pub fn spawn(state: AppState) {
+pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
     if !state.store.is_shared() {
-        return;
+        return None;
     }
-    tokio::spawn(recording_stop_loop(state.clone()));
-    tokio::spawn(async move {
-        loop {
-            let job = match state
-                .store
-                .claim_job("audio_transcription", &state.instance_id, 60)
-                .await
-            {
-                Ok(Some(job)) => job,
-                Ok(None) => {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+    Some(tokio::spawn(async move {
+        let stop = recording_stop_loop(state.clone());
+        let artifacts = artifact_loop(state.clone());
+        let transcription = async move {
+            loop {
+                if state.is_draining() {
+                    break;
+                }
+                let job = match state
+                    .store
+                    .claim_job("audio_transcription", &state.instance_id, 60)
+                    .await
+                {
+                    Ok(Some(job)) => job,
+                    Ok(None) => {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::error!("could not claim transcription job: {error}");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                };
+                if let Err(error) = state.store.refresh().await {
+                    tracing::error!("could not refresh state for transcription job: {error}");
+                    let _ = state
+                        .store
+                        .fail_job(&job, "could not load meeting state", 5)
+                        .await;
                     continue;
                 }
-                Err(error) => {
-                    tracing::error!("could not claim transcription job: {error}");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-            };
-            if let Err(error) = state.store.refresh().await {
-                tracing::error!("could not refresh state for transcription job: {error}");
+                process_transcription(&state, job).await;
+            }
+        };
+        tokio::join!(stop, transcription, artifacts);
+    }))
+}
+
+async fn artifact_loop(state: AppState) {
+    loop {
+        if state.is_draining() {
+            break;
+        }
+        let job = match state
+            .store
+            .claim_job("artifact", &state.instance_id, 120)
+            .await
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
+            Err(error) => {
+                tracing::error!("could not claim artifact job: {error}");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        let kind = match job.payload["kind"].as_str() {
+            Some("minutes") => api::ArtifactKind::Minutes,
+            Some("cleanup") => api::ArtifactKind::Cleanup,
+            _ => {
                 let _ = state
                     .store
-                    .fail_job(&job, "could not load meeting state", 5)
+                    .fail_job(&job, "invalid artifact kind", 60)
                     .await;
                 continue;
             }
-            process_transcription(&state, job).await;
+        };
+        let meeting_no = job.payload["meetingNo"].as_str().unwrap_or_default();
+        if let Err(error) = state.store.refresh().await {
+            let _ = state
+                .store
+                .fail_job(&job, &format!("could not refresh record: {error}"), 5)
+                .await;
+            continue;
         }
-    });
+        let record = match state.store.record_by_meeting_no(meeting_no).await {
+            Ok(record) => record,
+            Err(error) => {
+                let _ = state.store.fail_job(&job, &error.to_string(), 15).await;
+                continue;
+            }
+        };
+        let model_id = job.payload["modelId"].as_str();
+        match api::generate_artifact_content(
+            &state,
+            &record,
+            kind,
+            kind.transcript_limit(),
+            model_id,
+        )
+        .await
+        {
+            Ok(_) => {
+                if let Err(error) = state.store.complete_job(&job).await {
+                    tracing::error!("could not complete artifact job: {error}");
+                }
+            }
+            Err(response) => {
+                let message = format!("artifact generation failed: {}", response.status());
+                let _ = state.store.fail_job(&job, &message, 15).await;
+            }
+        }
+    }
 }
 
 async fn recording_stop_loop(state: AppState) {
     loop {
+        if state.is_draining() {
+            break;
+        }
         let job = match state
             .store
             .claim_job("recording_stop", &state.instance_id, 60)

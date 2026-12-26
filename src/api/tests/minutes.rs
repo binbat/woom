@@ -82,6 +82,18 @@ async fn spawn_app_with_providers(
     minutes_url: Option<&str>,
     fallback_url: Option<&str>,
 ) -> (TestServer, AppState) {
+    spawn_app_with_providers_and_store(minutes_url, fallback_url, false).await
+}
+
+async fn spawn_shared_app_with_minutes(minutes_url: &str) -> (TestServer, AppState) {
+    spawn_app_with_providers_and_store(Some(minutes_url), None, true).await
+}
+
+async fn spawn_app_with_providers_and_store(
+    minutes_url: Option<&str>,
+    fallback_url: Option<&str>,
+    shared: bool,
+) -> (TestServer, AppState) {
     let cfg = Config {
         secret: TEST_SECRET.to_string(),
         port: "0".to_string(),
@@ -117,7 +129,14 @@ async fn spawn_app_with_providers(
         database_url: "postgresql://localhost/woom-test".into(),
         usage_database: ":memory:".into(),
     };
-    let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
+    let store = if shared {
+        Store::connect(&std::env::var("WOOM_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap()
+    } else {
+        Store::memory()
+    };
+    let state = AppState::new(Arc::new(store), crate::events::new_bus(), cfg);
     let server = serve(router(state.clone())).await;
     (server, state)
 }
@@ -294,6 +313,41 @@ fn post_audio_transcription(
         server.origin,
         if force { "?force=true" } else { "" }
     ))
+}
+
+#[tokio::test]
+#[ignore = "requires WOOM_TEST_DATABASE_URL"]
+async fn shared_artifacts_are_generated_by_worker_and_drain_cleanly() {
+    let (upstream, _) = spawn_minutes_upstream(StatusCode::OK).await;
+    let base_url = format!("{}/v1", upstream.origin);
+    let (server, state) = spawn_shared_app_with_minutes(&base_url).await;
+    let client = reqwest::Client::new();
+    let meeting = archived_meeting(&client, &server, true).await;
+    let response = bearer(
+        post_minutes(&client, &server, &meeting.room_id, &meeting.meeting_no),
+        &meeting.owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::ACCEPTED);
+    let worker = crate::job_runner::spawn(state.clone()).unwrap();
+    let mut generated = String::new();
+    for _ in 0..50 {
+        if let Ok(record) = state.store.record_by_meeting_no(&meeting.meeting_no).await {
+            if !record.minutes.is_empty() {
+                generated = record.minutes;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(generated, MINUTES_MARKDOWN);
+    state.begin_drain();
+    tokio::time::timeout(std::time::Duration::from_secs(2), worker)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]
