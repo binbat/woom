@@ -12,10 +12,10 @@ permissions:
 
 env:
   # Pinned live777 main commit including independent audio/video recording (#552),
-  # liveman HA cluster routing/cascade refactor (#566), and liveman recorder &
-  # cable messages parity (#567).
+  # liveman HA cluster routing/cascade refactor (#566), liveman recorder &
+  # cable messages parity (#567), and publisher-less WHEP routing (#568).
   # Keep compose.yml and crates/woom-usage/Cargo.toml in sync.
-  LIVE777_REF: dbcba0827e31af563cd9336ec544035fbe073fba
+  LIVE777_REF: 44b0fe5d2bc75828cb7f5b758fb48a8565613ff6
 
 jobs:
   rust:

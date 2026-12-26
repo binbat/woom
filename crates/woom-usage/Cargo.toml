@@ -8,7 +8,7 @@ license = "MIT"
 # Pinned to the same upstream commit as compose.yml and .github/workflows/test.yml.
 # live777-usage provides upstream wire types; woom-usage owns the SQLite Journal
 # and standard-cost Rate/CostLine accounting.
-live777-usage = { git = "https://github.com/binbat/live777", rev = "dbcba0827e31af563cd9336ec544035fbe073fba" }
+live777-usage = { git = "https://github.com/binbat/live777", rev = "44b0fe5d2bc75828cb7f5b758fb48a8565613ff6" }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

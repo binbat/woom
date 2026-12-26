@@ -24,7 +24,7 @@ WOOM is a self-hosted meeting service built on the
   cable requires the Live777 cable messages API (pinned via `LIVE777_REF` in
   `.github/workflows/test.yml`, `compose.yml`, and
   `crates/woom-usage/Cargo.toml`, including `liveman` recorder & cable parity
-  from `#567`). On `liveman`, `{roomId}-events` co-locates on the preferred room
+  from `#567`/`#568`). On `liveman`, `{roomId}-events` co-locates on the preferred room
   node and injects go through `liveman`'s cable message endpoint up to that
   node's `sub_max`; datachannel cables still do not bridge across inter-node
   RTP cascades. Live777
