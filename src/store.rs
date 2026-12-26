@@ -529,7 +529,7 @@ enum Change {
 pub struct Store {
     inner: RwLock<Inner>,
     data_file: Option<PathBuf>,
-    postgres: Option<PgPool>,
+    pub(crate) postgres: Option<PgPool>,
     state_version: AtomicU64,
 }
 
@@ -656,6 +656,7 @@ impl Store {
         query("CREATE INDEX IF NOT EXISTS woom_outbox_room_idx ON woom_outbox (room_id, revision)")
             .execute(&pool)
             .await?;
+        Self::ensure_execution_schema(&pool).await?;
         let initial = serde_json::to_value(StoredInner::default())?;
         query("INSERT INTO woom_state (id, version, payload) VALUES (1, 1, $1) ON CONFLICT (id) DO NOTHING")
             .bind(initial)

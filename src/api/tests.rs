@@ -565,6 +565,79 @@ async fn session_upstream(headers: HeaderMap, OriginalUri(uri): OriginalUri) -> 
 }
 
 #[tokio::test]
+#[ignore = "requires WOOM_TEST_DATABASE_URL"]
+async fn postgres_apis_share_http_sessions_and_room_events() {
+    let database_url = std::env::var("WOOM_TEST_DATABASE_URL").unwrap();
+    let upstream = serve(
+        Router::new()
+            .route("/whip/{uuid}", any(session_upstream))
+            .route("/whep/{uuid}", any(session_upstream))
+            .route("/session/{*rest}", any(session_upstream)),
+    )
+    .await;
+    let cfg = test_config(&upstream.origin);
+    let first_state = AppState::new(
+        Arc::new(Store::connect(&database_url).await.unwrap()),
+        crate::events::new_bus(),
+        cfg.clone(),
+    );
+    let second_state = AppState::new(
+        Arc::new(Store::connect(&database_url).await.unwrap()),
+        crate::events::new_bus(),
+        cfg,
+    );
+    let first = serve(router(first_state.clone())).await;
+    let second = serve(router(second_state.clone())).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &first).await;
+    let room_id = new_room(&client, &first, &owner).await;
+    let owner_stream = join(&client, &second, &room_id, &owner).await;
+    let initial = bearer(
+        client.post(format!("{}/whip/{owner_stream}", first.origin)),
+        &owner,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(initial.status(), ReqwestStatus::CREATED);
+    initial.json::<Value>().await.unwrap();
+    let updated = bearer(
+        client.patch(format!(
+            "{}/session/whip-session?resource=whip",
+            second.origin
+        )),
+        &owner,
+    )
+    .body("update")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(updated.status(), ReqwestStatus::CREATED);
+
+    let mut events = second_state.bus.subscribe(&room_id);
+    crate::outbox::spawn(second_state.clone(), false);
+    let message = bearer(
+        client.post(format!("{}/room/{room_id}/message", first.origin)),
+        &owner,
+    )
+    .json(&json!({"content": "cross-instance"}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(message.status(), ReqwestStatus::CREATED);
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        event.payload,
+        crate::events::EventPayload::Message(message)
+            if message.message.content == "cross-instance"
+    ));
+}
+
+#[tokio::test]
 async fn media_sessions_preserve_location_and_enforce_binding_and_membership() {
     let upstream_router = Router::new()
         .route("/whip/{uuid}", any(session_upstream))

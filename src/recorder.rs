@@ -14,6 +14,7 @@ use reqwest::{Method, RequestBuilder};
 use serde::Deserialize;
 
 use crate::api::AppState;
+use crate::execution::Lease;
 use crate::model::{RecordingInfo, RecordingKind};
 use crate::proxy::MediaSession;
 use crate::store::now_secs;
@@ -160,9 +161,27 @@ async fn stop_stream(state: &AppState, stream_id: &str) {
     }
 }
 
+async fn lease_valid(state: &AppState, lease: Option<&Lease>) -> bool {
+    match lease {
+        Some(lease) => state.store.lease_valid(lease).await.unwrap_or(false),
+        None => true,
+    }
+}
+
 /// Reconcile a freshly registered WHIP session with its meeting's recording
 /// switches. Called from the media proxy after a successful publish handshake.
 pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) {
+    start_for_session_with_lease(state, session, None).await;
+}
+
+async fn start_for_session_with_lease(
+    state: &AppState,
+    session: &MediaSession,
+    lease: Option<&Lease>,
+) {
+    if state.store.is_shared() && lease.is_none() {
+        return;
+    }
     if session.kind != "whip" {
         return;
     }
@@ -200,6 +219,9 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
         return;
     }
     if !open.is_empty() {
+        if !lease_valid(state, lease).await {
+            return;
+        }
         stop_stream(state, &session.stream_id).await;
         let _ = state
             .store
@@ -221,6 +243,9 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
                 .map(|participant| participant.name.clone())
         })
         .unwrap_or_default();
+    if !lease_valid(state, lease).await {
+        return;
+    }
     start_stream(
         state,
         &meeting_no,
@@ -257,6 +282,26 @@ pub(crate) async fn stop_for_session(state: &AppState, session: &MediaSession) {
 
 /// Stop recordings for a batch of revoked sessions (leave/kick/end/sweep).
 pub(crate) async fn stop_for_sessions(state: &AppState, sessions: &[MediaSession]) {
+    if state.store.is_shared() {
+        for session in sessions {
+            let resource = format!(
+                "{}:{}:{}",
+                session.room_id, session.meeting_no, session.stream_id
+            );
+            if let Err(error) = state
+                .store
+                .enqueue_job(
+                    "recording_stop",
+                    &resource,
+                    serde_json::to_value(session).unwrap_or_default(),
+                )
+                .await
+            {
+                tracing::error!("could not enqueue recording stop: {error}");
+            }
+        }
+        return;
+    }
     for session in sessions {
         stop_for_session(state, session).await;
     }
@@ -266,6 +311,18 @@ pub(crate) async fn stop_for_sessions(state: &AppState, sessions: &[MediaSession
 /// Retained video or audio also satisfies minutes capture; minutes-only audio
 /// is marked for deletion after transcription.
 pub(crate) async fn sync_meeting(state: &AppState, room_id: &str, meeting_no: &str) {
+    sync_meeting_with_lease(state, room_id, meeting_no, None).await;
+}
+
+async fn sync_meeting_with_lease(
+    state: &AppState,
+    room_id: &str,
+    meeting_no: &str,
+    lease: Option<&Lease>,
+) {
+    if state.store.is_shared() && lease.is_none() {
+        return;
+    }
     let sessions: Vec<MediaSession> = if state.store.is_shared() {
         state
             .store
@@ -298,6 +355,9 @@ pub(crate) async fn sync_meeting(state: &AppState, room_id: &str, meeting_no: &s
                 .iter()
                 .any(|session| session.stream_id == entry.stream_id)
         {
+            if !lease_valid(state, lease).await {
+                return;
+            }
             stop_stream(state, &entry.stream_id).await;
             let _ = state
                 .store
@@ -306,7 +366,7 @@ pub(crate) async fn sync_meeting(state: &AppState, room_id: &str, meeting_no: &s
         }
     }
     for session in sessions {
-        start_for_session(state, &session).await;
+        start_for_session_with_lease(state, &session, lease).await;
     }
 }
 
@@ -356,6 +416,23 @@ pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_i
 /// stop entries whose publisher session is gone.
 pub(crate) async fn reconcile(state: &AppState) {
     for (room_id, meeting_no) in state.store.recording_meetings().await {
-        sync_meeting(state, &room_id, &meeting_no).await;
+        if state.store.is_shared() {
+            let resource = format!("recording:{meeting_no}");
+            let lease = match state
+                .store
+                .acquire_lease(&resource, &state.instance_id, 60)
+                .await
+            {
+                Ok(Some(lease)) => lease,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!("could not acquire recording lease: {error}");
+                    continue;
+                }
+            };
+            sync_meeting_with_lease(state, &room_id, &meeting_no, Some(&lease)).await;
+        } else {
+            sync_meeting(state, &room_id, &meeting_no).await;
+        }
     }
 }

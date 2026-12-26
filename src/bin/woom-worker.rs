@@ -1,5 +1,5 @@
 use axum::{http::StatusCode, routing::get, Router};
-use woom::{api, asr_keywords, outbox, proxy, runtime, usage, version};
+use woom::{api, asr_keywords, job_runner, outbox, proxy, runtime, usage, version};
 
 #[tokio::main]
 async fn main() {
@@ -13,6 +13,7 @@ async fn main() {
     let cfg = runtime::init("woom-worker");
     let state = runtime::app_state(&cfg).await;
     outbox::spawn(state.clone(), true);
+    job_runner::spawn(state.clone());
     usage::spawn(state.clone());
     asr_keywords::spawn(state.clone());
     proxy::spawn_revocation_retry(state.clone());

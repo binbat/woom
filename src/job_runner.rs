@@ -1,0 +1,172 @@
+use std::time::Duration;
+
+use crate::{
+    api::{self, AppState},
+    execution::Job,
+};
+
+pub fn spawn(state: AppState) {
+    if !state.store.is_shared() {
+        return;
+    }
+    tokio::spawn(recording_stop_loop(state.clone()));
+    tokio::spawn(async move {
+        loop {
+            let job = match state
+                .store
+                .claim_job("audio_transcription", &state.instance_id, 60)
+                .await
+            {
+                Ok(Some(job)) => job,
+                Ok(None) => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
+                Err(error) => {
+                    tracing::error!("could not claim transcription job: {error}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            };
+            if let Err(error) = state.store.refresh().await {
+                tracing::error!("could not refresh state for transcription job: {error}");
+                let _ = state
+                    .store
+                    .fail_job(&job, "could not load meeting state", 5)
+                    .await;
+                continue;
+            }
+            process_transcription(&state, job).await;
+        }
+    });
+}
+
+async fn recording_stop_loop(state: AppState) {
+    loop {
+        let job = match state
+            .store
+            .claim_job("recording_stop", &state.instance_id, 60)
+            .await
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+            Err(error) => {
+                tracing::error!("could not claim recording stop job: {error}");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        let session =
+            match serde_json::from_value::<crate::model::MediaSession>(job.payload.clone()) {
+                Ok(session) => session,
+                Err(error) => {
+                    let _ = state
+                        .store
+                        .fail_job(&job, &format!("invalid recording stop: {error}"), 60)
+                        .await;
+                    continue;
+                }
+            };
+        match state.store.renew_job(&job, 60).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) => continue,
+        }
+        crate::recorder::stop_for_session(&state, &session).await;
+        api::transcribe_minutes_recordings(&state, &session.room_id, &session.meeting_no).await;
+        if let Err(error) = state.store.complete_job(&job).await {
+            tracing::error!("could not complete recording stop job: {error}");
+        }
+    }
+}
+
+async fn process_transcription(state: &AppState, job: Job) {
+    let Some(room_id) = job.payload["roomId"].as_str() else {
+        let _ = state.store.fail_job(&job, "missing roomId", 60).await;
+        return;
+    };
+    let Some(meeting_no) = job.payload["meetingNo"].as_str() else {
+        let _ = state.store.fail_job(&job, "missing meetingNo", 60).await;
+        return;
+    };
+    let model_id = job.payload["modelId"].as_str();
+    let result = async {
+        let record = state
+            .store
+            .record_by_meeting_no(meeting_no)
+            .await
+            .map_err(|error| error.to_string())?;
+        let selected = api::record_ai(state, &record, "transcription", model_id)
+            .await
+            .map_err(|response| format!("model selection failed: {}", response.status()))?;
+        let mut worker_state = state.clone();
+        worker_state.ai = selected;
+        crate::transcription::transcribe_recordings_with_job(&worker_state, &record, &job.id)
+            .await
+            .map(|(transcript, segments)| (worker_state, record, transcript, segments))
+    }
+    .await;
+
+    match result {
+        Ok((worker_state, _record, transcript, segments)) => {
+            match state.store.renew_job(&job, 60).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::error!("could not renew transcription job: {error}");
+                    return;
+                }
+            }
+            match worker_state
+                .store
+                .update_audio_transcription(
+                    room_id,
+                    meeting_no,
+                    "completed",
+                    Some(transcript),
+                    None,
+                    Some(segments),
+                )
+                .await
+            {
+                Ok(()) => {
+                    api::cleanup_transcription_audio(&worker_state, meeting_no).await;
+                    if let Err(error) = state.store.complete_job(&job).await {
+                        tracing::error!("could not complete transcription job: {error}");
+                    }
+                }
+                Err(error) => {
+                    tracing::error!("could not save post-meeting transcript: {error}");
+                    let _ = state
+                        .store
+                        .fail_job(&job, "could not save transcript", 5)
+                        .await;
+                }
+            }
+        }
+        Err(message) => {
+            tracing::warn!("post-meeting audio transcription failed: {message}");
+            match state.store.renew_job(&job, 60).await {
+                Ok(true) => {
+                    let _ = state
+                        .store
+                        .update_audio_transcription(
+                            room_id,
+                            meeting_no,
+                            "failed",
+                            None,
+                            Some(message.clone()),
+                            None,
+                        )
+                        .await;
+                    let _ = state.store.fail_job(&job, &message, 15).await;
+                }
+                Ok(false) => {}
+                Err(error) => tracing::error!("could not renew failed transcription job: {error}"),
+            }
+        }
+    }
+}

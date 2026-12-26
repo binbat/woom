@@ -89,6 +89,7 @@ pub struct AppState {
     pub(crate) pending_media_revocations: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
     pub ai: woom_ai::Client,
     pub usage: woom_usage::Journal,
+    pub instance_id: String,
     pub(crate) cable: Option<CableEvents>,
     pub(crate) oidc: Option<Arc<crate::auth::OidcClient>>,
     pub(crate) cluster: crate::cluster::MediaCluster,
@@ -136,6 +137,8 @@ impl AppState {
         });
         Self {
             usage,
+            instance_id: std::env::var("WOOM_INSTANCE_ID")
+                .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string()),
             ai,
             store,
             bus,
@@ -1063,7 +1066,7 @@ fn minutes_config(state: &AppState) -> Option<()> {
 /// `model_id` is a catalog slot id (`primary`, `secondary`, `ollama`, `qwen`,
 /// `deepseek`, `off`, …), never a free-form model name, so the meeting owner
 /// can only choose among models the operator configured.
-async fn record_ai(
+pub async fn record_ai(
     state: &AppState,
     record: &Record,
     stage: &str,
@@ -1244,7 +1247,7 @@ fn audio_transcription_enabled(state: &AppState) -> bool {
     state.cfg.ai_url.is_some() || state.cfg.ai.transcription_enabled()
 }
 
-async fn cleanup_transcription_audio(state: &AppState, meeting_no: &str) {
+pub async fn cleanup_transcription_audio(state: &AppState, meeting_no: &str) {
     let Ok(record) = state.store.record_by_meeting_no(meeting_no).await else {
         return;
     };
@@ -1297,6 +1300,23 @@ async fn queue_audio_transcription(
         .await
     {
         return Err(Box::new(store_error(error)));
+    }
+    if state.store.is_shared() {
+        drop(tasks);
+        state
+            .store
+            .enqueue_job(
+                "audio_transcription",
+                &task_key,
+                json!({
+                    "roomId": room_id,
+                    "meetingNo": meeting_no,
+                    "modelId": model_id,
+                }),
+            )
+            .await
+            .map_err(|error| Box::new(store_error(error)))?;
+        return Ok(());
     }
     tasks.insert(task_key.clone());
     drop(tasks);
@@ -1351,7 +1371,7 @@ async fn queue_audio_transcription(
     Ok(())
 }
 
-async fn transcribe_minutes_recordings(state: &AppState, room_id: &str, meeting_no: &str) {
+pub async fn transcribe_minutes_recordings(state: &AppState, room_id: &str, meeting_no: &str) {
     if !audio_transcription_enabled(state) {
         return;
     }
@@ -1378,6 +1398,9 @@ async fn transcribe_minutes_recordings(state: &AppState, room_id: &str, meeting_
 }
 
 async fn transcribe_minutes_sessions(state: &AppState, sessions: &[proxy::MediaSession]) {
+    if state.store.is_shared() {
+        return;
+    }
     let meetings = sessions
         .iter()
         .map(|session| (session.room_id.clone(), session.meeting_no.clone()))
