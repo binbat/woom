@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
@@ -339,13 +339,12 @@ async fn sweep_at(state: &AppState, now: i64, presence_ttl: u64, participant_ttl
     transcribe_minutes_sessions(state, &invalid).await;
     proxy::revoke_media_sessions(state, invalid).await;
     recorder::reconcile(state).await;
-    let mut active_rooms = HashSet::new();
-    for room_id in state.cluster.assigned_rooms() {
-        if room_has_activity(state, &room_id).await {
-            active_rooms.insert(room_id);
+    {
+        let _guard = state.write_gate.lock().await;
+        for room_id in state.cluster.assigned_rooms() {
+            release_inactive_room_node(state, &room_id).await;
         }
     }
-    state.cluster.retain_rooms(&active_rooms);
 }
 
 #[derive(Clone)]

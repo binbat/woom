@@ -41,7 +41,7 @@ enum Topology {
     },
     Cluster {
         nodes: Vec<EligibleNode>,
-        fetched_at: Instant,
+        refresh_after: Instant,
     },
 }
 
@@ -139,15 +139,6 @@ impl MediaCluster {
             .collect()
     }
 
-    pub fn retain_rooms(&self, keep: &HashSet<String>) {
-        self.inner
-            .state
-            .lock()
-            .expect("cluster state lock poisoned")
-            .room_nodes
-            .retain(|room_id, _| keep.contains(room_id));
-    }
-
     fn auth(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         if self.inner.token.is_empty() {
             request
@@ -168,8 +159,8 @@ impl MediaCluster {
             Topology::ProbeFailed { retry_after } => {
                 Some(force_refresh || Instant::now() >= *retry_after)
             }
-            Topology::Cluster { fetched_at, .. } => {
-                Some(force_refresh || fetched_at.elapsed() >= TOPOLOGY_TTL)
+            Topology::Cluster { refresh_after, .. } => {
+                Some(force_refresh || Instant::now() >= *refresh_after)
             }
         }
     }
@@ -188,14 +179,20 @@ impl MediaCluster {
             .state
             .lock()
             .expect("cluster state lock poisoned");
-        if matches!(state.topology, Topology::Standalone) {
-            return;
+        match (&mut state.topology, topology) {
+            (Topology::Standalone, _) => {}
+            (_, Topology::Standalone) => {
+                state.room_nodes.clear();
+                state.quarantined_nodes.clear();
+                state.topology = Topology::Standalone;
+            }
+            (Topology::Cluster { refresh_after, .. }, Topology::ProbeFailed { retry_after }) => {
+                *refresh_after = retry_after;
+            }
+            (_, next) => {
+                state.topology = next;
+            }
         }
-        if matches!(topology, Topology::Standalone) {
-            state.room_nodes.clear();
-            state.quarantined_nodes.clear();
-        }
-        state.topology = topology;
     }
 
     async fn probe_topology(&self) -> Topology {
@@ -268,7 +265,7 @@ impl MediaCluster {
 
         Topology::Cluster {
             nodes,
-            fetched_at: Instant::now(),
+            refresh_after: Instant::now() + TOPOLOGY_TTL,
         }
     }
 
@@ -806,6 +803,94 @@ mod tests {
                 Some("node-b".to_string()),
                 Some("node-b".to_string()),
                 Some("node-a".to_string()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn transient_refresh_failure_preserves_known_cluster_topology() {
+        let fail = Arc::new(AtomicBool::new(false));
+        let fail_route = fail.clone();
+        let probes = Arc::new(AtomicUsize::new(0));
+        let probes_route = probes.clone();
+        let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let seen_route = seen.clone();
+        let server = serve(
+            Router::new()
+                .route(
+                    "/api/nodes/",
+                    get(move || {
+                        let fail = fail_route.clone();
+                        let probes = probes_route.clone();
+                        async move {
+                            probes.fetch_add(1, Ordering::SeqCst);
+                            if fail.load(Ordering::SeqCst) {
+                                return AxumStatus::SERVICE_UNAVAILABLE.into_response();
+                            }
+                            Json(json!([
+                                { "alias": "node-a", "status": "running" },
+                                { "alias": "node-b", "status": "running" },
+                            ]))
+                            .into_response()
+                        }
+                    }),
+                )
+                .route(
+                    "/api/nodes/{alias}/policy",
+                    get(|| async { Json(json!({ "pubMax": 4, "subMax": null })) }),
+                )
+                .route(
+                    "/whip/{stream}",
+                    post(move |Query(query): Query<HashMap<String, String>>| {
+                        let seen = seen_route.clone();
+                        async move {
+                            seen.lock().unwrap().push(query.get("nodes").cloned());
+                            AxumStatus::CREATED
+                        }
+                    }),
+                ),
+        )
+        .await;
+
+        let http = reqwest::Client::new();
+        let cluster = MediaCluster::new(http.clone(), &server.origin, "");
+
+        cluster
+            .send_room_pinned("room-1", &format!("{}/whip/s1", server.origin), |url| {
+                http.post(url)
+            })
+            .await
+            .unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+
+        fail.store(true, Ordering::SeqCst);
+        {
+            let mut state = cluster.inner.state.lock().unwrap();
+            if let Topology::Cluster { refresh_after, .. } = &mut state.topology {
+                *refresh_after = Instant::now() - Duration::from_millis(1);
+            }
+        }
+
+        cluster
+            .send_room_pinned("room-1", &format!("{}/whip/s2", server.origin), |url| {
+                http.post(url)
+            })
+            .await
+            .unwrap();
+        cluster
+            .send_room_pinned("room-2", &format!("{}/whip/s3", server.origin), |url| {
+                http.post(url)
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                Some("node-a".to_string()),
+                Some("node-a".to_string()),
+                Some("node-b".to_string()),
             ]
         );
     }

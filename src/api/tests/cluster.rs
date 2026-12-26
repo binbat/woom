@@ -906,3 +906,85 @@ async fn leave_cleanup_does_not_release_rejoined_room_node() {
     assert!(new_calls[0].1.is_some());
     assert_eq!(new_calls[0].1, new_calls[1].1);
 }
+
+#[tokio::test]
+async fn sweep_releases_inactive_room_nodes_without_dropping_active_rooms() {
+    let liveman_state = MockLivemanState::new(vec![
+        MockNode {
+            alias: "node-a".into(),
+            status: "running".into(),
+            pub_max: Some(10),
+            sub_max: None,
+            active_pubs: 0,
+        },
+        MockNode {
+            alias: "node-b".into(),
+            status: "running".into(),
+            pub_max: Some(10),
+            sub_max: None,
+            active_pubs: 0,
+        },
+    ]);
+    let liveman = serve(mock_liveman_router(liveman_state.clone())).await;
+    let (server, state) = spawn_cluster_app(&liveman.origin, false, false).await;
+    let client = reqwest::Client::new();
+
+    let owner1 = new_user(&client, &server).await;
+    let owner2 = new_user(&client, &server).await;
+    let guest2 = new_user(&client, &server).await;
+
+    let room1 = new_room(&client, &server, &owner1).await;
+    let room2 = new_room(&client, &server, &owner2).await;
+    let s1 = join(&client, &server, &room1, &owner1).await;
+    let s2 = join(&client, &server, &room2, &owner2).await;
+    let s2_guest = join(&client, &server, &room2, &guest2).await;
+
+    assert_eq!(
+        bearer(client.post(format!("{}/whip/{s1}", server.origin)), &owner1)
+            .body("offer")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        ReqwestStatus::CREATED
+    );
+    assert_eq!(
+        bearer(client.post(format!("{}/whip/{s2}", server.origin)), &owner2)
+            .body("offer")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        ReqwestStatus::CREATED
+    );
+
+    // Simulate room1 becoming inactive in the store without releasing its node directly.
+    state.store.end(&room1, &owner1.stream_id).await.unwrap();
+    crate::api::sweep(&state).await;
+
+    let assigned = state.cluster.assigned_rooms();
+    assert!(!assigned.contains(&room1));
+    assert!(assigned.contains(&room2));
+
+    assert_eq!(
+        bearer(
+            client.post(format!("{}/whip/{s2_guest}", server.origin)),
+            &guest2
+        )
+        .body("offer")
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        ReqwestStatus::CREATED
+    );
+    let calls = liveman_state.whip_calls.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        vec![
+            (s1, Some("node-a".into())),
+            (s2, Some("node-b".into())),
+            (s2_guest, Some("node-b".into())),
+        ]
+    );
+}

@@ -26,8 +26,8 @@ WOOM is a self-hosted meeting service built on the
   `crates/woom-usage/Cargo.toml`, including `liveman` recorder & cable parity
   from `#567`). On `liveman`, `{roomId}-events` co-locates on the preferred room
   node and injects go through `liveman`'s cable message endpoint up to that
-  node's `sub_max`. Datachannel
-  cables still do not bridge across inter-node RTP cascades. Live777
+  node's `sub_max`; datachannel cables still do not bridge across inter-node
+  RTP cascades. Live777
   reaps publisher-less events streams, so WHEP subscribes ensure the stream
   exists before forwarding and the client treats 404 as retryable (only
   401/403 are terminal); the inject queue is bounded (4096) and drops new
