@@ -997,6 +997,22 @@ impl Store {
         self.inner.read().await.room_nodes.clone()
     }
 
+    pub async fn publisher_loads(&self) -> HashMap<String, usize> {
+        let inner = self.inner.read().await;
+        let mut loads = HashMap::new();
+        for (room_id, alias) in &inner.room_nodes {
+            let count = inner
+                .media_sessions
+                .values()
+                .filter(|session| session.kind == "whip" && session.room_id == *room_id)
+                .map(|session| &session.stream_id)
+                .collect::<std::collections::HashSet<_>>()
+                .len();
+            *loads.entry(alias.clone()).or_insert(0) += count;
+        }
+        loads
+    }
+
     pub async fn assign_room_node(
         &self,
         room_id: &str,
@@ -1006,6 +1022,9 @@ impl Store {
         self.persistent_command(move |inner| {
             let current = inner.room_nodes.get(room_id).cloned();
             if current != expected {
+                return Ok((current, Change::None));
+            }
+            if current.as_deref() == Some(alias.as_str()) {
                 return Ok((current, Change::None));
             }
             inner.room_nodes.insert(room_id.to_string(), alias);
@@ -3755,6 +3774,45 @@ mod tests {
             store.room_state(&room_id).await.unwrap().room.owner,
             "owner"
         );
+    }
+
+    #[tokio::test]
+    async fn publisher_loads_count_unique_streams_per_node() {
+        let store = Store::memory();
+        let session = |room: &str, stream: &str| MediaSession {
+            user_id: "owner".into(),
+            stream_id: stream.into(),
+            owner_stream_id: stream.into(),
+            kind: "whip".into(),
+            room_id: room.into(),
+            meeting_no: "meeting".into(),
+            resource: format!("/session/{stream}"),
+        };
+        store
+            .register_media_session("/session/a1".into(), session("room-a", "stream-a"))
+            .await
+            .unwrap();
+        store
+            .register_media_session("/session/a2".into(), session("room-a", "stream-a"))
+            .await
+            .unwrap();
+        store
+            .register_media_session("/session/b".into(), session("room-a", "stream-b"))
+            .await
+            .unwrap();
+        store
+            .register_media_session("/session/c".into(), session("room-b", "stream-c"))
+            .await
+            .unwrap();
+        store
+            .assign_room_node("room-a", None, "node-a".into())
+            .await
+            .unwrap();
+        store
+            .assign_room_node("room-b", None, "node-a".into())
+            .await
+            .unwrap();
+        assert_eq!(store.publisher_loads().await["node-a"], 3);
     }
 
     #[tokio::test]

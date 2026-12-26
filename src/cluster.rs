@@ -316,6 +316,7 @@ impl MediaCluster {
         room_id: &str,
         excluded: &HashSet<String>,
         shared_assignments: HashMap<String, String>,
+        publisher_loads: HashMap<String, usize>,
     ) -> Option<(String, Option<String>, Vec<EligibleNode>)> {
         let now = Instant::now();
         let mut state = self
@@ -368,12 +369,16 @@ impl MediaCluster {
         let mut best_score = (false, false, usize::MAX);
         for offset in 0..candidates.len() {
             let candidate = &candidates[(start + offset) % candidates.len()];
-            let load = assignments
-                .iter()
-                .filter(|(other_room, alias)| {
-                    other_room.as_str() != room_id && *alias == &candidate.alias
-                })
-                .count();
+            let load = if self.inner.store.is_some() {
+                publisher_loads.get(&candidate.alias).copied().unwrap_or(0)
+            } else {
+                assignments
+                    .iter()
+                    .filter(|(other_room, alias)| {
+                        other_room.as_str() != room_id && *alias == &candidate.alias
+                    })
+                    .count()
+            };
             let allows_subs = candidate.sub_max != Some(0);
             let has_headroom = candidate.pub_max.is_none_or(|max| load < max as usize);
             let score_pair = (allows_subs, has_headroom);
@@ -409,8 +414,16 @@ impl MediaCluster {
                 Some(store) => store.room_nodes().await,
                 None => HashMap::new(),
             };
-            let (chosen, current, nodes) =
-                self.choose_room_node(room_id, excluded, shared_assignments)?;
+            let publisher_loads = match &self.inner.store {
+                Some(store) => store.publisher_loads().await,
+                None => HashMap::new(),
+            };
+            let Some((chosen, current, nodes)) =
+                self.choose_room_node(room_id, excluded, shared_assignments, publisher_loads)
+            else {
+                self.release_room(room_id).await;
+                return None;
+            };
             let Some(store) = &self.inner.store else {
                 return Some(chosen);
             };

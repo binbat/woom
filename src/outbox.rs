@@ -7,6 +7,7 @@ pub fn spawn(state: AppState, deliver_cable: bool) -> Option<tokio::task::JoinHa
         return None;
     }
     Some(tokio::spawn(async move {
+        let mut cable_leases = std::collections::HashMap::new();
         let mut sequence = match state.store.outbox_latest_sequence().await {
             Ok(sequence) => sequence,
             Err(error) => {
@@ -25,8 +26,22 @@ pub fn spawn(state: AppState, deliver_cable: bool) -> Option<tokio::task::JoinHa
                 Ok(events) => {
                     for (next, event) in events {
                         if deliver_cable {
-                            if let Some(cable) = &state.cable {
-                                cable.enqueue(&event);
+                            let resource = format!("outbox:cable:{}", event.room_id);
+                            match state
+                                .store
+                                .acquire_lease(&resource, &state.instance_id, 60)
+                                .await
+                            {
+                                Ok(Some(lease)) => {
+                                    cable_leases.insert(resource, lease);
+                                    if let Some(cable) = &state.cable {
+                                        cable.enqueue(&event);
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    tracing::warn!("could not acquire cable outbox lease: {error}")
+                                }
                             }
                         }
                         state.bus.publish(event);
@@ -41,6 +56,9 @@ pub fn spawn(state: AppState, deliver_cable: bool) -> Option<tokio::task::JoinHa
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             }
+        }
+        for (_, lease) in cable_leases {
+            let _ = state.store.release_lease(&lease).await;
         }
     }))
 }
