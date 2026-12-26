@@ -18,7 +18,7 @@ const chromiumArgs = [
 
 export default defineConfig({
   testDir: './tests',
-  testIgnore: ['webrtc/**', 'online/**'],
+  testIgnore: ['webrtc/**', 'online/**', 'oidc/**'],
   globalSetup: './tests/global-setup',
   timeout: 60_000,
   expect: { timeout: 15_000 },

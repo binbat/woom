@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { joinMeeting, setPresence } from '../lib/api'
-import { ensureAuth } from '../lib/auth'
+import { authState, ensureAuth, isAuthRedirectError } from '../lib/auth'
 import { errorText, t } from '../lib/i18n'
 import { log, setLogMeeting } from '../lib/log'
 import {
@@ -89,7 +89,7 @@ const join = async () => {
     })
     void whip.value.restart()
   } catch (e) {
-    if (generation !== joinGeneration) return
+    if (generation !== joinGeneration || isAuthRedirectError(e)) return
     joinError.value = e
     log('error', 'join_meeting_failed', String(e), {
       meetingId: props.meetingId,
@@ -99,11 +99,19 @@ const join = async () => {
   }
 }
 
-onMounted(() => {
-  void ensureAuth()
+onMounted(async () => {
   const params = new URLSearchParams(window.location.search)
-  displayName.value = params.get('name') || getStorageName() || ''
+  displayName.value =
+    params.get('name') || getStorageName() || authState.value.profileName || ''
   displayAvatar.value = params.get('avatar') || ''
+  try {
+    await ensureAuth(`${window.location.pathname}${window.location.search}`)
+    if (!displayName.value && authState.value.profileName) {
+      displayName.value = authState.value.profileName
+    }
+  } catch (e) {
+    if (!isAuthRedirectError(e)) joinError.value = e
+  }
 })
 
 onUnmounted(() => {

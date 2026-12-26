@@ -16,6 +16,7 @@
     "preview": "vite preview -c webapp/vite.config.ts",
     "test:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --all-targets",
     "test:e2e": "npm run build && cargo build --release --locked && playwright test",
+    "test:oidc": "npm run build && cargo build --release --locked -p woom -p woom-dev-oidc && playwright test -c playwright.oidc.config.ts",
     "test:webrtc": "playwright test -c playwright.webrtc.config.ts",
     "test:online": "playwright test -c playwright.online.config.ts"
   },

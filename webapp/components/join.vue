@@ -6,7 +6,14 @@ import {
   getAiModels,
   newRoom,
 } from '../lib/api'
-import { ensureAuth } from '../lib/auth'
+import {
+  authState,
+  ensureAuth,
+  isAuthRedirectError,
+  probeAuthStatus,
+  signIn,
+  signOut,
+} from '../lib/auth'
 import { errorText, t } from '../lib/i18n'
 import { delStorage, setStorageMeeting } from '../lib/storage'
 import { hasWebRtc } from '../lib/util'
@@ -47,7 +54,7 @@ const toggleAi = async () => {
     await ensureAuth()
     catalog.value = await getAiModels()
   } catch (e) {
-    createError.value = e
+    if (!isAuthRedirectError(e)) createError.value = e
   }
 }
 
@@ -72,18 +79,25 @@ const newMeeting = async () => {
         : null
     enterMeeting(id)
   } catch (e) {
-    createError.value = e
+    if (!isAuthRedirectError(e)) createError.value = e
   } finally {
     creating.value = false
   }
 }
 
 const joinMeeting = async () => {
-  await ensureAuth()
-  enterMeeting(tmpId.value)
+  const id = tmpId.value.trim()
+  if (!id) return
+  try {
+    await ensureAuth(`/${encodeURIComponent(id)}${window.location.search}`)
+    enterMeeting(id)
+  } catch (e) {
+    if (!isAuthRedirectError(e)) createError.value = e
+  }
 }
 
 onMounted(() => {
+  void probeAuthStatus()
   // /admin is the console path, never a room id
   if (adminMode.value || webrtcAvailable) return
   const id = window.location.pathname.replace(/^\/+|\/+$/g, '')
@@ -158,6 +172,34 @@ onMounted(() => {
       </div>
     </div>
     <p v-if="createError" class="text-sm text-danger" data-testid="create-meeting-error">{{ errorText(createError) }}</p>
+    <div
+      v-if="authState.oidcRequired"
+      class="flex flex-wrap items-center justify-center gap-3 border-t border-line pt-4 text-sm"
+      data-testid="oidc-auth-bar"
+    >
+      <template v-if="authState.authenticated">
+        <span class="text-muted" data-testid="oidc-user">
+          {{ t('signed_in_as', { name: authState.profileName || authState.userId }) }}
+        </span>
+        <button
+          type="button"
+          class="btn-secondary px-3 py-1.5 text-xs"
+          data-testid="oidc-sign-out"
+          @click="signOut()"
+        >
+          {{ t('sign_out') }}
+        </button>
+      </template>
+      <button
+        v-else
+        type="button"
+        class="btn-secondary px-4 py-1.5 text-sm"
+        data-testid="oidc-sign-in"
+        @click="signIn()"
+      >
+        {{ t('sign_in') }}
+      </button>
+    </div>
     <p class="text-center text-sm text-muted">
       {{ t('reset_help') }}
       <a class="ml-1 text-danger underline underline-offset-2 cursor-pointer" @click="delStorage">{{ t('reset') }}</a>

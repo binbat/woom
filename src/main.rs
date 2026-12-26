@@ -1,5 +1,6 @@
 mod api;
 mod asr_keywords;
+mod auth;
 mod cable;
 mod caption_ai;
 mod cluster;

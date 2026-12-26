@@ -14,6 +14,7 @@ import {
   setApiToken,
   startAudioTranscription,
 } from '../lib/api'
+import { ensureAuth, isAuthRedirectError, loadAuthConfig } from '../lib/auth'
 import {
   errorText,
   formatDate,
@@ -234,9 +235,24 @@ const formatDuration = (record: MeetingRecord) =>
 onMounted(async () => {
   // owner-only and room-scoped: nothing is fetched on the bare welcome page
   // or for visitors who cannot own this room
+  const oidcRequired = await loadAuthConfig().then(
+    cfg => cfg.required,
+    () => false
+  )
+  if (oidcRequired) {
+    try {
+      await ensureAuth(`${window.location.pathname}${window.location.search}`)
+    } catch (error) {
+      if (isAuthRedirectError(error)) return
+      return
+    }
+  } else {
+    const stored = getStorage()
+    if (!stored.token || !stored.stream) return
+    setApiToken(stored.token)
+  }
   const user = getStorage()
   if (!user.token || !user.stream) return
-  setApiToken(user.token)
   try {
     const detail = await getRoom(props.roomId)
     if (detail.owner !== user.stream) return

@@ -116,6 +116,22 @@ services:
       CAPTION_TOKEN: ${CAPTION_TOKEN:?set CAPTION_TOKEN}
       LIVE777_TOKEN: ${LIVE777_TOKEN:-}
 
+  dev-oidc:
+    # Development/test-only minimal OIDC provider — DO NOT USE IN PRODUCTION.
+    build:
+      context: .
+      dockerfile: crates/woom-dev-oidc/Dockerfile
+    profiles: ["oidc"]
+    hostname: dev-oidc
+    ports:
+      - "127.0.0.1:4001:4001"
+    environment:
+      DEV_OIDC_LISTEN: 0.0.0.0:4001
+      DEV_OIDC_ISSUER: ${DEV_OIDC_ISSUER:-http://localhost:4001}
+      DEV_OIDC_CLIENT_ID: ${DEV_OIDC_CLIENT_ID:-woom}
+      DEV_OIDC_CLIENT_SECRET: ${DEV_OIDC_CLIENT_SECRET:-woom-dev-oidc-secret}
+      DEV_OIDC_REDIRECT_URIS: ${DEV_OIDC_REDIRECT_URIS:-http://localhost:4000/auth/callback,http://127.0.0.1:4000/auth/callback,http://localhost:5173/auth/callback}
+
 networks:
   default:
     name: woom

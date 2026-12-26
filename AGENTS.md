@@ -79,8 +79,19 @@ WOOM is a self-hosted meeting service built on the
   `WOOM_AI_URL`/`WOOM_AI_TOKEN` selecting the independent AI service. Provider
   configuration lives in `woom-ai::Config`; without a URL the same library runs
   bundled, with native inference disabled. Optional paired `ADMIN_USER` and
-  `ADMIN_PASSWORD` enable the admin console. Never log secrets, JWTs, SSE ticket
-  query strings or room passwords.
+  `ADMIN_PASSWORD` enable the admin console. Optional all-or-nothing
+  `WOOM_OIDC_ISSUER`, `WOOM_OIDC_CLIENT_ID`, `WOOM_OIDC_CLIENT_SECRET`, and
+  `WOOM_PUBLIC_URL` enable standard OIDC Core 1.0 Authorization Code + PKCE
+  (`S256`) login (`src/auth.rs`, `/auth/{config,login,callback,token,logout}`),
+  disabling anonymous `POST /user/`, rejecting anonymous JWTs on REST and SSE,
+  and deriving a stable `oidc:<sha256>` `user_id` while Live777 streams remain
+  per-device UUIDs; HTTPS is required except loopback HTTP for local dev. Never
+  log secrets, JWTs, SSE ticket query strings, cookies, authorization codes, or
+  room passwords.
+- `crates/woom-dev-oidc/` — Minimal in-memory `ES256` OIDC provider library and
+  binary (`woom-dev-oidc`, `compose.yml` `--profile oidc`, port 4001) strictly
+  for local development, Rust integration tests, and Playwright E2E
+  (`playwright.oidc.config.ts`). **Not for production.**
 - Admin console: `/admin` (SPA page) + `/api/admin/*` (API), both 404 while
   unset. Login exchanges the configured credentials for a 12h admin JWT
   (`AdminClaims` with `adm`), checked by a dedicated `admin_auth` middleware;

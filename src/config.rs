@@ -1,5 +1,55 @@
 use std::fmt;
+use std::net::IpAddr;
 use std::path::PathBuf;
+
+#[derive(Clone)]
+pub struct OidcConfig {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub public_url: String,
+}
+
+impl fmt::Debug for OidcConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OidcConfig")
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"[REDACTED]")
+            .field("public_url", &self.public_url)
+            .finish()
+    }
+}
+
+pub(crate) fn is_allowed_oidc_url(raw: &str, allow_path: bool) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    if !allow_path && parsed.path() != "/" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match parsed.scheme() {
+        "https" => true,
+        "http" => is_loopback,
+        _ => false,
+    }
+}
 
 #[derive(Clone)]
 pub struct Config {
@@ -14,6 +64,7 @@ pub struct Config {
     pub ai_token: Option<String>,
     pub admin_user: Option<String>,
     pub admin_password: Option<String>,
+    pub oidc: Option<OidcConfig>,
     pub events_cable: bool,
     pub data_file: PathBuf,
     pub usage_database: String,
@@ -28,6 +79,7 @@ pub enum ConfigError {
     WeakMinutesConfig,
     InvalidAiConfig,
     WeakAdminConfig,
+    InvalidOidcConfig,
     InvalidCaptionSttProvider,
     MissingCaptionSttUrl,
 }
@@ -49,6 +101,10 @@ impl fmt::Display for ConfigError {
             Self::WeakAdminConfig => write!(
                 f,
                 "ADMIN_USER and ADMIN_PASSWORD must be set together and must not be blank"
+            ),
+            Self::InvalidOidcConfig => write!(
+                f,
+                "WOOM_OIDC_ISSUER, WOOM_OIDC_CLIENT_ID, WOOM_OIDC_CLIENT_SECRET, and WOOM_PUBLIC_URL must all be set together with valid HTTPS URLs (HTTP allowed only for loopback)"
             ),
             Self::InvalidCaptionSttProvider => {
                 write!(f, "CAPTION_STT_PROVIDER must be qwen or sherpa")
@@ -86,6 +142,7 @@ impl fmt::Debug for Config {
                 "admin_password",
                 &self.admin_password.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("oidc", &self.oidc)
             .field("events_cable", &self.events_cable)
             .field("data_file", &self.data_file)
             .finish()
@@ -174,6 +231,32 @@ impl Config {
         if admin_user.is_some() != admin_password.is_some() {
             return Err(ConfigError::WeakAdminConfig);
         }
+        let oidc_field = |key: &str| match lookup(key) {
+            Some(value) if value.is_empty() => Ok(None),
+            Some(value) if value.trim().is_empty() => Err(ConfigError::InvalidOidcConfig),
+            Some(value) => Ok(Some(value.trim().to_string())),
+            None => Ok(None),
+        };
+        let oidc = match (
+            oidc_field("WOOM_OIDC_ISSUER")?,
+            oidc_field("WOOM_OIDC_CLIENT_ID")?,
+            oidc_field("WOOM_OIDC_CLIENT_SECRET")?,
+            oidc_field("WOOM_PUBLIC_URL")?,
+        ) {
+            (None, None, None, None) => None,
+            (Some(issuer), Some(client_id), Some(client_secret), Some(public_url)) => {
+                if !is_allowed_oidc_url(&issuer, true) || !is_allowed_oidc_url(&public_url, false) {
+                    return Err(ConfigError::InvalidOidcConfig);
+                }
+                Some(OidcConfig {
+                    issuer,
+                    client_id,
+                    client_secret,
+                    public_url: public_url.trim_end_matches('/').to_string(),
+                })
+            }
+            _ => return Err(ConfigError::InvalidOidcConfig),
+        };
         let events_cable = lookup("EVENTS_CABLE").is_some_and(|value| {
             !value.is_empty()
                 && !value.eq_ignore_ascii_case("0")
@@ -216,6 +299,7 @@ impl Config {
             ai_token,
             admin_user,
             admin_password,
+            oidc,
             events_cable,
             data_file,
         })
@@ -504,6 +588,65 @@ mod tests {
         assert!(!debug.contains("admin-secret-password"));
         assert!(debug.contains("admin"));
         assert!(debug.contains("qwen3"));
+        assert!(debug.contains("REDACTED"));
+    }
+
+    #[test]
+    fn oidc_config_is_optional_all_or_nothing_and_redacted() {
+        let secret = ("SECRET", "0123456789abcdef0123456789abcdef");
+        assert!(config(&[secret]).unwrap().oidc.is_none());
+
+        assert_eq!(
+            config(&[secret, ("WOOM_OIDC_ISSUER", "https://idp.example.com")]).err(),
+            Some(ConfigError::InvalidOidcConfig)
+        );
+        assert_eq!(
+            config(&[
+                secret,
+                ("WOOM_OIDC_ISSUER", "http://idp.example.com"),
+                ("WOOM_OIDC_CLIENT_ID", "woom"),
+                ("WOOM_OIDC_CLIENT_SECRET", "oidc-secret"),
+                ("WOOM_PUBLIC_URL", "https://meet.example.com"),
+            ])
+            .err(),
+            Some(ConfigError::InvalidOidcConfig)
+        );
+        assert_eq!(
+            config(&[
+                secret,
+                ("WOOM_OIDC_ISSUER", "https://idp.example.com"),
+                ("WOOM_OIDC_CLIENT_ID", "woom"),
+                ("WOOM_OIDC_CLIENT_SECRET", "oidc-secret"),
+                ("WOOM_PUBLIC_URL", "https://meet.example.com/subpath"),
+            ])
+            .err(),
+            Some(ConfigError::InvalidOidcConfig)
+        );
+        assert_eq!(
+            config(&[
+                secret,
+                ("WOOM_OIDC_ISSUER", "https://idp.example.com"),
+                ("WOOM_OIDC_CLIENT_ID", "   "),
+                ("WOOM_OIDC_CLIENT_SECRET", "oidc-secret"),
+                ("WOOM_PUBLIC_URL", "https://meet.example.com"),
+            ])
+            .err(),
+            Some(ConfigError::InvalidOidcConfig)
+        );
+
+        let local = config(&[
+            secret,
+            ("WOOM_OIDC_ISSUER", "http://127.0.0.1:4001"),
+            ("WOOM_OIDC_CLIENT_ID", "woom"),
+            ("WOOM_OIDC_CLIENT_SECRET", "oidc-local-secret"),
+            ("WOOM_PUBLIC_URL", "http://localhost:4000/"),
+        ])
+        .unwrap();
+        let oidc = local.oidc.as_ref().unwrap();
+        assert_eq!(oidc.public_url, "http://localhost:4000");
+        let debug = format!("{local:?}");
+        assert!(!debug.contains("oidc-local-secret"));
+        assert!(debug.contains("http://localhost:4000"));
         assert!(debug.contains("REDACTED"));
     }
 }
