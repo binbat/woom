@@ -316,7 +316,7 @@ async fn room_has_activity(state: &AppState, room_id: &str) -> bool {
     })
 }
 
-async fn release_inactive_room_anchor(state: &AppState, room_id: &str) {
+async fn release_inactive_room_node(state: &AppState, room_id: &str) {
     if !room_has_activity(state, room_id).await {
         state.cluster.release_room(room_id);
     }
@@ -340,7 +340,7 @@ async fn sweep_at(state: &AppState, now: i64, presence_ttl: u64, participant_ttl
     proxy::revoke_media_sessions(state, invalid).await;
     recorder::reconcile(state).await;
     let mut active_rooms = HashSet::new();
-    for room_id in state.cluster.anchored_rooms() {
+    for room_id in state.cluster.assigned_rooms() {
         if room_has_activity(state, &room_id).await {
             active_rooms.insert(room_id);
         }
@@ -776,7 +776,7 @@ async fn leave_meeting(
             let sessions =
                 proxy::take_media_sessions(&state, &room_id, Some(&user.0), stream_id.as_deref())
                     .await;
-            release_inactive_room_anchor(&state, &room_id).await;
+            release_inactive_room_node(&state, &room_id).await;
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
@@ -833,7 +833,7 @@ async fn remove_participant(
     match state.store.kick(&room_id, &user.0, &target).await {
         Ok(command) => {
             let sessions = proxy::take_media_sessions(&state, &room_id, Some(&target), None).await;
-            release_inactive_room_anchor(&state, &room_id).await;
+            release_inactive_room_node(&state, &room_id).await;
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;

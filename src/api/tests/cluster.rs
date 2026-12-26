@@ -473,7 +473,7 @@ async fn same_room_publishers_colocate_and_distinct_rooms_spread_across_nodes() 
     .unwrap();
     assert_eq!(session_del.status(), ReqwestStatus::NO_CONTENT);
 
-    // Ending room1 revokes its sessions and frees its anchor.
+    // Ending room1 revokes its sessions and frees its room node assignment.
     let end = bearer(
         client.post(format!("{}/room/{room1}/end", server.origin)),
         &owner1,
@@ -482,9 +482,9 @@ async fn same_room_publishers_colocate_and_distinct_rooms_spread_across_nodes() 
     .await
     .unwrap();
     assert_eq!(end.status(), ReqwestStatus::NO_CONTENT);
-    let anchors = state.cluster.anchored_rooms();
-    assert!(!anchors.contains(&room1));
-    assert!(anchors.contains(&room2));
+    let assigned = state.cluster.assigned_rooms();
+    assert!(!assigned.contains(&room1));
+    assert!(assigned.contains(&room2));
 
     let session_calls = liveman_state.session_calls.lock().unwrap().clone();
     assert!(session_calls.contains(&("DELETE".into(), format!("/session/{s1}/whip-0"))));
@@ -492,7 +492,7 @@ async fn same_room_publishers_colocate_and_distinct_rooms_spread_across_nodes() 
 }
 
 #[tokio::test]
-async fn anchor_overflow_drain_and_node_failure_rotate_seamlessly() {
+async fn room_node_overflow_drain_and_failure_switch_seamlessly() {
     let liveman_state = MockLivemanState::new(vec![
         MockNode {
             alias: "node-a".into(),
@@ -541,7 +541,7 @@ async fn anchor_overflow_drain_and_node_failure_rotate_seamlessly() {
         .unwrap();
     assert_eq!(res.status(), ReqwestStatus::CREATED);
 
-    // s2 hits node-a (503) and rotates to node-b, which becomes the room anchor.
+    // s2 hits node-a (503) and switches to node-b, which becomes the room node.
     let res = bearer(client.post(format!("{}/whip/{s2}", server.origin)), &u2)
         .body("offer")
         .send()
@@ -686,7 +686,7 @@ async fn events_cable_and_recording_work_through_liveman_cluster() {
         *liveman_state.record_stops.lock().unwrap(),
         vec![stream_id.clone()]
     );
-    assert!(!state.cluster.anchored_rooms().contains(&room));
+    assert!(!state.cluster.assigned_rooms().contains(&room));
 
     let records = bearer(
         client.get(format!("{}/room/{room}/records", server.origin)),
@@ -748,7 +748,7 @@ async fn events_cable_and_recording_work_through_liveman_cluster() {
 }
 
 #[tokio::test]
-async fn end_cleanup_does_not_release_reopened_room_anchor() {
+async fn end_cleanup_does_not_release_reopened_room_node() {
     let liveman_state = MockLivemanState::new(vec![
         MockNode {
             alias: "node-a".into(),
@@ -910,9 +910,9 @@ async fn events_whep_recovery_respects_subscriber_drain() {
 }
 
 #[tokio::test]
-async fn events_whep_skips_subscriber_drained_node_and_preserves_anchor_under_cluster_full_pub_max()
-{
-    // Case A: anchored node becomes sub_max=0 while sibling node is pub_max full.
+async fn events_whep_skips_subscriber_drained_node_and_preserves_room_node_under_cluster_full_pub_max(
+) {
+    // Case A: assigned room node becomes sub_max=0 while sibling node is pub_max full.
     let liveman_a = MockLivemanState::new(vec![
         MockNode {
             alias: "node-a".into(),
@@ -981,7 +981,7 @@ async fn events_whep_skips_subscriber_drained_node_and_preserves_anchor_under_cl
         vec![None, Some("node-b".into())]
     );
 
-    // Case B: both nodes at pub_max full; ensure_events_stream 503s must keep room1 anchored on node-a.
+    // Case B: both nodes at pub_max full; ensure_events_stream 503s must keep room1 assigned to node-a.
     let liveman_b = MockLivemanState::new(vec![
         MockNode {
             alias: "node-a".into(),
@@ -1070,7 +1070,7 @@ async fn events_whep_skips_subscriber_drained_node_and_preserves_anchor_under_cl
 }
 
 #[tokio::test]
-async fn leave_cleanup_does_not_release_rejoined_room_anchor() {
+async fn leave_cleanup_does_not_release_rejoined_room_node() {
     let liveman_state = MockLivemanState::new(vec![
         MockNode {
             alias: "node-a".into(),

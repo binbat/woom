@@ -1,4 +1,4 @@
-//! Lightweight room-anchor affinity for `liveman` cluster deployments.
+//! Lightweight room node affinity for `liveman` cluster deployments.
 //!
 //! `liveman` already handles WHEP same-node placement, automatic cross-node
 //! cascading, cross-replica `/session/*` routing, recorder selection, cable
@@ -7,9 +7,10 @@
 //! meeting room. `MediaCluster` detects `liveman` lazily via `GET /api/nodes/`,
 //! caches standalone `liveion` (`404`/`501`) permanently with zero ongoing
 //! overhead, pins a room's WHIP publishes and `{room_id}-events` stream creation
-//! to one healthy anchor node (`?nodes={anchor}`), and transparently rotates
-//! anchors on overflow, drain, or node failure. A missing events stream can
-//! also use the strict pinned WHEP route to let `liveion` auto-create it.
+//! to one healthy preferred room node (`?nodes={alias}`), and transparently
+//! switches room nodes on overflow, drain, or node failure. A missing events
+//! stream can also use the strict pinned WHEP route to let `liveion`
+//! auto-create it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -48,7 +49,7 @@ enum Topology {
 
 struct ClusterState {
     topology: Topology,
-    room_anchors: HashMap<String, String>,
+    room_nodes: HashMap<String, String>,
     quarantined_nodes: HashMap<String, Instant>,
     rr_cursor: usize,
 }
@@ -57,7 +58,7 @@ impl Default for ClusterState {
     fn default() -> Self {
         Self {
             topology: Topology::Unknown,
-            room_anchors: HashMap::new(),
+            room_nodes: HashMap::new(),
             quarantined_nodes: HashMap::new(),
             rr_cursor: 0,
         }
@@ -148,16 +149,16 @@ impl MediaCluster {
             .state
             .lock()
             .expect("cluster state lock poisoned")
-            .room_anchors
+            .room_nodes
             .remove(room_id);
     }
 
-    pub fn anchored_rooms(&self) -> Vec<String> {
+    pub fn assigned_rooms(&self) -> Vec<String> {
         self.inner
             .state
             .lock()
             .expect("cluster state lock poisoned")
-            .room_anchors
+            .room_nodes
             .keys()
             .cloned()
             .collect()
@@ -168,7 +169,7 @@ impl MediaCluster {
             .state
             .lock()
             .expect("cluster state lock poisoned")
-            .room_anchors
+            .room_nodes
             .retain(|room_id, _| keep.contains(room_id));
     }
 
@@ -216,7 +217,7 @@ impl MediaCluster {
             return;
         }
         if matches!(topology, Topology::Standalone) {
-            state.room_anchors.clear();
+            state.room_nodes.clear();
             state.quarantined_nodes.clear();
         }
         state.topology = topology;
@@ -310,7 +311,7 @@ impl MediaCluster {
         serde_json::from_slice::<NodePolicy>(&body).ok()
     }
 
-    fn current_healthy_subscriber_anchor(&self, room_id: &str) -> Option<String> {
+    fn current_subscriber_node(&self, room_id: &str) -> Option<String> {
         let now = Instant::now();
         let mut state = self
             .inner
@@ -321,7 +322,7 @@ impl MediaCluster {
         let Topology::Cluster { nodes, .. } = &state.topology else {
             return None;
         };
-        let current = state.room_anchors.get(room_id)?;
+        let current = state.room_nodes.get(room_id)?;
         if state.quarantined_nodes.contains_key(current) {
             return None;
         }
@@ -332,7 +333,7 @@ impl MediaCluster {
             .then(|| current.clone())
     }
 
-    fn restore_anchor_if_present(&self, room_id: &str, alias: Option<String>) {
+    fn restore_room_node(&self, room_id: &str, alias: Option<String>) {
         let Some(alias) = alias else {
             return;
         };
@@ -345,7 +346,7 @@ impl MediaCluster {
             return;
         };
         if nodes.iter().any(|node| node.alias == alias) {
-            state.room_anchors.insert(room_id.to_string(), alias);
+            state.room_nodes.insert(room_id.to_string(), alias);
         }
     }
 
@@ -363,7 +364,7 @@ impl MediaCluster {
             .any(|node| !excluded.contains(&node.alias) && node.sub_max != Some(0))
     }
 
-    async fn select_room_anchor(
+    async fn select_room_node(
         &self,
         room_id: &str,
         excluded: &HashSet<String>,
@@ -383,11 +384,11 @@ impl MediaCluster {
             return (None, false);
         };
         if nodes.is_empty() {
-            state.room_anchors.remove(room_id);
+            state.room_nodes.remove(room_id);
             return (None, true);
         }
 
-        if let Some(current) = state.room_anchors.get(room_id) {
+        if let Some(current) = state.room_nodes.get(room_id) {
             if !excluded.contains(current)
                 && !state.quarantined_nodes.contains_key(current)
                 && nodes
@@ -411,11 +412,11 @@ impl MediaCluster {
         }
         if candidates.is_empty() {
             let current_missing = state
-                .room_anchors
+                .room_nodes
                 .get(room_id)
                 .is_some_and(|current| !nodes.iter().any(|node| node.alias == *current));
             if !require_subscribers || current_missing {
-                state.room_anchors.remove(room_id);
+                state.room_nodes.remove(room_id);
             }
             return (None, true);
         }
@@ -426,7 +427,7 @@ impl MediaCluster {
         for offset in 0..candidates.len() {
             let candidate = candidates[(start + offset) % candidates.len()];
             let load = state
-                .room_anchors
+                .room_nodes
                 .iter()
                 .filter(|(other_room, alias)| {
                     other_room.as_str() != room_id && *alias == &candidate.alias
@@ -450,9 +451,7 @@ impl MediaCluster {
         state.rr_cursor = state.rr_cursor.wrapping_add(1);
         let chosen = best_alias;
         if let Some(ref alias) = chosen {
-            state
-                .room_anchors
-                .insert(room_id.to_string(), alias.clone());
+            state.room_nodes.insert(room_id.to_string(), alias.clone());
         }
         (chosen, true)
     }
@@ -467,17 +466,17 @@ impl MediaCluster {
             .quarantined_nodes
             .insert(alias.to_string(), Instant::now() + NODE_QUARANTINE_TTL);
         if state
-            .room_anchors
+            .room_nodes
             .get(room_id)
             .is_some_and(|current| current == alias)
         {
-            state.room_anchors.remove(room_id);
+            state.room_nodes.remove(room_id);
         }
     }
 
-    /// Sends a room-scoped placement request pinned to the room's anchor node
-    /// when talking to `liveman`. On `422`/`502`/`503`/`504`, rotates the room
-    /// anchor and retries once more before falling back unpinned.
+    /// Sends a room-scoped placement request pinned to the preferred room node
+    /// when talking to `liveman`. On `422`/`502`/`503`/`504`, switches the room
+    /// node and retries once more before falling back unpinned.
     pub async fn send_room_pinned<F>(
         &self,
         room_id: &str,
@@ -489,13 +488,13 @@ impl MediaCluster {
     {
         let mut excluded = HashSet::new();
         for attempt in 0..2 {
-            let (Some(anchor), _) = self
-                .select_room_anchor(room_id, &excluded, attempt > 0, false)
+            let (Some(node), _) = self
+                .select_room_node(room_id, &excluded, attempt > 0, false)
                 .await
             else {
                 break;
             };
-            let target_url = url_with_node(base_url, &anchor);
+            let target_url = url_with_node(base_url, &node);
             match build_request(&target_url).send().await {
                 Ok(response)
                     if matches!(
@@ -508,12 +507,12 @@ impl MediaCluster {
                 {
                     tracing::warn!(
                         room_id,
-                        node = %anchor,
+                        node = %node,
                         status = %response.status(),
-                        "liveman node rejected pinned placement; rotating room anchor"
+                        "liveman node rejected pinned placement; switching room node"
                     );
-                    self.mark_node_unavailable(room_id, &anchor);
-                    excluded.insert(anchor);
+                    self.mark_node_unavailable(room_id, &node);
+                    excluded.insert(node);
                 }
                 Ok(response) => return Ok(response),
                 Err(error) => return Err(error),
@@ -524,9 +523,9 @@ impl MediaCluster {
 
     /// Provisions a `{room_id}-events` stream on a subscriber-capable node.
     /// A `503` indicates full `pub_max` rather than an unhealthy node, so the
-    /// room's anchor is preserved for subsequent `send_room_pinned_whep`
-    /// recovery instead of quarantining healthy nodes. Returns `None` when no
-    /// subscriber-capable cluster node remains eligible.
+    /// room's node assignment is preserved for subsequent
+    /// `send_room_pinned_whep` recovery instead of quarantining healthy nodes.
+    /// Returns `None` when no subscriber-capable cluster node remains eligible.
     pub async fn send_room_pinned_events_stream<F>(
         &self,
         room_id: &str,
@@ -536,19 +535,19 @@ impl MediaCluster {
     where
         F: Fn(&str) -> reqwest::RequestBuilder,
     {
-        let mut saved_anchor = self.current_healthy_subscriber_anchor(room_id);
+        let mut saved_node = self.current_subscriber_node(room_id);
         let mut excluded = HashSet::new();
         for attempt in 0..2 {
-            let (anchor, is_cluster) = self
-                .select_room_anchor(room_id, &excluded, attempt > 0, true)
+            let (node, is_cluster) = self
+                .select_room_node(room_id, &excluded, attempt > 0, true)
                 .await;
-            let Some(anchor) = anchor else {
+            let Some(node) = node else {
                 if !is_cluster {
                     break;
                 }
                 continue;
             };
-            let target_url = url_with_node(base_url, &anchor);
+            let target_url = url_with_node(base_url, &node);
             match build_request(&target_url).send().await {
                 Ok(response)
                     if matches!(
@@ -560,29 +559,29 @@ impl MediaCluster {
                 {
                     tracing::warn!(
                         room_id,
-                        node = %anchor,
+                        node = %node,
                         status = %response.status(),
-                        "liveman node rejected events stream create; rotating room anchor"
+                        "liveman node rejected events stream create; switching room node"
                     );
-                    self.mark_node_unavailable(room_id, &anchor);
-                    if saved_anchor.as_deref() == Some(anchor.as_str()) {
-                        saved_anchor = None;
+                    self.mark_node_unavailable(room_id, &node);
+                    if saved_node.as_deref() == Some(node.as_str()) {
+                        saved_node = None;
                     }
-                    excluded.insert(anchor);
+                    excluded.insert(node);
                 }
                 Ok(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE => {
                     tracing::debug!(
                         room_id,
-                        node = %anchor,
-                        "liveman node has no publish capacity for events stream; keeping anchor"
+                        node = %node,
+                        "liveman node has no publish capacity for events stream; keeping room node"
                     );
-                    excluded.insert(anchor);
+                    excluded.insert(node);
                 }
                 Ok(response) => return Some(Ok(response)),
                 Err(error) => return Some(Err(error)),
             }
         }
-        self.restore_anchor_if_present(room_id, saved_anchor);
+        self.restore_room_node(room_id, saved_node);
         if !self.can_fallback_unpinned_events(&excluded) {
             return None;
         }
@@ -604,16 +603,16 @@ impl MediaCluster {
     {
         let mut excluded = HashSet::new();
         for attempt in 0..2 {
-            let (anchor, is_cluster) = self
-                .select_room_anchor(room_id, &excluded, attempt > 0, true)
+            let (node, is_cluster) = self
+                .select_room_node(room_id, &excluded, attempt > 0, true)
                 .await;
-            let Some(anchor) = anchor else {
+            let Some(node) = node else {
                 if !is_cluster {
                     return None;
                 }
                 continue;
             };
-            let target_url = pinned_whep_url(base_url, &anchor);
+            let target_url = pinned_whep_url(base_url, &node);
             match build_request(&target_url).send().await {
                 Ok(response)
                     if matches!(
@@ -625,20 +624,20 @@ impl MediaCluster {
                 {
                     tracing::warn!(
                         room_id,
-                        node = %anchor,
+                        node = %node,
                         status = %response.status(),
-                        "liveman node rejected pinned events WHEP; rotating room anchor"
+                        "liveman node rejected pinned events WHEP; switching room node"
                     );
-                    self.mark_node_unavailable(room_id, &anchor);
-                    excluded.insert(anchor);
+                    self.mark_node_unavailable(room_id, &node);
+                    excluded.insert(node);
                 }
                 Ok(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE => {
                     tracing::warn!(
                         room_id,
-                        node = %anchor,
+                        node = %node,
                         "liveman node returned 503 for pinned events WHEP; trying another node"
                     );
-                    excluded.insert(anchor);
+                    excluded.insert(node);
                 }
                 Ok(response) => return Some(Ok(response)),
                 Err(error) => return Some(Err(error)),
@@ -914,7 +913,7 @@ mod tests {
         let http = reqwest::Client::new();
         let cluster = MediaCluster::new(http.clone(), &server.origin, "");
 
-        // Same room sticks to one anchor; second room lands on the other healthy node.
+        // Same room sticks to one preferred node; second room lands on the other healthy node.
         cluster
             .send_room_pinned("room-1", &format!("{}/whip/s1", server.origin), |url| {
                 http.post(url)
