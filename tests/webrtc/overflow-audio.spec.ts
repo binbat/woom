@@ -19,9 +19,16 @@ test('overflow remote mounts an audio-only unmuted WHEP subscription without Aud
     const audioElements: HTMLAudioElement[] = []
     let whepPosts = 0
     let audioContextCount = 0
+    let audioPlayAttempts = 0
     const originalPlay = HTMLMediaElement.prototype.play
     HTMLMediaElement.prototype.play = function () {
-      if (this instanceof HTMLAudioElement) audioElements.push(this)
+      if (this instanceof HTMLAudioElement) {
+        audioElements.push(this)
+        audioPlayAttempts++
+        if (audioPlayAttempts === 1) {
+          return Promise.reject(new DOMException('Blocked', 'NotAllowedError'))
+        }
+      }
       return Promise.resolve()
     }
     window.AudioContext = class extends NativeAudioContext {
@@ -82,9 +89,10 @@ test('overflow remote mounts an audio-only unmuted WHEP subscription without Aud
     }
 
     try {
-      const { mountAudioOnlyRemote } = (await import(
+      const { mountAudioOnlyRemote, speakerStatus } = (await import(
         fixtureUrl
       )) as typeof import('./overflow-audio-fixture')
+      speakerStatus.value = true
       const unmount = mountAudioOnlyRemote()
       const deadline = Date.now() + 10_000
       while (
@@ -95,6 +103,10 @@ test('overflow remote mounts an audio-only unmuted WHEP subscription without Aud
       ) {
         await new Promise(resolve => setTimeout(resolve, 50))
       }
+      speakerStatus.value = false
+      await new Promise(resolve => setTimeout(resolve, 50))
+      speakerStatus.value = true
+      await new Promise(resolve => setTimeout(resolve, 50))
       const client = clients[0]
       const transceiverKinds = client
         .getTransceivers()
@@ -104,11 +116,16 @@ test('overflow remote mounts an audio-only unmuted WHEP subscription without Aud
       const hasTestId =
         document.querySelector('[data-testid="audio-only-remote"]') !== null
       const videoElementCount = document.querySelectorAll('video').length
+      const singleAudioElement = audioElements.every(
+        element => element === audioElements[0]
+      )
       unmount()
       await new Promise(resolve => setTimeout(resolve, 50))
       return {
         whepPosts,
         audioContextCount,
+        audioPlayAttempts,
+        singleAudioElement,
         videoElementCount,
         transceiverKinds,
         stateBeforeUnmount,
@@ -130,6 +147,8 @@ test('overflow remote mounts an audio-only unmuted WHEP subscription without Aud
   expect(result).toEqual({
     whepPosts: 1,
     audioContextCount: 0,
+    audioPlayAttempts: 2,
+    singleAudioElement: true,
     videoElementCount: 0,
     transceiverKinds: [{ kind: 'audio', direction: 'recvonly' }],
     stateBeforeUnmount: 'connected',

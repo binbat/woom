@@ -33,6 +33,8 @@ export function useAudioPlayback(options: AudioPlaybackOptions) {
 
   let audioEl: HTMLAudioElement | undefined
   let boundTrack: MediaStreamTrack | undefined
+  let playAttempt = 0
+  let playRejected = false
 
   const teardown = () => {
     const el = audioEl
@@ -43,6 +45,16 @@ export function useAudioPlayback(options: AudioPlaybackOptions) {
       el.srcObject = null
       el.remove()
     }
+  }
+
+  const attemptPlay = () => {
+    const el = audioEl
+    if (!el) return
+    const attempt = ++playAttempt
+    playRejected = false
+    void el.play().catch(() => {
+      if (audioEl === el && playAttempt === attempt) playRejected = true
+    })
   }
 
   watch(
@@ -64,14 +76,16 @@ export function useAudioPlayback(options: AudioPlaybackOptions) {
         boundTrack = track
         audioEl.srcObject = new MediaStream([track])
         audioEl.muted = elementMuted.value
-        void audioEl.play().catch(() => {})
+        attemptPlay()
       }
     },
     { immediate: true }
   )
 
   watch(elementMuted, muted => {
-    if (audioEl) audioEl.muted = muted
+    if (!audioEl) return
+    audioEl.muted = muted
+    if (!muted && playRejected) attemptPlay()
   })
 
   watch(sinkId, nextSink => {

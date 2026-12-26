@@ -3,6 +3,8 @@ import AudioOnlyRemote from '../../webapp/components/player/audio-only-remote.vu
 import WhepPlayer from '../../webapp/components/player/whep-player.vue'
 import { StreamState } from '../../webapp/lib/api'
 
+export { speakerStatus } from '../../webapp/store/atoms'
+
 const userStatus = {
   name: 'Overflow',
   state: StreamState.Connected,
