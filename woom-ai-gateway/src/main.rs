@@ -14,6 +14,11 @@ async fn main() -> Result<()> {
             let database_url = std::env::var("DATABASE_URL")
                 .context("DATABASE_URL is required for woom-ai-gateway")?;
             let mut config = woom_ai::Config::from_env()?;
+            tracing::info!(
+                text = config.text_enabled(),
+                transcription = config.transcription_enabled(),
+                "AI provider capabilities configured"
+            );
             config.vocabulary_file = None;
             config.usage_database = Some(":memory:".into());
             let mut engine = woom_ai::Engine::new(config);

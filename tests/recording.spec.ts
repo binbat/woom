@@ -10,6 +10,13 @@ import {
   openSettings,
 } from './helper'
 
+async function getLive777(page: Page, url: string) {
+  const token = process.env.E2E_LIVE777_TOKEN
+  return page.request.get(url, {
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  })
+}
+
 // The DASH segmenter targets 10s segments; crossing one boundary guarantees
 // at least one complete segment in the finalized manifest.
 const SEGMENT_WAIT_MS = 12_000
@@ -21,7 +28,8 @@ async function waitForManifest(page: Page, streamId: string): Promise<string> {
   await expect
     .poll(
       async () => {
-        const res = await page.request.get(
+        const res = await getLive777(
+          page,
           `${process.env.E2E_LIVE777_URL || 'http://localhost:7777'}/api/playback/${streamId}`
         )
         if (!res.ok()) return 0
@@ -95,7 +103,8 @@ test('owner records a meeting and plays the recording back', async ({
 
   await expect
     .poll(async () => {
-      const res = await page.request.get(
+      const res = await getLive777(
+        page,
         `${process.env.E2E_LIVE777_URL || 'http://localhost:7777'}/api/playback/${streamId}`
       )
       return res.ok() ? ((await res.json()) as unknown[]).length : -1
@@ -103,7 +112,8 @@ test('owner records a meeting and plays the recording back', async ({
     .toBe(0)
   // The object is no longer served (live777 answers 500 for missing objects
   // rather than 404).
-  const object = await page.request.get(
+  const object = await getLive777(
+    page,
     `${process.env.E2E_LIVE777_URL || 'http://localhost:7777'}/api/record/object/${mpdPath}`
   )
   expect(object.ok()).toBe(false)
@@ -127,7 +137,8 @@ test('owner records audio without a video track and plays it back', async ({
   await page.getByTestId('hang-up').click()
   const mpdPath = await waitForManifest(page, streamId)
 
-  const manifest = await page.request.get(
+  const manifest = await getLive777(
+    page,
     `${process.env.E2E_LIVE777_URL || 'http://localhost:7777'}/api/record/object/${mpdPath}`
   )
   expect(manifest.ok()).toBe(true)
@@ -205,7 +216,7 @@ test.describe('AI minutes audio', () => {
       process.env.E2E_DATABASE_URL ||
       'postgresql://woom:woom@localhost:5432/woom'
     const gatewayToken = 'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a'
-    const gatewayUrl = 'http://127.0.0.1:6005'
+    const gatewayUrl = 'http://127.0.0.1:6105'
     const sharedEnv = {
       ...process.env,
       DATABASE_URL: databaseUrl,
@@ -218,6 +229,7 @@ test.describe('AI minutes audio', () => {
       spawn('./woom-ai-gateway/target/release/woom-ai-gateway', {
         env: {
           ...sharedEnv,
+          WOOM_AI_PORT: '6105',
           QWEN_API_KEY: 'e2e-test-key',
           QWEN_API_BASE_URL: aiUrl,
           QWEN_TEXT_MODEL: 'e2e-minutes',
@@ -280,7 +292,8 @@ test.describe('AI minutes audio', () => {
     await expect(page.getByTestId('recording-indicator')).toBeHidden()
     await page.waitForTimeout(SEGMENT_WAIT_MS)
     const live777 = process.env.E2E_LIVE777_URL || 'http://localhost:7777'
-    const playback = await page.request.get(
+    const playback = await getLive777(
+      page,
       `${live777}/api/playback/${streamId}`
     )
     expect(playback.ok()).toBe(true)
@@ -306,7 +319,8 @@ test.describe('AI minutes audio', () => {
     await expect
       .poll(
         async () => {
-          const res = await page.request.get(
+          const res = await getLive777(
+            page,
             `${live777}/api/playback/${streamId}`
           )
           return res.ok() ? ((await res.json()) as unknown[]).length : -1
@@ -314,14 +328,16 @@ test.describe('AI minutes audio', () => {
         { timeout: 30_000 }
       )
       .toBe(0)
-    const deleted = await page.request.get(
+    const deleted = await getLive777(
+      page,
       `${live777}/api/record/object/${mpdPath}`
     )
     expect(deleted.ok()).toBe(false)
 
     await page.getByTestId('record-minutes').click()
     await expect(page.getByTestId('minutes-content')).toHaveText(
-      'E2E minutes from saved transcript'
+      'E2E minutes from saved transcript',
+      { timeout: 30_000 }
     )
   })
 })

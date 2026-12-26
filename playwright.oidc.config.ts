@@ -1,4 +1,7 @@
 import { defineConfig, devices } from '@playwright/test'
+import { createTestDatabase } from './tests/database'
+
+await createTestDatabase()
 
 const woomURL = process.env.E2E_OIDC_BASE_URL || 'http://localhost:4100'
 const oidcURL = process.env.E2E_OIDC_ISSUER || 'http://localhost:4101'
@@ -15,6 +18,7 @@ const chromiumArgs = [
 export default defineConfig({
   testDir: './tests/oidc',
   globalSetup: './tests/global-setup',
+  globalTeardown: './tests/global-teardown',
   timeout: 60_000,
   expect: { timeout: 15_000 },
   forbidOnly: true,
@@ -77,6 +81,21 @@ export default defineConfig({
         WOOM_OIDC_CLIENT_ID: 'woom',
         WOOM_OIDC_CLIENT_SECRET: 'woom-dev-oidc-secret',
         WOOM_PUBLIC_URL: woomURL,
+      },
+    },
+    {
+      command: './woom-ai-gateway/target/release/woom-ai-gateway',
+      url: 'http://localhost:6005/health',
+      reuseExistingServer: process.env.E2E_REUSE_SERVER === 'true',
+      timeout: 30_000,
+      env: {
+        WOOM_AI_HOST: '127.0.0.1',
+        WOOM_AI_PORT: '6005',
+        DATABASE_URL:
+          process.env.E2E_DATABASE_URL ||
+          'postgresql://woom:woom@localhost:5432/woom',
+        WOOM_AI_GATEWAY_TOKEN:
+          'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a',
       },
     },
     {

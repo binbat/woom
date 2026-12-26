@@ -165,6 +165,10 @@ impl AppState {
         *self.draining.borrow()
     }
 
+    pub(crate) fn job_queue(&self) -> &str {
+        self.cfg.ai_url.as_deref().unwrap_or("bundled")
+    }
+
     pub fn drain_watch(&self) -> tokio::sync::watch::Receiver<bool> {
         self.draining.subscribe()
     }
@@ -1080,14 +1084,16 @@ async fn call_minutes_upstream(
     system: &str,
     user: &str,
 ) -> Result<String, Box<Response>> {
-    state
-        .ai
-        .complete(system, user)
-        .await
-        .map_err(|_| Box::new(error(StatusCode::BAD_GATEWAY, "minutes upstream error")))
+    state.ai.complete(system, user).await.map_err(|message| {
+        tracing::warn!(error = %message, "minutes upstream request failed");
+        Box::new(error(StatusCode::BAD_GATEWAY, "minutes upstream error"))
+    })
 }
-fn minutes_config(state: &AppState) -> Option<()> {
-    (state.cfg.ai_url.is_some() || state.cfg.ai.text_enabled()).then_some(())
+async fn minutes_config(state: &AppState) -> bool {
+    if state.cfg.ai_url.is_some() {
+        return state.ai.text_enabled().await;
+    }
+    state.cfg.ai.text_enabled()
 }
 
 /// Resolve a task model after the caller has authorized the archived record.
@@ -1133,9 +1139,9 @@ async fn generate_artifact(
     size: usize,
     model_id: Option<&str>,
 ) -> Response {
-    let Some(()) = minutes_config(state) else {
+    if !minutes_config(state).await {
         return StatusCode::NOT_FOUND.into_response();
-    };
+    }
     let transcript = transcript_for_record(record);
     if transcript.trim().is_empty() {
         return error(StatusCode::BAD_REQUEST, "no transcript");
@@ -1151,7 +1157,8 @@ async fn generate_artifact(
         let resource = format!("{}:{}:{}", record.room_id, record.meeting_no, kind.as_str());
         if let Err(error) = state
             .store
-            .enqueue_job(
+            .enqueue_job_on_queue(
+                state.job_queue(),
                 "artifact",
                 &resource,
                 json!({
@@ -1239,7 +1246,7 @@ async fn meeting_minutes(
     Query(query): Query<ArtifactQuery>,
     axum::Extension(user): axum::Extension<UserId>,
 ) -> Response {
-    if minutes_config(&state).is_none() {
+    if !minutes_config(&state).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     let record = match state
@@ -1267,7 +1274,7 @@ async fn cleanup_transcript(
     Query(query): Query<ArtifactQuery>,
     axum::Extension(user): axum::Extension<UserId>,
 ) -> Response {
-    if minutes_config(&state).is_none() {
+    if !minutes_config(&state).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     let record = match state
@@ -1358,7 +1365,8 @@ async fn queue_audio_transcription(
         drop(tasks);
         state
             .store
-            .enqueue_job(
+            .enqueue_job_on_queue(
+                state.job_queue(),
                 "audio_transcription",
                 &task_key,
                 json!({
@@ -2309,7 +2317,7 @@ async fn admin_generate_artifact(
     size: usize,
     model_id: Option<&str>,
 ) -> Response {
-    if minutes_config(state).is_none() {
+    if !minutes_config(state).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     let record = match state.store.record_by_meeting_no(meeting_no).await {

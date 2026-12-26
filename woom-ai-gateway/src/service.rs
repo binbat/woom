@@ -152,7 +152,10 @@ async fn usage(State(s): State<Service>, Query(q): Query<UsageQuery>) -> Respons
 fn result(r: Result<String, String>) -> Response {
     match r {
         Ok(text) => Json(json!({"text":text})).into_response(),
-        Err(message) => (StatusCode::BAD_GATEWAY, Json(json!({"error":message}))).into_response(),
+        Err(message) => {
+            tracing::warn!(error = %message, "AI provider request failed");
+            (StatusCode::BAD_GATEWAY, Json(json!({"error":message}))).into_response()
+        }
     }
 }
 async fn complete(
@@ -209,7 +212,10 @@ async fn audio(mut data: Multipart, max_seconds: u32) -> Result<(Vec<u8>, String
         }
     }
     let file = file.ok_or(StatusCode::BAD_REQUEST)?;
-    woom_audio::validate_ogg(&file, max_seconds).map_err(|_| StatusCode::BAD_REQUEST)?;
+    woom_audio::validate_ogg(&file, max_seconds).map_err(|error| {
+        tracing::warn!(%error, "rejected invalid Ogg audio");
+        StatusCode::BAD_REQUEST
+    })?;
     Ok((file, context))
 }
 async fn correct(State(s): State<Service>, headers: HeaderMap, data: Multipart) -> Response {

@@ -11,6 +11,7 @@ pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
     }
     Some(tokio::spawn(async move {
         let stop = recording_stop_loop(state.clone());
+        let reconcile = recording_reconcile_loop(state.clone());
         let artifacts = artifact_loop(state.clone());
         let transcription = async move {
             loop {
@@ -19,7 +20,12 @@ pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
                 }
                 let job = match state
                     .store
-                    .claim_job("audio_transcription", &state.instance_id, 60)
+                    .claim_job_on_queue(
+                        state.job_queue(),
+                        "audio_transcription",
+                        &state.instance_id,
+                        60,
+                    )
                     .await
                 {
                     Ok(Some(job)) => job,
@@ -44,7 +50,7 @@ pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
                 process_transcription(&state, job).await;
             }
         };
-        tokio::join!(stop, transcription, artifacts);
+        tokio::join!(stop, reconcile, transcription, artifacts);
     }))
 }
 
@@ -55,7 +61,7 @@ async fn artifact_loop(state: AppState) {
         }
         let job = match state
             .store
-            .claim_job("artifact", &state.instance_id, 120)
+            .claim_job_on_queue(state.job_queue(), "artifact", &state.instance_id, 120)
             .await
         {
             Ok(Some(job)) => job,
@@ -118,6 +124,49 @@ async fn artifact_loop(state: AppState) {
     }
 }
 
+async fn recording_reconcile_loop(state: AppState) {
+    loop {
+        if state.is_draining() {
+            break;
+        }
+        let job = match state
+            .store
+            .claim_job_on_queue(
+                state.job_queue(),
+                "recording_reconcile",
+                &state.instance_id,
+                60,
+            )
+            .await
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+            Err(error) => {
+                tracing::error!("could not claim recording reconcile job: {error}");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        let (Some(room_id), Some(meeting_no)) = (
+            job.payload["roomId"].as_str(),
+            job.payload["meetingNo"].as_str(),
+        ) else {
+            let _ = state
+                .store
+                .fail_job(&job, "invalid recording reconcile payload", 60)
+                .await;
+            continue;
+        };
+        crate::recorder::reconcile_meeting(&state, room_id, meeting_no).await;
+        if let Err(error) = state.store.complete_job(&job).await {
+            tracing::error!("could not complete recording reconcile job: {error}");
+        }
+    }
+}
+
 async fn recording_stop_loop(state: AppState) {
     loop {
         if state.is_draining() {
@@ -125,7 +174,7 @@ async fn recording_stop_loop(state: AppState) {
         }
         let job = match state
             .store
-            .claim_job("recording_stop", &state.instance_id, 60)
+            .claim_job_on_queue(state.job_queue(), "recording_stop", &state.instance_id, 60)
             .await
         {
             Ok(Some(job)) => job,
@@ -150,12 +199,29 @@ async fn recording_stop_loop(state: AppState) {
                     continue;
                 }
             };
+        if let Err(error) = state.store.refresh().await {
+            let _ = state
+                .store
+                .fail_job(
+                    &job,
+                    &format!("could not refresh recording state: {error}"),
+                    5,
+                )
+                .await;
+            continue;
+        }
         match state.store.renew_job(&job, 60).await {
             Ok(true) => {}
             Ok(false) => continue,
             Err(_) => continue,
         }
-        crate::recorder::stop_for_session(&state, &session).await;
+        if !crate::recorder::stop_for_session(&state, &session).await {
+            let _ = state
+                .store
+                .fail_job(&job, "could not stop or finalize recording", 5)
+                .await;
+            continue;
+        }
         api::transcribe_minutes_recordings(&state, &session.room_id, &session.meeting_no).await;
         if let Err(error) = state.store.complete_job(&job).await {
             tracing::error!("could not complete recording stop job: {error}");

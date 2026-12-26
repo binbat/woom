@@ -16,17 +16,17 @@ impl PostgresJournal {
             .connect(database_url)
             .await?;
         query(
-            "CREATE TABLE IF NOT EXISTS usage_meta (
+            "CREATE TABLE IF NOT EXISTS woom_usage_meta (
                 id SMALLINT PRIMARY KEY CHECK (id = 1), sequence BIGINT NOT NULL
             )",
         )
         .execute(&pool)
         .await?;
-        query("INSERT INTO usage_meta VALUES (1, 0) ON CONFLICT (id) DO NOTHING")
+        query("INSERT INTO woom_usage_meta VALUES (1, 0) ON CONFLICT (id) DO NOTHING")
             .execute(&pool)
             .await?;
         query(
-            "CREATE TABLE IF NOT EXISTS usage_records (
+            "CREATE TABLE IF NOT EXISTS woom_usage_records (
                 id TEXT PRIMARY KEY,
                 revision BIGINT NOT NULL,
                 sequence BIGINT NOT NULL,
@@ -36,26 +36,26 @@ impl PostgresJournal {
         )
         .execute(&pool)
         .await?;
-        query("CREATE INDEX IF NOT EXISTS usage_sequence ON usage_records (sequence)")
+        query("CREATE INDEX IF NOT EXISTS woom_usage_sequence ON woom_usage_records (sequence)")
             .execute(&pool)
             .await?;
-        query("CREATE INDEX IF NOT EXISTS usage_resource ON usage_records (resource)")
+        query("CREATE INDEX IF NOT EXISTS woom_usage_resource ON woom_usage_records (resource)")
             .execute(&pool)
             .await?;
-        query("CREATE TABLE IF NOT EXISTS usage_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        query("CREATE TABLE IF NOT EXISTS woom_usage_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             .execute(&pool)
             .await?;
-        query("CREATE TABLE IF NOT EXISTS usage_cursors (source TEXT PRIMARY KEY, cursor BIGINT NOT NULL)")
+        query("CREATE TABLE IF NOT EXISTS woom_usage_cursors (source TEXT PRIMARY KEY, cursor BIGINT NOT NULL)")
             .execute(&pool)
             .await?;
         query(
-            "INSERT INTO usage_state (key, value)
+            "INSERT INTO woom_usage_state (key, value)
              VALUES ('journal-id', md5(random()::text || clock_timestamp()::text))
              ON CONFLICT (key) DO NOTHING",
         )
         .execute(&pool)
         .await?;
-        let row = query("SELECT value FROM usage_state WHERE key = 'journal-id'")
+        let row = query("SELECT value FROM woom_usage_state WHERE key = 'journal-id'")
             .fetch_one(&pool)
             .await?;
         let identity: String = row.get("value");
@@ -67,7 +67,7 @@ impl PostgresJournal {
 
     pub async fn set_state(&self, key: &str, value: &str) -> Result<()> {
         query(
-            "INSERT INTO usage_state (key, value) VALUES ($1, $2)
+            "INSERT INTO woom_usage_state (key, value) VALUES ($1, $2)
              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
         )
         .bind(key)
@@ -78,10 +78,11 @@ impl PostgresJournal {
     }
 
     pub async fn states(&self, prefix: &str) -> Result<Vec<(String, String)>> {
-        let rows = query("SELECT key, value FROM usage_state WHERE left(key, length($1)) = $1")
-            .bind(prefix)
-            .fetch_all(&self.pool)
-            .await?;
+        let rows =
+            query("SELECT key, value FROM woom_usage_state WHERE left(key, length($1)) = $1")
+                .bind(prefix)
+                .fetch_all(&self.pool)
+                .await?;
         Ok(rows
             .into_iter()
             .map(|row| (row.get("key"), row.get("value")))
@@ -89,7 +90,7 @@ impl PostgresJournal {
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Record>> {
-        let row = query("SELECT body FROM usage_records WHERE id = $1")
+        let row = query("SELECT body FROM woom_usage_records WHERE id = $1")
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
@@ -109,7 +110,7 @@ impl PostgresJournal {
         let mut tx = self.pool.begin().await?;
         for (key, value) in state {
             query(
-                "INSERT INTO usage_state (key, value) VALUES ($1, $2)
+                "INSERT INTO woom_usage_state (key, value) VALUES ($1, $2)
                  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
             )
             .bind(key)
@@ -125,7 +126,7 @@ impl PostgresJournal {
             record.context.validate()?;
             let revision =
                 i64::try_from(record.revision).context("usage revision exceeds range")?;
-            let old = query("SELECT revision FROM usage_records WHERE id = $1")
+            let old = query("SELECT revision FROM woom_usage_records WHERE id = $1")
                 .bind(&record.id)
                 .fetch_optional(&mut *tx)
                 .await?;
@@ -133,13 +134,13 @@ impl PostgresJournal {
                 continue;
             }
             let row = query(
-                "UPDATE usage_meta SET sequence = sequence + 1 WHERE id = 1 RETURNING sequence",
+                "UPDATE woom_usage_meta SET sequence = sequence + 1 WHERE id = 1 RETURNING sequence",
             )
             .fetch_one(&mut *tx)
             .await?;
             let sequence: i64 = row.get("sequence");
             query(
-                "INSERT INTO usage_records (id, revision, sequence, resource, body)
+                "INSERT INTO woom_usage_records (id, revision, sequence, resource, body)
                  VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (id) DO UPDATE SET
                     revision = EXCLUDED.revision,
@@ -158,8 +159,8 @@ impl PostgresJournal {
         if let Some((source, cursor)) = source_cursor {
             let cursor = i64::try_from(cursor).context("usage cursor exceeds range")?;
             query(
-                "INSERT INTO usage_cursors (source, cursor) VALUES ($1, $2)
-                 ON CONFLICT (source) DO UPDATE SET cursor = GREATEST(usage_cursors.cursor, EXCLUDED.cursor)",
+                "INSERT INTO woom_usage_cursors (source, cursor) VALUES ($1, $2)
+                 ON CONFLICT (source) DO UPDATE SET cursor = GREATEST(woom_usage_cursors.cursor, EXCLUDED.cursor)",
             )
             .bind(source)
             .bind(cursor)
@@ -171,7 +172,7 @@ impl PostgresJournal {
     }
 
     pub async fn cursor(&self, source: &str) -> Result<u64> {
-        let row = query("SELECT cursor FROM usage_cursors WHERE source = $1")
+        let row = query("SELECT cursor FROM woom_usage_cursors WHERE source = $1")
             .bind(source)
             .fetch_optional(&self.pool)
             .await?;
@@ -183,7 +184,7 @@ impl PostgresJournal {
         ensure!(after <= i64::MAX as u64, "invalid cursor");
         let limit = limit.clamp(1, 1000);
         let rows = query(
-            "SELECT sequence, body FROM usage_records
+            "SELECT sequence, body FROM woom_usage_records
              WHERE sequence > $1 AND ($2 IS NULL OR resource = $2)
              ORDER BY sequence LIMIT $3",
         )

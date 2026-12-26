@@ -170,7 +170,7 @@ mod tests {
         });
         let cfg = crate::config::Config::from_lookup(|key| match key {
             "SECRET" => Some("test-secret-0123456789abcdef0123456789".into()),
-            "DATA_FILE" => Some(":memory:".into()),
+            "DATABASE_URL" => Some("postgresql://localhost/woom-test".into()),
             "QWEN_API_KEY" => Some("test-key".into()),
             "QWEN_API_BASE_URL" => Some(url.clone()),
             _ => None,

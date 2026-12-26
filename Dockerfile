@@ -11,6 +11,7 @@ COPY . .
 RUN npm run build
 
 FROM rust:1.99-alpine AS builder
+ENV CARGO_HTTP_MULTIPLEXING=false CARGO_HTTP_TIMEOUT=120 CARGO_NET_RETRY=10
 
 WORKDIR /app
 

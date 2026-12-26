@@ -65,9 +65,12 @@ impl Config {
             "CAPTION_TOKEN is too short ({} bytes; need at least {MIN_CAPTION_TOKEN_LEN})",
             caption_token.len()
         );
-        let ai_gateway_token = std::env::var("WOOM_AI_GATEWAY_TOKEN")
-            .context("WOOM_AI_GATEWAY_TOKEN is required")?;
-        anyhow::ensure!(ai_gateway_token.len() >= 32, "WOOM_AI_GATEWAY_TOKEN is too short");
+        let ai_gateway_token =
+            std::env::var("WOOM_AI_GATEWAY_TOKEN").context("WOOM_AI_GATEWAY_TOKEN is required")?;
+        anyhow::ensure!(
+            ai_gateway_token.len() >= 32,
+            "WOOM_AI_GATEWAY_TOKEN is too short"
+        );
         let database_url = std::env::var("DATABASE_URL")
             .context("DATABASE_URL is required for caption stream ownership")?;
         Ok(Self {
@@ -240,7 +243,8 @@ async fn connect_caption_pool(database_url: &str) -> Result<PgPool> {
 
 async fn supervise(cfg: Arc<Config>) -> Result<()> {
     let pool = connect_caption_pool(&cfg.database_url).await?;
-    let owner = std::env::var("WOOM_INSTANCE_ID").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    let owner =
+        std::env::var("WOOM_INSTANCE_ID").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
     let woom = WoomClient::new(&cfg.woom_url, &cfg.caption_token)?;
     let stt_url = format!(
         "{}/v1/asr",
@@ -347,11 +351,14 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
                 stt.clone(),
                 cancel.clone(),
             ));
-            running.insert(key, CaptionTask {
-                cancel,
-                join,
-                lease,
-            });
+            running.insert(
+                key,
+                CaptionTask {
+                    cancel,
+                    join,
+                    lease,
+                },
+            );
         }
     }
 
@@ -644,12 +651,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(
-            acquire_caption_lease(&pool, &key, "worker-b")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(acquire_caption_lease(&pool, &key, "worker-b")
+            .await
+            .unwrap()
+            .is_none());
         release_caption_lease(&pool, &first).await;
         let second = acquire_caption_lease(&pool, &key, "worker-b")
             .await

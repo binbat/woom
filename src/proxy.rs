@@ -292,6 +292,12 @@ pub(crate) async fn take_invalid_media_sessions(state: &AppState) -> Vec<MediaSe
         if valid_grant && valid_owner {
             continue;
         }
+        tracing::debug!(
+            ?session,
+            ?grant,
+            valid_owner,
+            "revoking invalid media session"
+        );
         if state.store.is_shared() {
             state.store.remove_media_session(&path, &session).await;
             removed.push(session);

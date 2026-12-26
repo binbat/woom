@@ -1626,22 +1626,23 @@ impl Store {
         started_at_ms: Option<i64>,
     ) -> Result<Command<Caption>, StoreError> {
         if !is_final {
-            let mut inner = self.inner.write().await;
-            let (_, caption) = inner.checked_caption(
-                room_id,
-                user_id,
-                segment_id,
-                text,
-                translations,
-                false,
-                started_at_ms,
-            )?;
-            let revision = inner.next_revision(room_id);
-            let event = RoomEvent::caption(room_id, revision, caption.clone());
-            return Ok(Command {
-                value: caption,
-                event: Some(event),
-            });
+            return self
+                .persistent_command(|inner| {
+                    let (_, caption) = inner.checked_caption(
+                        room_id,
+                        user_id,
+                        segment_id,
+                        text,
+                        translations,
+                        false,
+                        started_at_ms,
+                    )?;
+                    Ok((
+                        caption.clone(),
+                        Change::Caption(room_id.to_string(), caption),
+                    ))
+                })
+                .await;
         }
         self.persistent_command(|inner| {
             let (meeting_no, mut caption) = inner.checked_caption(
@@ -3839,6 +3840,17 @@ mod tests {
             .await
             .unwrap();
         second.refresh().await.unwrap();
+        first
+            .caption(
+                &room.room_id,
+                "owner",
+                Some("partial-1".into()),
+                "partial".into(),
+                false,
+            )
+            .await
+            .unwrap();
+        second.refresh().await.unwrap();
         let snapshot = second.snapshot(&room.room_id).await.unwrap();
         assert_eq!(snapshot.meeting_no, Some(meeting.meeting_no.clone()));
         assert!(snapshot.messages.iter().any(|m| m.content == "shared"));
@@ -3875,6 +3887,10 @@ mod tests {
         assert!(events.iter().any(|(_, event)| {
             event.room_id == room.room_id
                 && matches!(&event.payload, crate::events::EventPayload::Message(message) if message.message.content == "shared")
+        }));
+        assert!(events.iter().any(|(_, event)| {
+            event.room_id == room.room_id
+                && matches!(&event.payload, crate::events::EventPayload::Caption(caption) if caption.caption.text == "partial")
         }));
     }
 }

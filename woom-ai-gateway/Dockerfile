@@ -1,4 +1,5 @@
 FROM rust:1.99-bookworm AS builder
+ENV CARGO_HTTP_MULTIPLEXING=false CARGO_HTTP_TIMEOUT=120 CARGO_NET_RETRY=10
 WORKDIR /app/woom-ai-gateway
 RUN apt-get update && apt-get install -y --no-install-recommends cmake \
     && rm -rf /var/lib/apt/lists/*

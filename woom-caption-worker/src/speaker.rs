@@ -21,7 +21,7 @@ use crate::speech::{self, InputEvent};
 use crate::stt::{ServerMessage, SttConnector};
 use crate::whep::WhepSubscriber;
 use crate::woom::{CaptionSegment, WoomClient};
-use crate::{Config, CaptionStreamKey};
+use crate::{CaptionStreamKey, Config};
 
 const WHEP_CONNECT_INITIAL: Duration = Duration::from_secs(1);
 const WHEP_CONNECT_MAX: Duration = Duration::from_secs(15);

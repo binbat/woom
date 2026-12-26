@@ -47,6 +47,7 @@ impl Store {
                 id TEXT PRIMARY KEY,
                 kind TEXT NOT NULL,
                 resource TEXT NOT NULL,
+                queue TEXT NOT NULL DEFAULT 'default',
                 payload JSONB NOT NULL,
                 status TEXT NOT NULL,
                 owner TEXT,
@@ -63,8 +64,13 @@ impl Store {
         .execute(pool)
         .await?;
         query(
-            "CREATE INDEX IF NOT EXISTS woom_jobs_claim_idx
-             ON woom_jobs (kind, status, available_at, lease_expires_at, created_at)",
+            "ALTER TABLE woom_jobs ADD COLUMN IF NOT EXISTS queue TEXT NOT NULL DEFAULT 'default'",
+        )
+        .execute(pool)
+        .await?;
+        query(
+            "CREATE INDEX IF NOT EXISTS woom_jobs_queue_claim_idx
+             ON woom_jobs (kind, queue, status, available_at, lease_expires_at, created_at)",
         )
         .execute(pool)
         .await?;
@@ -174,15 +180,27 @@ impl Store {
         resource: &str,
         payload: Value,
     ) -> Result<bool, StoreError> {
+        self.enqueue_job_on_queue("default", kind, resource, payload)
+            .await
+    }
+
+    pub async fn enqueue_job_on_queue(
+        &self,
+        queue: &str,
+        kind: &str,
+        resource: &str,
+        payload: Value,
+    ) -> Result<bool, StoreError> {
         let Some(pool) = self.pool() else {
             return Ok(true);
         };
         let id = uuid::Uuid::new_v4().to_string();
         let row = query(
             "WITH reset AS (
-                INSERT INTO woom_jobs (id, kind, resource, payload, status)
-                VALUES ($1, $2, $3, $4, 'pending')
+                INSERT INTO woom_jobs (id, kind, resource, queue, payload, status)
+                VALUES ($1, $2, $3, $4, $5, 'pending')
                 ON CONFLICT (kind, resource) DO UPDATE SET
+                    queue = EXCLUDED.queue,
                     payload = EXCLUDED.payload,
                     status = 'pending',
                     owner = NULL,
@@ -193,6 +211,7 @@ impl Store {
                     error = '',
                     updated_at = now()
                 WHERE woom_jobs.status IN ('completed', 'failed', 'interrupted')
+                   OR (woom_jobs.kind = 'recording_reconcile' AND woom_jobs.status = 'running')
                 RETURNING id
              ), cleared AS (
                 DELETE FROM woom_job_chunks WHERE job_id = (SELECT id FROM reset)
@@ -202,6 +221,7 @@ impl Store {
         .bind(id)
         .bind(kind)
         .bind(resource)
+        .bind(queue)
         .bind(payload)
         .fetch_optional(pool)
         .await?;
@@ -214,13 +234,24 @@ impl Store {
         owner: &str,
         ttl_seconds: i64,
     ) -> Result<Option<Job>, StoreError> {
+        self.claim_job_on_queue("default", kind, owner, ttl_seconds)
+            .await
+    }
+
+    pub async fn claim_job_on_queue(
+        &self,
+        queue: &str,
+        kind: &str,
+        owner: &str,
+        ttl_seconds: i64,
+    ) -> Result<Option<Job>, StoreError> {
         let Some(pool) = self.pool() else {
             return Ok(None);
         };
         let row = query(
             "WITH candidate AS (
                 SELECT id FROM woom_jobs
-                WHERE kind = $1 AND available_at <= now()
+                WHERE kind = $1 AND queue = $4 AND available_at <= now()
                   AND (status = 'pending' OR (status = 'running' AND lease_expires_at <= now()))
                 ORDER BY created_at
                 LIMIT 1
@@ -239,6 +270,7 @@ impl Store {
         .bind(kind)
         .bind(owner)
         .bind(ttl_seconds.max(1))
+        .bind(queue)
         .fetch_optional(pool)
         .await?;
         Ok(row.map(job_from_row))
@@ -355,6 +387,97 @@ fn job_from_row(row: sqlx::PgRow) -> Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires WOOM_TEST_DATABASE_URL"]
+    async fn expired_job_lease_can_be_claimed_by_another_worker() {
+        let url = std::env::var("WOOM_TEST_DATABASE_URL").unwrap();
+        let store = Store::connect(&url).await.unwrap();
+        let resource = uuid::Uuid::new_v4().to_string();
+        let kind = format!("takeover-{resource}");
+        store
+            .enqueue_job(&kind, &resource, serde_json::json!({"value": 1}))
+            .await
+            .unwrap();
+        let abandoned = store
+            .claim_job(&kind, "worker-a", 1)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let takeover = store
+            .claim_job(&kind, "worker-b", 30)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(takeover.epoch > abandoned.epoch);
+        assert!(!store.renew_job(&abandoned, 30).await.unwrap());
+        assert!(store.complete_job(&takeover).await.unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires WOOM_TEST_DATABASE_URL"]
+    async fn jobs_are_claimed_only_by_their_gateway_queue() {
+        let store = Store::connect(&std::env::var("WOOM_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        let resource = uuid::Uuid::new_v4().to_string();
+        store
+            .enqueue_job_on_queue(
+                "gateway-a",
+                "artifact",
+                &resource,
+                serde_json::json!({"kind": "minutes"}),
+            )
+            .await
+            .unwrap();
+        assert!(store
+            .claim_job_on_queue("gateway-b", "artifact", "worker-b", 60)
+            .await
+            .unwrap()
+            .is_none());
+        let job = store
+            .claim_job_on_queue("gateway-a", "artifact", "worker-a", 60)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(store.complete_job(&job).await.unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires WOOM_TEST_DATABASE_URL"]
+    async fn reconcile_requests_supersede_active_jobs() {
+        let store = Store::connect(&std::env::var("WOOM_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        sqlx_core::query::query("DELETE FROM woom_jobs WHERE kind = 'recording_reconcile'")
+            .execute(store.pool().unwrap())
+            .await
+            .unwrap();
+        let resource = uuid::Uuid::new_v4().to_string();
+        let payload = serde_json::json!({"roomId": "room", "meetingNo": resource});
+        store
+            .enqueue_job("recording_reconcile", &resource, payload.clone())
+            .await
+            .unwrap();
+        let stale = store
+            .claim_job("recording_reconcile", "worker-a", 60)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(store
+            .enqueue_job("recording_reconcile", &resource, payload)
+            .await
+            .unwrap());
+        let current = store
+            .claim_job("recording_reconcile", "worker-b", 60)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(current.epoch > stale.epoch);
+        assert!(!store.complete_job(&stale).await.unwrap());
+        assert!(store.complete_job(&current).await.unwrap());
+    }
 
     #[tokio::test]
     #[ignore = "requires WOOM_TEST_DATABASE_URL"]

@@ -60,9 +60,11 @@ jobs:
           /tmp/woom-adapter-tests/bin/pip install -r woom-ai-gateway/scripts/requirements.txt
           /tmp/woom-adapter-tests/bin/python -m unittest discover -s woom-ai-gateway/scripts -p 'test_*.py'
       - name: Check woom-caption-worker format, lints and tests
+        env:
+          WOOM_TEST_DATABASE_URL: postgresql://woom:woom@localhost:5432/woom
         run: |
           sudo apt-get update && sudo apt-get install -y cmake
-          cd woom-caption-worker && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets -- --include-ignored
+          cd woom-caption-worker && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets -- --include-ignored --test-threads=1
 
       - name: Check WOOM AI gateway and local models
         run: cd woom-ai-gateway && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets && cargo test --locked --no-default-features --all-targets
@@ -138,7 +140,7 @@ jobs:
           EVENTS_CABLE: ${{ matrix.transport == 'cable' && '1' || '' }}
       - name: Run OIDC e2e tests
         if: matrix.transport == 'sse'
-        run: cargo build --release --locked -p woom-dev-oidc && npx playwright test -c playwright.oidc.config.ts
+        run: cargo build --release --locked -p woom-dev-oidc && cargo build --release --locked --manifest-path woom-ai-gateway/Cargo.toml --no-default-features && npx playwright test -c playwright.oidc.config.ts
       - name: Upload Playwright report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

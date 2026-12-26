@@ -22,9 +22,6 @@ primary_region = "nrt"
   memory_mb = 1024
 
 [env]
-  LIVE777_URL = "http://live777.binbat.com:7777"
-  DATA_FILE = "/data/woom.json"
-
-[mounts]
-  source = "woom_data"
-  destination = "/data"
+  LIVEMAN_URL = "http://live777.binbat.com:7777"
+  WOOM_AI_GATEWAY_URL = "http://localhost:6005"
+# Set DATABASE_URL and WOOM_AI_GATEWAY_TOKEN with `fly secrets set`.

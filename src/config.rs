@@ -72,6 +72,7 @@ pub struct Config {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConfigError {
     MissingSecret,
+    MissingDatabase,
     WeakSecret,
     WeakLogReadToken,
     WeakCaptionToken,
@@ -87,6 +88,7 @@ impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingSecret => write!(f, "SECRET must be set explicitly"),
+            Self::MissingDatabase => write!(f, "DATABASE_URL must be set explicitly"),
             Self::WeakSecret => write!(
                 f,
                 "SECRET must be at least 32 bytes and not a known default"
@@ -192,11 +194,8 @@ impl Config {
             woom_ai::ConfigError::MissingCaptionSttUrl => ConfigError::MissingCaptionSttUrl,
             _ => ConfigError::InvalidAiConfig,
         })?;
-        let ai_url = lookup("WOOM_AI_GATEWAY_URL")
-            .or_else(|| lookup("WOOM_AI_URL"))
-            .filter(|s| !s.trim().is_empty());
+        let ai_url = lookup("WOOM_AI_GATEWAY_URL").filter(|s| !s.trim().is_empty());
         let ai_token = lookup("WOOM_AI_GATEWAY_TOKEN")
-            .or_else(|| lookup("WOOM_AI_TOKEN"))
             .filter(|s| !s.is_empty())
             .or_else(|| caption_token.clone());
         if let Some(url) = &ai_url {
@@ -271,9 +270,12 @@ impl Config {
         if ai_url.is_none() && ai.usage_database.is_none() {
             ai.usage_database = Some(usage_database.clone());
         }
+        let database_url = lookup("DATABASE_URL")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or(ConfigError::MissingDatabase)?;
         Ok(Self {
             usage_database,
-            database_url: env("DATABASE_URL", "postgresql://localhost/woom"),
+            database_url,
             secret,
             port: env("PORT", "4000"),
             live777_url: lookup("LIVEMAN_URL")
@@ -299,10 +301,13 @@ mod tests {
     use super::*;
 
     fn config(values: &[(&str, &str)]) -> Result<Config, ConfigError> {
-        let values = values
+        let mut values = values
             .iter()
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect::<HashMap<_, _>>();
+        values
+            .entry("DATABASE_URL".to_string())
+            .or_insert_with(|| "postgresql://localhost/woom-test".to_string());
         Config::from_lookup(move |key| values.get(key).cloned())
     }
 
@@ -318,6 +323,22 @@ mod tests {
             Some(ConfigError::WeakSecret)
         );
         assert!(config(&[("SECRET", "0123456789abcdef0123456789abcdef")]).is_ok());
+    }
+
+    #[test]
+    fn database_is_explicit_and_validated() {
+        let values = HashMap::from([(
+            "SECRET".to_string(),
+            "0123456789abcdef0123456789abcdef".to_string(),
+        )]);
+        let missing = Config::from_lookup(|key| values.get(key).cloned());
+        assert_eq!(missing.err(), Some(ConfigError::MissingDatabase));
+        let blank = Config::from_lookup(|key| match key {
+            "SECRET" => Some("0123456789abcdef0123456789abcdef".to_string()),
+            "DATABASE_URL" => Some(String::new()),
+            _ => None,
+        });
+        assert_eq!(blank.err(), Some(ConfigError::MissingDatabase));
     }
 
     #[test]
