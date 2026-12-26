@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { onMounted, watch } from 'vue'
 import { type Stream, StreamState } from '../../lib/api'
+import { useAudioPlayback } from '../use/audioPlayback'
 import useWhepClient from '../use/whep'
-import Player from './player.vue'
 
 const props = defineProps<{
   streamId: string
@@ -10,10 +10,10 @@ const props = defineProps<{
 }>()
 
 const whep = useWhepClient(props.streamId)
-let active = true
 
-onBeforeUnmount(() => {
-  active = false
+useAudioPlayback({
+  stream: () => whep.value.stream,
+  remoteAudio: () => props.userStatus.audio,
 })
 
 watch(
@@ -22,10 +22,11 @@ watch(
   { immediate: true }
 )
 
-onMounted(async () => {
-  await whep.value.setVideoEnabled(false)
-  if (active && props.userStatus.state === StreamState.Connected) {
-    void whep.value.restart()
+onMounted(() => {
+  whep.value.setPlaybackElement(null)
+  void whep.value.setVideoEnabled(false)
+  if (props.userStatus.state === StreamState.Connected) {
+    void whep.value.start()
   }
 })
 
@@ -40,21 +41,10 @@ watch(
 </script>
 
 <template>
-  <div
+  <span
     class="hidden"
     data-testid="audio-only-remote"
     :data-stream-id="streamId"
     :data-connection-state="whep.connStatus"
-  >
-    <Player
-      :stream="whep.stream"
-      :muted="false"
-      :audio="userStatus.audio"
-      :video="false"
-      width="0"
-      :self="false"
-      :name="userStatus.name"
-      :show-avatar-name="false"
-    />
-  </div>
+  />
 </template>
