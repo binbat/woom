@@ -11,7 +11,7 @@ declare global {
   }
 }
 
-test('WHIP rebuilds a sustained disconnect promptly but ignores a brief one', async ({
+test('WHIP gives each disconnect a full one-second grace period', async ({
   page,
 }) => {
   await page.route('**/__whip_recovery', route =>
@@ -63,6 +63,20 @@ test('WHIP rebuilds a sustained disconnect promptly but ignores a brief one', as
   await page.clock.runFor(1_500)
   expect(await page.evaluate(() => window.whipRecovery.calls)).toBe(0)
 
+  await page.evaluate(() => window.whipRecovery.setState('disconnected'))
+  await page.clock.runFor(500)
+  expect(await page.evaluate(() => window.whipRecovery.calls)).toBe(0)
+  await page.clock.runFor(600)
+  expect(await page.evaluate(() => window.whipRecovery.calls)).toBe(1)
+
+  await page.evaluate(() => {
+    window.whipRecovery.calls = 0
+    window.whipRecovery.setState('connected')
+  })
+  await page.evaluate(() => window.whipRecovery.setState('disconnected'))
+  await page.clock.runFor(500)
+  await page.evaluate(() => window.whipRecovery.setState('connected'))
+  await page.clock.runFor(100)
   await page.evaluate(() => window.whipRecovery.setState('disconnected'))
   await page.clock.runFor(500)
   expect(await page.evaluate(() => window.whipRecovery.calls)).toBe(0)

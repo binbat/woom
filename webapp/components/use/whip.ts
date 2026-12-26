@@ -67,6 +67,7 @@ interface PublishSession {
   abortedPromise: Promise<never>
   publish?: Promise<void>
   cleanup?: Promise<void>
+  disconnectTimer?: number
   rtpLogged?: boolean
   checking?: boolean
 }
@@ -397,6 +398,10 @@ export class WHIPContext extends Context {
         !this.isRunningGeneration(session.generation)
       )
         return
+      if (session.disconnectTimer !== undefined) {
+        window.clearTimeout(session.disconnectTimer)
+        session.disconnectTimer = undefined
+      }
       this.userStatus.state = pc.connectionState as StreamState
       if (
         this.userStatus.state === StreamState.Failed ||
@@ -409,7 +414,8 @@ export class WHIPContext extends Context {
       if (pc.connectionState === 'disconnected') {
         // The regular watchdog runs every five seconds. Give brief glitches
         // one second to heal, then rebuild once.
-        window.setTimeout(() => {
+        session.disconnectTimer = window.setTimeout(() => {
+          session.disconnectTimer = undefined
           if (
             this.session !== session ||
             !this.isRunningGeneration(session.generation) ||
@@ -431,6 +437,10 @@ export class WHIPContext extends Context {
     session.cleanup = (async () => {
       const { client, pc } = session
       session.abort()
+      if (session.disconnectTimer !== undefined) {
+        window.clearTimeout(session.disconnectTimer)
+        session.disconnectTimer = undefined
+      }
       pc.removeEventListener('connectionstatechange', session.onStateChange)
       pc.onconnectionstatechange = null
       pc.onicecandidate = null
