@@ -7,11 +7,7 @@ import {
 } from './helper'
 
 type OfferFailure =
-  | 'none'
-  | 'first-video'
-  | 'all-video'
-  | 'all'
-  | 'first-video-answer'
+  'none' | 'first-video' | 'all-video' | 'all' | 'first-video-answer'
 type BrowserLog = {
   event: string
   msg?: string
