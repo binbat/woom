@@ -497,6 +497,67 @@ test('a frozen screen rebinds video while the same audio connection keeps playin
   })
 })
 
+test('RTP without an initial complete frame reconnects to request a keyframe', async ({
+  page,
+}) => {
+  await setup(page, 'playing')
+  await attachPlaybackElement(page)
+  await freezePlayback(page, false, true)
+  await page.evaluate(() => {
+    const { clients, context, nativeStats, playback } = window.rtc
+    context.setRemoteStatus({ ...context.remoteStatus, screen: false })
+    const session = Reflect.get(context, 'session') as { videoPlayed: boolean }
+    session.videoPlayed = false
+    Object.defineProperty(playback.video, 'videoWidth', {
+      configurable: true,
+      value: 0,
+    })
+    Object.defineProperty(playback.video, 'readyState', {
+      configurable: true,
+      value: HTMLMediaElement.HAVE_NOTHING,
+    })
+    clients[0].getStats = async () => {
+      const stats = await nativeStats()
+      const samples = new Map()
+      stats.forEach((stat, id) => {
+        samples.set(
+          id,
+          stat.type === 'inbound-rtp' && stat.kind === 'video'
+            ? {
+                ...stat,
+                framesDecoded: 0,
+                framesReceived: 0,
+                keyFramesDecoded: 0,
+              }
+            : stat
+        )
+      })
+      return samples as RTCStatsReport
+    }
+  })
+  const start = Date.now()
+  await runPlaybackChecks(page, start, 3)
+  await expect
+    .poll(() => page.evaluate(() => window.rtc.requests.length))
+    .toBe(2)
+  const result = await page.evaluate(() => {
+    window.dispatchEvent(new Event('beforeunload'))
+    return {
+      rebinds: window.rtc.playback.rebindingAttempts,
+      restart: window.rtc.logs.find(
+        entry =>
+          entry.event === 'whep_watchdog_restart' &&
+          entry.data?.reason === 'video_not_decoding'
+      ),
+    }
+  })
+  expect(result.rebinds).toBe(0)
+  expect(result.restart?.data).toMatchObject({
+    diagnosis: 'video_rtp_without_complete_initial_frame',
+    suggestedAction: 'restart_whep_to_request_a_fresh_keyframe',
+  })
+})
+
 test('recovering a paused video restores advancing playback without replacing audio', async ({
   page,
 }) => {
@@ -607,6 +668,38 @@ test('permanent signaling failures back off, stop, and allow manual retry', asyn
   await page.evaluate(() => window.rtc.context.run())
   await page.evaluate(() => window.rtc.context.start())
   expect(await page.evaluate(() => window.rtc.requests.length)).toBe(6)
+})
+
+test('a WHEP connection stuck after signaling is replaced once and closes the old peer', async ({
+  page,
+}) => {
+  await setup(page, 'playing')
+  const signaledAt = await page.evaluate(() => {
+    const { context, clients } = window.rtc
+    const session = Reflect.get(context, 'session') as { signaledAt: number }
+    Object.defineProperty(clients[0], 'connectionState', {
+      configurable: true,
+      value: 'connecting',
+    })
+    context.userStatus.state =
+      'connecting' as import('../../webapp/lib/api').StreamState
+    return session.signaledAt
+  })
+  await page.clock.setFixedTime(signaledAt + 14_999)
+  await page.evaluate(() => window.rtc.context.run())
+  expect(await page.evaluate(() => window.rtc.requests.length)).toBe(1)
+
+  await page.clock.setFixedTime(signaledAt + 15_000)
+  await page.evaluate(() => window.rtc.context.run())
+  await expect
+    .poll(() => page.evaluate(() => window.rtc.requests.length))
+    .toBe(2)
+  await expect
+    .poll(() => page.evaluate(() => window.rtc.clients[0].signalingState))
+    .toBe('closed')
+  await expect
+    .poll(() => page.evaluate(() => window.rtc.context.userStatus.state))
+    .toBe('connected')
 })
 
 test('stopping during a pending stats sample cannot restart or update the client', async ({

@@ -20,6 +20,7 @@ interface ViewSession {
   client: WHEPClient
   pc: RTCPeerConnection
   onStateChange: () => void
+  signaledAt?: number
   view?: Promise<void>
   cleanup?: Promise<void>
   checking?: boolean
@@ -53,6 +54,7 @@ const RECOVERY_BASE_DELAY = 10_000
 const HEALTHY_RESET_DELAY = 30_000
 const VIDEO_STALL_DELAY = 10_000
 const VIDEO_RECONNECT_DELAY = 30_000
+const CONNECT_TIMEOUT = 15_000
 
 function sumVideo(samples: RtpSample[], field: keyof VideoCounters) {
   const counters = samples.flatMap(sample => sample[field] ?? [])
@@ -279,6 +281,7 @@ export class WHEPContext extends Context {
             token
           )
           await session.view
+          session.signaledAt = Date.now()
         } catch (e) {
           if (
             this.session === session &&
@@ -537,6 +540,11 @@ export class WHEPContext extends Context {
       : playback?.attached && (decoded || playback.paused || playback.ended)
         ? 'video_playback_stalled'
         : 'video_not_decoding'
+    const missingInitialFrame =
+      !session.videoPlayed &&
+      (deltas.packets ?? 0) > 0 &&
+      (deltas.framesReceived ?? 0) === 0 &&
+      (deltas.framesDecoded ?? 0) === 0
     let diagnosis = 'video_playback_progress_stopped'
     let suggestedAction = 'check_remote_publisher_and_browser_playback_state'
     if (videoRejected) {
@@ -557,6 +565,9 @@ export class WHEPContext extends Context {
       diagnosis = 'audio_and_video_media_not_progressing'
       suggestedAction =
         'check_peer_connection_ice_state_and_stun_turn_connectivity'
+    } else if (missingInitialFrame) {
+      diagnosis = 'video_rtp_without_complete_initial_frame'
+      suggestedAction = 'restart_whep_to_request_a_fresh_keyframe'
     } else if (counters.packets === undefined) {
       diagnosis = 'video_rtp_stats_unavailable'
       suggestedAction =
@@ -605,6 +616,17 @@ export class WHEPContext extends Context {
       this.setPlaybackIssue('video')
     }
     if (videoRejected) return false
+
+    if (missingInitialFrame && !this.videoReconnectUsed) {
+      this.videoReconnectUsed = true
+      this.videoRecovery = 'reconnect'
+      log('warn', 'whep_watchdog_restart', 'initial_frame_missing', {
+        ...diagnostics,
+        recovery: this.videoRecovery,
+      })
+      void this.start(true)
+      return false
+    }
 
     if (
       !this.videoRecovery &&
@@ -752,6 +774,19 @@ export class WHEPContext extends Context {
       return
     }
     const session = this.session
+    if (
+      session?.signaledAt !== undefined &&
+      [StreamState.New, StreamState.Signaled, StreamState.Connecting].includes(
+        this.userStatus.state
+      ) &&
+      Date.now() - session.signaledAt >= CONNECT_TIMEOUT
+    ) {
+      this.recover('connection_timeout', {
+        connectionState: session.pc.connectionState,
+        remoteState: this.remoteStatus.state,
+      })
+      return
+    }
     if (
       this.userStatus.state === StreamState.Connected &&
       session &&

@@ -67,6 +67,7 @@ interface PublishSession {
   abortedPromise: Promise<never>
   publish?: Promise<void>
   cleanup?: Promise<void>
+  disconnectTimer?: number
   rtpLogged?: boolean
   checking?: boolean
 }
@@ -191,7 +192,7 @@ function cameraSwitchConfirmation(
   return 'unverified'
 }
 
-class WHIPContext extends Context {
+export class WHIPContext extends Context {
   cache: WHIPData
 
   currentDeviceAudio = deviceNone.deviceId
@@ -397,6 +398,10 @@ class WHIPContext extends Context {
         !this.isRunningGeneration(session.generation)
       )
         return
+      if (session.disconnectTimer !== undefined) {
+        window.clearTimeout(session.disconnectTimer)
+        session.disconnectTimer = undefined
+      }
       this.userStatus.state = pc.connectionState as StreamState
       if (
         this.userStatus.state === StreamState.Failed ||
@@ -406,6 +411,22 @@ class WHIPContext extends Context {
       }
       this.sync()
       this.syncUserStatus(this.userStatus)
+      if (pc.connectionState === 'disconnected') {
+        // The regular watchdog runs every five seconds. Give brief glitches
+        // one second to heal, then rebuild once.
+        session.disconnectTimer = window.setTimeout(() => {
+          session.disconnectTimer = undefined
+          if (
+            this.session !== session ||
+            !this.isRunningGeneration(session.generation) ||
+            this.startOperation ||
+            pc.connectionState !== 'disconnected'
+          )
+            return
+          log('warn', 'whip_disconnect_restart', '', { id: this.id })
+          void this.restart()
+        }, 1_000)
+      }
     }
     pc.addEventListener('connectionstatechange', session.onStateChange)
     return session
@@ -416,6 +437,10 @@ class WHIPContext extends Context {
     session.cleanup = (async () => {
       const { client, pc } = session
       session.abort()
+      if (session.disconnectTimer !== undefined) {
+        window.clearTimeout(session.disconnectTimer)
+        session.disconnectTimer = undefined
+      }
       pc.removeEventListener('connectionstatechange', session.onStateChange)
       pc.onconnectionstatechange = null
       pc.onicecandidate = null
