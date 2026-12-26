@@ -114,7 +114,10 @@ async fn whip_publish(
     Path(stream): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let requested = query.get("nodes").cloned();
+    let requested = query
+        .get("nodes")
+        .or_else(|| query.get("nodes[0]"))
+        .cloned();
     state
         .whip_calls
         .lock()
@@ -157,11 +160,13 @@ async fn whep_subscribe(
     Path(stream): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    state
-        .whep_calls
-        .lock()
-        .unwrap()
-        .push((stream.clone(), query.get("nodes").cloned()));
+    state.whep_calls.lock().unwrap().push((
+        stream.clone(),
+        query
+            .get("nodes")
+            .or_else(|| query.get("nodes[0]"))
+            .cloned(),
+    ));
     if stream.ends_with("-events") && !state.created_streams.lock().unwrap().contains(&stream) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -228,7 +233,10 @@ async fn create_stream(
     Path(stream): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let requested = query.get("nodes").cloned();
+    let requested = query
+        .get("nodes")
+        .or_else(|| query.get("nodes[0]"))
+        .cloned();
     state
         .stream_creates
         .lock()
@@ -376,9 +384,12 @@ async fn same_room_publishers_colocate_and_distinct_rooms_spread_across_nodes() 
     let room2 = new_room(&client, &server, &owner2).await;
     let s3 = join(&client, &server, &room2, &owner2).await;
 
-    // Client-supplied ?nodes=evil must be stripped on both WHIP and WHEP.
+    // Client-supplied query params (including indexed serde_html_form keys) must be dropped on WHIP and WHEP.
     let res = bearer(
-        client.post(format!("{}/whip/{s1}?nodes=evil", server.origin)),
+        client.post(format!(
+            "{}/whip/{s1}?nodes=evil&nodes[0]=evil",
+            server.origin
+        )),
         &owner1,
     )
     .body("offer")
@@ -416,7 +427,7 @@ async fn same_room_publishers_colocate_and_distinct_rooms_spread_across_nodes() 
 
     // WHEP stays unpinned, rewrites mounted Location + layer Link, preserves ice-server Link.
     let whep = bearer(
-        client.post(format!("{}/whep/{s1}?nodes=evil", server.origin)),
+        client.post(format!("{}/whep/{s1}?nodes[0]=evil", server.origin)),
         &guest1,
     )
     .body("offer")

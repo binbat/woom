@@ -60,8 +60,9 @@ WOOM is a self-hosted meeting service built on the
   non-array `200` standalone `liveion` responses permanently so single-node
   deployments pay zero ongoing overhead), excludes stopped and `pubMax = 0`
   drained nodes, pins a room's WHIP publishes and `{roomId}-events` creation
-  to one preferred room node via `?nodes={alias}` while stripping
-  client-supplied `nodes`/`node` query params, and switches room nodes
+  to one preferred room node via `?nodes={alias}` while forwarding only the
+  path on `/whip/{stream}` and `/whep/{stream}` (dropping all client query
+  strings after reading `client` locally), and switches room nodes
   transparently on `422`/`502`/`503`/`504` before falling back unpinned.
   Ordinary WHEP, `/session/*`, recording, and usage remain unpinned so
   `liveman` handles same-node preference, cross-node cascading, and session

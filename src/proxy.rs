@@ -22,40 +22,33 @@ pub(crate) struct MediaSession {
     pub resource: String,
 }
 
-fn strip_client_query(uri: &axum::http::Uri) -> (String, Option<String>) {
-    let raw = uri.path_and_query().map(|v| v.as_str()).unwrap_or("/");
-    if uri.query().is_none() {
-        return (raw.to_string(), None);
+fn is_stream_endpoint(path: &str) -> bool {
+    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+    matches!(
+        (segments.next(), segments.next(), segments.next()),
+        (Some("whip" | "whep"), Some(_), None)
+    )
+}
+
+fn client_query_param(uri: &axum::http::Uri) -> Option<String> {
+    let raw = uri.path_and_query().map(|v| v.as_str())?;
+    uri.query()?;
+    let url = reqwest::Url::parse(&format!("http://woom.local{raw}")).ok()?;
+    url.query_pairs()
+        .filter(|(key, value)| key == "client" && !value.is_empty())
+        .map(|(_, value)| value.into_owned())
+        .last()
+}
+
+fn upstream_resource_and_client(uri: &axum::http::Uri) -> (String, Option<String>) {
+    if is_stream_endpoint(uri.path()) {
+        // Initial WHIP/WHEP handshakes never forward client query parameters
+        // upstream; only `client` is read locally for ownership checks.
+        (uri.path().to_string(), client_query_param(uri))
+    } else {
+        let raw = uri.path_and_query().map(|v| v.as_str()).unwrap_or("/");
+        (raw.to_string(), None)
     }
-    let Ok(url) = reqwest::Url::parse(&format!("http://woom.local{raw}")) else {
-        return (raw.to_string(), None);
-    };
-    let mut client = None;
-    let mut kept = Vec::new();
-    for (key, value) in url.query_pairs() {
-        if key == "client" && !value.is_empty() {
-            client = Some(value.into_owned());
-        } else if key == "nodes" || key == "node" {
-            // Clients must not spoof liveman node pinning or probe aliases.
-        } else {
-            kept.push((key.into_owned(), value.into_owned()));
-        }
-    }
-    let mut resource = url.path().to_string();
-    if !kept.is_empty() {
-        let mut serializer = reqwest::Url::parse("http://woom.local/").unwrap();
-        {
-            let mut pairs = serializer.query_pairs_mut();
-            for (key, value) in kept {
-                pairs.append_pair(&key, &value);
-            }
-        }
-        if let Some(query) = serializer.query() {
-            resource.push('?');
-            resource.push_str(query);
-        }
-    }
-    (resource, client)
 }
 
 #[derive(Debug)]
@@ -486,7 +479,7 @@ pub async fn forward(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (upstream_resource, client_stream_id) = strip_client_query(&uri);
+    let (upstream_resource, client_stream_id) = upstream_resource_and_client(&uri);
     let mut segments = uri.path().split('/').filter(|segment| !segment.is_empty());
     let Some(route_kind) = segments.next() else {
         return StatusCode::NOT_FOUND.into_response();
@@ -763,36 +756,40 @@ mod tests {
     }
 
     #[test]
-    fn strip_client_query_removes_only_client_param() {
+    fn stream_endpoints_forward_path_only_while_session_urls_keep_query() {
         let uri: axum::http::Uri = "/whep/abc?client=tab-1".parse().unwrap();
         assert_eq!(
-            strip_client_query(&uri),
+            upstream_resource_and_client(&uri),
             ("/whep/abc".to_string(), Some("tab-1".to_string()))
         );
-        let uri: axum::http::Uri = "/whep/abc?foo=1&client=tab-2&bar=x%20y".parse().unwrap();
+        let uri: axum::http::Uri = "/whep/abc?foo=1&client=tab-2&nodes[0]=edge-a"
+            .parse()
+            .unwrap();
         assert_eq!(
-            strip_client_query(&uri),
-            (
-                "/whep/abc?foo=1&bar=x+y".to_string(),
-                Some("tab-2".to_string())
-            )
+            upstream_resource_and_client(&uri),
+            ("/whep/abc".to_string(), Some("tab-2".to_string()))
         );
-        let uri: axum::http::Uri = "/whep/abc?foo=1".parse().unwrap();
+        let uri: axum::http::Uri = "/whep/abc?client=".parse().unwrap();
         assert_eq!(
-            strip_client_query(&uri),
-            ("/whep/abc?foo=1".to_string(), None)
+            upstream_resource_and_client(&uri),
+            ("/whep/abc".to_string(), None)
         );
-        let uri: axum::http::Uri = "/whip/abc".parse().unwrap();
-        assert_eq!(strip_client_query(&uri), ("/whip/abc".to_string(), None));
-        let uri: axum::http::Uri = "/whip/abc?nodes=edge-a&node=edge-b&keep=1".parse().unwrap();
+        let uri: axum::http::Uri = "/whip/abc?nodes=edge-a&nodes[0]=edge-b&foo=1"
+            .parse()
+            .unwrap();
         assert_eq!(
-            strip_client_query(&uri),
-            ("/whip/abc?keep=1".to_string(), None)
+            upstream_resource_and_client(&uri),
+            ("/whip/abc".to_string(), None)
         );
-        let uri: axum::http::Uri = "/whep/abc?nodes=edge-a&client=tab-3".parse().unwrap();
+        let uri: axum::http::Uri = "/session/abc/s1?resource=whip".parse().unwrap();
         assert_eq!(
-            strip_client_query(&uri),
-            ("/whep/abc".to_string(), Some("tab-3".to_string()))
+            upstream_resource_and_client(&uri),
+            ("/session/abc/s1?resource=whip".to_string(), None)
+        );
+        let uri: axum::http::Uri = "/whip/abc/session?x=1".parse().unwrap();
+        assert_eq!(
+            upstream_resource_and_client(&uri),
+            ("/whip/abc/session?x=1".to_string(), None)
         );
     }
 
