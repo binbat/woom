@@ -164,18 +164,15 @@ async fn inject(
     // Unknown stream: provision the per-room events stream lazily, then retry
     // the inject once. "Already exists" (409) counts as success here.
     let create_url = format!("{base}/api/streams/{}", job.stream);
-    let Some(result) = cluster
-        .send_room_pinned_events_stream(&job.room_id, &create_url, |url| {
+    let result = cluster
+        .send_room_pinned(&job.room_id, &create_url, |url| {
             let mut create = http.post(url);
             if !token.is_empty() {
                 create = create.bearer_auth(token);
             }
             create
         })
-        .await
-    else {
-        return;
-    };
+        .await;
     match result {
         Ok(response)
             if response.status().is_success()

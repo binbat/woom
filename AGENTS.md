@@ -26,10 +26,7 @@ WOOM is a self-hosted meeting service built on the
   `crates/woom-usage/Cargo.toml`, including `liveman` recorder & cable parity
   from `#567`). On `liveman`, `{roomId}-events` co-locates on the preferred room
   node and injects go through `liveman`'s cable message endpoint up to that
-  node's `sub_max`. Ordinary WHEP subscriptions retain native `sub_max`
-  scheduling. If an events stream is missing, WOOM retries the WHEP through
-  `liveman`'s strict pinned route so `liveion` auto-creates it without
-  `pubMax` admission; `subMax = 0` suppresses this fallback. Datachannel
+  node's `sub_max`. Datachannel
   cables still do not bridge across inter-node RTP cascades. Live777
   reaps publisher-less events streams, so WHEP subscribes ensure the stream
   exists before forwarding and the client treats 404 as retryable (only
@@ -59,16 +56,16 @@ WOOM is a self-hosted meeting service built on the
   (`MediaCluster`). Lazily probes `GET /api/nodes/` (caching `404`/`501` or
   non-array `200` standalone `liveion` responses permanently so single-node
   deployments pay zero ongoing overhead), excludes stopped and `pubMax = 0`
-  drained nodes, pins a room's WHIP publishes and `{roomId}-events` creation
-  to one preferred room node via `?nodes={alias}` while forwarding only the
-  path on `/whip/{stream}` and `/whep/{stream}` (dropping all client query
-  strings after reading `client` locally), and switches room nodes
-  transparently on `422`/`502`/`503`/`504` before falling back unpinned.
-  Ordinary WHEP, `/session/*`, recording, and usage remain unpinned so
+  drained nodes, deprioritizes `subMax = 0` subscriber-drained nodes when
+  selecting preferred room nodes, pins a room's WHIP publishes and
+  `{roomId}-events` creation to one preferred room node via `?nodes={alias}`
+  while forwarding only the path on `/whip/{stream}` and `/whep/{stream}`
+  (dropping all client query strings after reading `client` locally), and
+  switches room nodes transparently on `422`/`502`/`503`/`504` before falling
+  back unpinned. WHEP, `/session/*`, recording, and usage remain unpinned so
   `liveman` handles same-node preference, cross-node cascading, and session
-  routing natively; only a missing events stream retries WHEP through the
-  strict pinned route. Room node assignments are released on meeting end,
-  inactive leave/kick, and `sweep`.
+  routing natively. Room node assignments are released inside `write_gate` on
+  meeting end, inactive leave/kick, and `sweep`.
 - `src/config.rs` — Environment configuration. `SECRET` is required and must
   contain at least 32 bytes. Other variables: `PORT` 4000, `WOOM_BIND_IP`
   (default `0.0.0.0`), `LIVEMAN_URL`/`LIVEMAN_TOKEN` (taking precedence over
