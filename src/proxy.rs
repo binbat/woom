@@ -98,8 +98,8 @@ fn stripped(name: &HeaderName, connection: &[HeaderName], request: bool) -> bool
 fn canonical_media_path(path: &str) -> Option<&str> {
     ["/whip/", "/whep/", "/session/"]
         .into_iter()
-        .filter_map(|marker| path.find(marker))
-        .min()
+        .filter_map(|marker| path.rfind(marker))
+        .max()
         .map(|index| &path[index..])
 }
 
@@ -664,5 +664,24 @@ mod tests {
             &base
         )
         .is_none());
+    }
+
+    #[test]
+    fn upstream_location_ignores_media_markers_in_mount_prefix() {
+        for prefix in ["/whip", "/whep", "/session", "/session/liveman"] {
+            let base =
+                reqwest::Url::parse(&format!("http://live777:7777{prefix}/whip/user")).unwrap();
+            let location = HeaderValue::from_str(&format!("{prefix}/session/abc/1?x=1")).unwrap();
+            let rewritten = rewritten_location(&location, &base).unwrap();
+            assert_eq!(
+                rewritten.value,
+                HeaderValue::from_static("/session/abc/1?x=1")
+            );
+            assert_eq!(rewritten.session_path.as_deref(), Some("/session/abc/1"));
+            assert_eq!(
+                rewritten.session_resource.as_deref(),
+                Some("/session/abc/1?x=1")
+            );
+        }
     }
 }
