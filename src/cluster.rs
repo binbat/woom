@@ -18,6 +18,8 @@ use futures_util::future::join_all;
 use reqwest::StatusCode;
 use serde::Deserialize;
 
+use crate::store::Store;
+
 const TOPOLOGY_TTL: Duration = Duration::from_secs(5);
 const PROBE_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 const NODE_QUARANTINE_TTL: Duration = Duration::from_secs(10);
@@ -69,6 +71,7 @@ struct MediaClusterInner {
     token: String,
     refresh_gate: tokio::sync::Mutex<()>,
     state: Mutex<ClusterState>,
+    store: Option<Arc<Store>>,
 }
 
 #[derive(Clone)]
@@ -108,6 +111,24 @@ fn policy_url(base_url: &str, alias: &str) -> Option<String> {
 
 impl MediaCluster {
     pub fn new(http: reqwest::Client, live777_url: &str, live777_token: &str) -> Self {
+        Self::with_store(http, live777_url, live777_token, None)
+    }
+
+    pub fn new_shared(
+        http: reqwest::Client,
+        live777_url: &str,
+        live777_token: &str,
+        store: Arc<Store>,
+    ) -> Self {
+        Self::with_store(http, live777_url, live777_token, Some(store))
+    }
+
+    fn with_store(
+        http: reqwest::Client,
+        live777_url: &str,
+        live777_token: &str,
+        store: Option<Arc<Store>>,
+    ) -> Self {
         Self {
             inner: Arc::new(MediaClusterInner {
                 http,
@@ -115,11 +136,15 @@ impl MediaCluster {
                 token: live777_token.to_string(),
                 refresh_gate: tokio::sync::Mutex::new(()),
                 state: Mutex::new(ClusterState::default()),
+                store,
             }),
         }
     }
 
-    pub fn release_room(&self, room_id: &str) {
+    pub async fn release_room(&self, room_id: &str) {
+        if let Some(store) = &self.inner.store {
+            store.release_room_node(room_id, None).await;
+        }
         self.inner
             .state
             .lock()
@@ -128,7 +153,10 @@ impl MediaCluster {
             .remove(room_id);
     }
 
-    pub fn assigned_rooms(&self) -> Vec<String> {
+    pub async fn assigned_rooms(&self) -> Vec<String> {
+        if let Some(store) = &self.inner.store {
+            return store.room_nodes().await.into_keys().collect();
+        }
         self.inner
             .state
             .lock()
@@ -283,13 +311,12 @@ impl MediaCluster {
         serde_json::from_slice::<NodePolicy>(&body).ok()
     }
 
-    async fn select_room_node(
+    fn choose_room_node(
         &self,
         room_id: &str,
         excluded: &HashSet<String>,
-        force_refresh: bool,
-    ) -> Option<String> {
-        self.ensure_topology(force_refresh).await;
+        shared_assignments: HashMap<String, String>,
+    ) -> Option<(String, Option<String>, Vec<EligibleNode>)> {
         let now = Instant::now();
         let mut state = self
             .inner
@@ -297,49 +324,51 @@ impl MediaCluster {
             .lock()
             .expect("cluster state lock poisoned");
         state.quarantined_nodes.retain(|_, until| *until > now);
-
-        let Topology::Cluster { nodes, .. } = &state.topology else {
-            return None;
+        let nodes = match &state.topology {
+            Topology::Cluster { nodes, .. } => nodes.clone(),
+            _ => return None,
         };
         if nodes.is_empty() {
-            state.room_nodes.remove(room_id);
             return None;
         }
-
-        if let Some(current) = state.room_nodes.get(room_id) {
+        let assignments = if self.inner.store.is_some() {
+            shared_assignments
+        } else {
+            state.room_nodes.clone()
+        };
+        let current = assignments.get(room_id).cloned();
+        if let Some(current) = &current {
             if !excluded.contains(current)
                 && !state.quarantined_nodes.contains_key(current)
                 && nodes.iter().any(|node| node.alias == *current)
             {
-                return Some(current.clone());
+                return Some((current.clone(), Some(current.clone()), nodes));
             }
         }
-
-        let mut candidates: Vec<&EligibleNode> = nodes
+        let mut candidates: Vec<EligibleNode> = nodes
             .iter()
             .filter(|node| {
                 !excluded.contains(&node.alias)
                     && !state.quarantined_nodes.contains_key(&node.alias)
             })
+            .cloned()
             .collect();
         if candidates.is_empty() {
             candidates = nodes
                 .iter()
                 .filter(|node| !excluded.contains(&node.alias))
+                .cloned()
                 .collect();
         }
         if candidates.is_empty() {
-            state.room_nodes.remove(room_id);
             return None;
         }
-
         let start = state.rr_cursor % candidates.len();
         let mut best_alias = None;
         let mut best_score = (false, false, usize::MAX);
         for offset in 0..candidates.len() {
-            let candidate = candidates[(start + offset) % candidates.len()];
-            let load = state
-                .room_nodes
+            let candidate = &candidates[(start + offset) % candidates.len()];
+            let load = assignments
                 .iter()
                 .filter(|(other_room, alias)| {
                     other_room.as_str() != room_id && *alias == &candidate.alias
@@ -361,28 +390,64 @@ impl MediaCluster {
             }
         }
         state.rr_cursor = state.rr_cursor.wrapping_add(1);
-        let chosen = best_alias;
-        if let Some(ref alias) = chosen {
-            state.room_nodes.insert(room_id.to_string(), alias.clone());
+        let chosen = best_alias?;
+        if self.inner.store.is_none() {
+            state.room_nodes.insert(room_id.to_string(), chosen.clone());
         }
-        chosen
+        Some((chosen, current, nodes))
     }
 
-    fn mark_node_unavailable(&self, room_id: &str, alias: &str) {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .expect("cluster state lock poisoned");
-        state
-            .quarantined_nodes
-            .insert(alias.to_string(), Instant::now() + NODE_QUARANTINE_TTL);
-        if state
-            .room_nodes
-            .get(room_id)
-            .is_some_and(|current| current == alias)
+    async fn select_room_node(
+        &self,
+        room_id: &str,
+        excluded: &HashSet<String>,
+        force_refresh: bool,
+    ) -> Option<String> {
+        self.ensure_topology(force_refresh).await;
+        for _ in 0..3 {
+            let shared_assignments = match &self.inner.store {
+                Some(store) => store.room_nodes().await,
+                None => HashMap::new(),
+            };
+            let (chosen, current, nodes) =
+                self.choose_room_node(room_id, excluded, shared_assignments)?;
+            let Some(store) = &self.inner.store else {
+                return Some(chosen);
+            };
+            let assigned = store
+                .assign_room_node(room_id, current, chosen.clone())
+                .await
+                .ok()??;
+            if assigned == chosen {
+                return Some(chosen);
+            }
+            if !excluded.contains(&assigned) && nodes.iter().any(|node| node.alias == assigned) {
+                return Some(assigned);
+            }
+        }
+        None
+    }
+
+    async fn mark_node_unavailable(&self, room_id: &str, alias: &str) {
         {
-            state.room_nodes.remove(room_id);
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .expect("cluster state lock poisoned");
+            state
+                .quarantined_nodes
+                .insert(alias.to_string(), Instant::now() + NODE_QUARANTINE_TTL);
+            if state
+                .room_nodes
+                .get(room_id)
+                .is_some_and(|current| current == alias)
+            {
+                state.room_nodes.remove(room_id);
+            }
+        }
+        if let Some(store) = &self.inner.store {
+            store.release_room_node(room_id, Some(alias)).await;
         }
     }
 
@@ -420,7 +485,7 @@ impl MediaCluster {
                         status = %response.status(),
                         "liveman node rejected pinned placement; switching room node"
                     );
-                    self.mark_node_unavailable(room_id, &node);
+                    self.mark_node_unavailable(room_id, &node).await;
                     excluded.insert(node);
                 }
                 Ok(response) => return Ok(response),
@@ -693,7 +758,7 @@ mod tests {
         assert_eq!(calls[2], Some("node-b".to_string()));
 
         // Releasing room-1 frees node-a's load so room-3 reuses node-a.
-        cluster.release_room("room-1");
+        cluster.release_room("room-1").await;
         cluster
             .send_room_pinned("room-3", &format!("{}/whip/s4", server.origin), |url| {
                 http.post(url)

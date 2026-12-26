@@ -14,8 +14,8 @@ use crate::helper;
 #[cfg(test)]
 use crate::model::RecordingKind;
 use crate::model::{
-    Caption, CaptionRoom, CaptionSpeaker, Meeting, Message, Participant, Presence, Record,
-    RecordingInfo, RecordingMode, Role, Room,
+    Caption, CaptionRoom, CaptionSpeaker, MediaSession, Meeting, Message, Participant, Presence,
+    Record, RecordingInfo, RecordingMode, Role, Room,
 };
 
 pub const PRESENCE_TTL_SECS: u64 = 45;
@@ -157,6 +157,9 @@ struct Inner {
     last_seen: HashMap<(String, String), i64>,
     stream_last_seen: HashMap<(String, String), i64>,
     revisions: HashMap<String, u64>,
+    media_sessions: HashMap<String, MediaSession>,
+    pending_media_revocations: HashMap<String, MediaSession>,
+    room_nodes: HashMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -168,6 +171,9 @@ struct StoredInner {
     last_seen: Vec<(String, String, i64)>,
     stream_last_seen: Vec<(String, String, i64)>,
     revisions: HashMap<String, u64>,
+    media_sessions: HashMap<String, MediaSession>,
+    pending_media_revocations: HashMap<String, MediaSession>,
+    room_nodes: HashMap<String, String>,
 }
 
 impl Default for StoredInner {
@@ -193,6 +199,9 @@ impl From<Inner> for StoredInner {
                 .map(|((meeting, stream), seen)| (meeting, stream, seen))
                 .collect(),
             revisions: inner.revisions,
+            media_sessions: inner.media_sessions,
+            pending_media_revocations: inner.pending_media_revocations,
+            room_nodes: inner.room_nodes,
         }
     }
 }
@@ -214,6 +223,9 @@ impl From<StoredInner> for Inner {
                 .map(|(meeting, stream, seen)| ((meeting, stream), seen))
                 .collect(),
             revisions: stored.revisions,
+            media_sessions: stored.media_sessions,
+            pending_media_revocations: stored.pending_media_revocations,
+            room_nodes: stored.room_nodes,
         }
     }
 }
@@ -820,6 +832,191 @@ impl Store {
         self.persist(next.data.clone()).await?;
         *guard = next;
         Ok(Command { value, event })
+    }
+
+    pub async fn media_session(&self, path: &str) -> Option<MediaSession> {
+        self.inner.read().await.media_sessions.get(path).cloned()
+    }
+
+    pub async fn media_sessions(&self) -> Vec<MediaSession> {
+        self.inner
+            .read()
+            .await
+            .media_sessions
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub async fn media_session_entries(&self) -> Vec<(String, MediaSession)> {
+        self.inner
+            .read()
+            .await
+            .media_sessions
+            .iter()
+            .map(|(path, session)| (path.clone(), session.clone()))
+            .collect()
+    }
+
+    pub async fn room_has_media_sessions(&self, room_id: &str) -> bool {
+        self.inner
+            .read()
+            .await
+            .media_sessions
+            .values()
+            .any(|session| session.room_id == room_id)
+    }
+
+    pub async fn register_media_session(
+        &self,
+        path: String,
+        session: MediaSession,
+    ) -> Result<Vec<MediaSession>, StoreError> {
+        self.persistent_command(move |inner| {
+            let mut replaced = Vec::new();
+            inner.media_sessions.retain(|existing_path, existing| {
+                let replace = *existing_path != path
+                    && existing.room_id == session.room_id
+                    && existing.user_id == session.user_id
+                    && existing.stream_id == session.stream_id
+                    && existing.owner_stream_id == session.owner_stream_id
+                    && existing.kind == session.kind;
+                if replace {
+                    replaced.push(existing.clone());
+                }
+                !replace
+            });
+            inner.pending_media_revocations.remove(&session.resource);
+            inner.media_sessions.insert(path, session);
+            Ok((replaced, Change::Runtime))
+        })
+        .await
+        .map(|command| command.value)
+    }
+
+    pub async fn remove_media_session(&self, path: &str, expected: &MediaSession) {
+        let _ = self
+            .persistent_command(|inner| {
+                if inner.media_sessions.get(path) == Some(expected) {
+                    inner.media_sessions.remove(path);
+                }
+                Ok(((), Change::Runtime))
+            })
+            .await;
+    }
+
+    pub async fn delete_media_sessions(
+        &self,
+        user_id: &str,
+        stream_id: &str,
+        kind: &str,
+        owner_stream_id: &str,
+    ) {
+        let _ = self
+            .persistent_command(|inner| {
+                inner.media_sessions.retain(|_, session| {
+                    session.user_id != user_id
+                        || session.stream_id != stream_id
+                        || session.kind != kind
+                        || (!owner_stream_id.is_empty()
+                            && session.owner_stream_id != owner_stream_id)
+                });
+                Ok(((), Change::Runtime))
+            })
+            .await;
+    }
+
+    pub async fn take_media_sessions(
+        &self,
+        room_id: &str,
+        user_id: Option<&str>,
+        owner_stream_id: Option<&str>,
+    ) -> Result<Vec<MediaSession>, StoreError> {
+        self.persistent_command(move |inner| {
+            let mut removed = Vec::new();
+            inner.media_sessions.retain(|_, session| {
+                let matches = session.room_id == room_id
+                    && user_id.is_none_or(|id| id == session.user_id)
+                    && owner_stream_id.is_none_or(|id| id == session.owner_stream_id);
+                if matches {
+                    removed.push(session.clone());
+                }
+                !matches
+            });
+            Ok((removed, Change::Runtime))
+        })
+        .await
+        .map(|command| command.value)
+    }
+
+    pub async fn pending_media_revocations(&self) -> Vec<MediaSession> {
+        self.inner
+            .read()
+            .await
+            .pending_media_revocations
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub async fn queue_media_revocation(&self, session: MediaSession) {
+        let _ = self
+            .persistent_command(move |inner| {
+                inner
+                    .pending_media_revocations
+                    .insert(session.resource.clone(), session);
+                Ok(((), Change::Runtime))
+            })
+            .await;
+    }
+
+    pub async fn complete_media_revocation(&self, session: &MediaSession) {
+        let _ = self
+            .persistent_command(move |inner| {
+                if inner.pending_media_revocations.get(&session.resource) == Some(session) {
+                    inner.pending_media_revocations.remove(&session.resource);
+                }
+                Ok(((), Change::Runtime))
+            })
+            .await;
+    }
+
+    pub async fn room_nodes(&self) -> HashMap<String, String> {
+        self.inner.read().await.room_nodes.clone()
+    }
+
+    pub async fn assign_room_node(
+        &self,
+        room_id: &str,
+        expected: Option<String>,
+        alias: String,
+    ) -> Result<Option<String>, StoreError> {
+        self.persistent_command(move |inner| {
+            let current = inner.room_nodes.get(room_id).cloned();
+            if current != expected {
+                return Ok((current, Change::None));
+            }
+            inner.room_nodes.insert(room_id.to_string(), alias);
+            Ok((inner.room_nodes.get(room_id).cloned(), Change::Runtime))
+        })
+        .await
+        .map(|command| command.value)
+    }
+
+    pub async fn release_room_node(&self, room_id: &str, expected: Option<&str>) {
+        let _ = self
+            .persistent_command(move |inner| {
+                if expected.is_none_or(|alias| {
+                    inner
+                        .room_nodes
+                        .get(room_id)
+                        .is_some_and(|node| node == alias)
+                }) {
+                    inner.room_nodes.remove(room_id);
+                }
+                Ok(((), Change::Runtime))
+            })
+            .await;
     }
 
     async fn insert_room(&self, room: Room) -> Result<bool, StoreError> {
@@ -3570,9 +3767,38 @@ mod tests {
             .unwrap();
         second.refresh().await.unwrap();
         let snapshot = second.snapshot(&room.room_id).await.unwrap();
-        assert_eq!(snapshot.meeting_no, Some(meeting.meeting_no));
+        assert_eq!(snapshot.meeting_no, Some(meeting.meeting_no.clone()));
         assert!(snapshot.messages.iter().any(|m| m.content == "shared"));
-        let events = second.outbox_after(0, 100).await.unwrap();
+        let session = MediaSession {
+            user_id: "owner".into(),
+            stream_id: "owner".into(),
+            owner_stream_id: "owner".into(),
+            kind: "whip".into(),
+            room_id: room.room_id.clone(),
+            meeting_no: meeting.meeting_no,
+            resource: "/session/shared?resource=whip".into(),
+        };
+        first
+            .register_media_session("/session/shared".into(), session.clone())
+            .await
+            .unwrap();
+        second.refresh().await.unwrap();
+        assert_eq!(second.media_session("/session/shared").await, Some(session));
+        assert_eq!(
+            first
+                .assign_room_node(&room.room_id, None, "node-a".into())
+                .await
+                .unwrap(),
+            Some("node-a".into())
+        );
+        assert_eq!(
+            second
+                .assign_room_node(&room.room_id, None, "node-b".into())
+                .await
+                .unwrap(),
+            Some("node-a".into())
+        );
+        let events = second.outbox_after(0, 1000).await.unwrap();
         assert!(events.iter().any(|(_, event)| {
             event.room_id == room.room_id
                 && matches!(&event.payload, crate::events::EventPayload::Message(message) if message.message.content == "shared")

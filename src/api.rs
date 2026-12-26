@@ -101,8 +101,16 @@ pub struct AppState {
 impl AppState {
     pub fn new(store: Arc<Store>, bus: EventBus, cfg: Config) -> Self {
         let http = reqwest::Client::new();
-        let cluster =
-            crate::cluster::MediaCluster::new(http.clone(), &cfg.live777_url, &cfg.live777_token);
+        let cluster = if store.is_shared() {
+            crate::cluster::MediaCluster::new_shared(
+                http.clone(),
+                &cfg.live777_url,
+                &cfg.live777_token,
+                store.clone(),
+            )
+        } else {
+            crate::cluster::MediaCluster::new(http.clone(), &cfg.live777_url, &cfg.live777_token)
+        };
         let oidc = cfg
             .oidc
             .clone()
@@ -344,12 +352,16 @@ pub async fn sweep(state: &AppState) {
 }
 
 async fn room_has_activity(state: &AppState, room_id: &str) -> bool {
-    let has_sessions = state
-        .media_sessions
-        .lock()
-        .await
-        .values()
-        .any(|session| session.room_id == room_id);
+    let has_sessions = if state.store.is_shared() {
+        state.store.room_has_media_sessions(room_id).await
+    } else {
+        state
+            .media_sessions
+            .lock()
+            .await
+            .values()
+            .any(|session| session.room_id == room_id)
+    };
     if has_sessions {
         return true;
     }
@@ -360,7 +372,7 @@ async fn room_has_activity(state: &AppState, room_id: &str) -> bool {
 
 async fn release_inactive_room_node(state: &AppState, room_id: &str) {
     if !room_has_activity(state, room_id).await {
-        state.cluster.release_room(room_id);
+        state.cluster.release_room(room_id).await;
     }
 }
 
@@ -383,7 +395,7 @@ async fn sweep_at(state: &AppState, now: i64, presence_ttl: u64, participant_ttl
     recorder::reconcile(state).await;
     {
         let _guard = state.write_gate.lock().await;
-        for room_id in state.cluster.assigned_rooms() {
+        for room_id in state.cluster.assigned_rooms().await {
             release_inactive_room_node(state, &room_id).await;
         }
     }
@@ -863,7 +875,7 @@ async fn end_meeting(
     match state.store.end(&room_id, &user.0).await {
         Ok(command) => {
             let sessions = proxy::take_media_sessions(&state, &room_id, None, None).await;
-            state.cluster.release_room(&room_id);
+            state.cluster.release_room(&room_id).await;
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;

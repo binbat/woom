@@ -11,16 +11,7 @@ use crate::{
     store::MediaGrant,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MediaSession {
-    pub user_id: String,
-    pub stream_id: String,
-    pub owner_stream_id: String,
-    pub kind: String,
-    pub room_id: String,
-    pub meeting_no: String,
-    pub resource: String,
-}
+pub(crate) use crate::model::MediaSession;
 
 fn is_stream_endpoint(path: &str) -> bool {
     let mut segments = path.split('/').filter(|segment| !segment.is_empty());
@@ -208,6 +199,13 @@ async fn register_media_session(
         return Err(Box::new(session));
     }
 
+    if state.store.is_shared() {
+        return state
+            .store
+            .register_media_session(path, session.clone())
+            .await
+            .map_err(|_| Box::new(session));
+    }
     let mut replaced = Vec::new();
     let mut sessions = state.media_sessions.lock().await;
     sessions.retain(|existing_path, existing| {
@@ -239,6 +237,13 @@ pub(crate) async fn take_media_sessions(
     user_id: Option<&str>,
     owner_stream_id: Option<&str>,
 ) -> Vec<MediaSession> {
+    if state.store.is_shared() {
+        return state
+            .store
+            .take_media_sessions(room_id, user_id, owner_stream_id)
+            .await
+            .unwrap_or_default();
+    }
     let mut removed = Vec::new();
     state.media_sessions.lock().await.retain(|_, session| {
         let matches = session.room_id == room_id
@@ -254,13 +259,17 @@ pub(crate) async fn take_media_sessions(
 
 pub(crate) async fn take_invalid_media_sessions(state: &AppState) -> Vec<MediaSession> {
     let _guard = state.write_gate.lock().await;
-    let existing = state
-        .media_sessions
-        .lock()
-        .await
-        .iter()
-        .map(|(path, session)| (path.clone(), session.clone()))
-        .collect::<Vec<_>>();
+    let existing = if state.store.is_shared() {
+        state.store.media_session_entries().await
+    } else {
+        state
+            .media_sessions
+            .lock()
+            .await
+            .iter()
+            .map(|(path, session)| (path.clone(), session.clone()))
+            .collect::<Vec<_>>()
+    };
     let mut removed = Vec::new();
     for (path, session) in existing {
         let grant = authorize(state, &session.kind, &session.user_id, &session.stream_id).await;
@@ -283,10 +292,15 @@ pub(crate) async fn take_invalid_media_sessions(state: &AppState) -> Vec<MediaSe
         if valid_grant && valid_owner {
             continue;
         }
-        let mut sessions = state.media_sessions.lock().await;
-        if sessions.get(&path) == Some(&session) {
-            sessions.remove(&path);
+        if state.store.is_shared() {
+            state.store.remove_media_session(&path, &session).await;
             removed.push(session);
+        } else {
+            let mut sessions = state.media_sessions.lock().await;
+            if sessions.get(&path) == Some(&session) {
+                sessions.remove(&path);
+                removed.push(session);
+            }
         }
     }
     removed
@@ -295,11 +309,15 @@ pub(crate) async fn take_invalid_media_sessions(state: &AppState) -> Vec<MediaSe
 pub(crate) async fn revoke_media_sessions(state: &AppState, sessions: Vec<MediaSession>) {
     stream::iter(sessions)
         .for_each_concurrent(16, |session| async move {
-            state
-                .pending_media_revocations
-                .lock()
-                .await
-                .insert(session.resource.clone(), session.clone());
+            if state.store.is_shared() {
+                state.store.queue_media_revocation(session.clone()).await;
+            } else {
+                state
+                    .pending_media_revocations
+                    .lock()
+                    .await
+                    .insert(session.resource.clone(), session.clone());
+            }
             let url = format!(
                 "{}{}",
                 state.cfg.live777_url.trim_end_matches('/'),
@@ -331,9 +349,13 @@ pub(crate) async fn revoke_media_sessions(state: &AppState, sessions: Vec<MediaS
                 }
             };
             if removed {
-                let mut pending = state.pending_media_revocations.lock().await;
-                if pending.get(&session.resource) == Some(&session) {
-                    pending.remove(&session.resource);
+                if state.store.is_shared() {
+                    state.store.complete_media_revocation(&session).await;
+                } else {
+                    let mut pending = state.pending_media_revocations.lock().await;
+                    if pending.get(&session.resource) == Some(&session) {
+                        pending.remove(&session.resource);
+                    }
                 }
             }
         })
@@ -341,13 +363,17 @@ pub(crate) async fn revoke_media_sessions(state: &AppState, sessions: Vec<MediaS
 }
 
 pub(crate) async fn retry_pending_media_revocations(state: &AppState) {
-    let pending: Vec<MediaSession> = state
-        .pending_media_revocations
-        .lock()
-        .await
-        .values()
-        .cloned()
-        .collect();
+    let pending: Vec<MediaSession> = if state.store.is_shared() {
+        state.store.pending_media_revocations().await
+    } else {
+        state
+            .pending_media_revocations
+            .lock()
+            .await
+            .values()
+            .cloned()
+            .collect()
+    };
     if !pending.is_empty() {
         revoke_media_sessions(state, pending).await;
     }
@@ -400,7 +426,11 @@ pub async fn forward(
         return StatusCode::NOT_FOUND.into_response();
     };
     let (kind, stream_id, existing_session) = if route_kind == "session" {
-        let session = state.media_sessions.lock().await.get(uri.path()).cloned();
+        let session = if state.store.is_shared() {
+            state.store.media_session(uri.path()).await
+        } else {
+            state.media_sessions.lock().await.get(uri.path()).cloned()
+        };
         let Some(session) = session else {
             return (StatusCode::FORBIDDEN, "media session is not authorized").into_response();
         };
@@ -545,25 +575,40 @@ pub async fn forward(
         Ok(body) => {
             if route_kind == "session" && status == StatusCode::NOT_FOUND {
                 if let Some(expected) = existing_session.as_ref() {
-                    let mut sessions = state.media_sessions.lock().await;
-                    if sessions.get(uri.path()) == Some(expected) {
-                        sessions.remove(uri.path());
+                    if state.store.is_shared() {
+                        state.store.remove_media_session(uri.path(), expected).await;
+                    } else {
+                        let mut sessions = state.media_sessions.lock().await;
+                        if sessions.get(uri.path()) == Some(expected) {
+                            sessions.remove(uri.path());
+                        }
                     }
                 }
             } else if is_delete && (status.is_success() || status == StatusCode::NOT_FOUND) {
-                let mut sessions = state.media_sessions.lock().await;
-                if let Some(expected) = existing_session.as_ref() {
-                    if sessions.get(uri.path()) == Some(expected) {
-                        sessions.remove(uri.path());
+                if state.store.is_shared() {
+                    if let Some(expected) = existing_session.as_ref() {
+                        state.store.remove_media_session(uri.path(), expected).await;
+                    } else {
+                        state
+                            .store
+                            .delete_media_sessions(&user.0, &stream_id, &kind, &owner_stream_id)
+                            .await;
                     }
                 } else {
-                    sessions.retain(|_, session| {
-                        session.user_id != user.0
-                            || session.stream_id != stream_id
-                            || session.kind != kind
-                            || (!owner_stream_id.is_empty()
-                                && session.owner_stream_id != owner_stream_id)
-                    });
+                    let mut sessions = state.media_sessions.lock().await;
+                    if let Some(expected) = existing_session.as_ref() {
+                        if sessions.get(uri.path()) == Some(expected) {
+                            sessions.remove(uri.path());
+                        }
+                    } else {
+                        sessions.retain(|_, session| {
+                            session.user_id != user.0
+                                || session.stream_id != stream_id
+                                || session.kind != kind
+                                || (!owner_stream_id.is_empty()
+                                    && session.owner_stream_id != owner_stream_id)
+                        });
+                    }
                 }
             }
             if let Some((path, session)) = session_mapping {

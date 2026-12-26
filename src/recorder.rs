@@ -266,16 +266,32 @@ pub(crate) async fn stop_for_sessions(state: &AppState, sessions: &[MediaSession
 /// Retained video or audio also satisfies minutes capture; minutes-only audio
 /// is marked for deletion after transcription.
 pub(crate) async fn sync_meeting(state: &AppState, room_id: &str, meeting_no: &str) {
-    let sessions: Vec<MediaSession> = state
-        .media_sessions
-        .lock()
-        .await
-        .values()
-        .filter(|session| {
-            session.kind == "whip" && session.room_id == room_id && session.meeting_no == meeting_no
-        })
-        .cloned()
-        .collect();
+    let sessions: Vec<MediaSession> = if state.store.is_shared() {
+        state
+            .store
+            .media_sessions()
+            .await
+            .into_iter()
+            .filter(|session| {
+                session.kind == "whip"
+                    && session.room_id == room_id
+                    && session.meeting_no == meeting_no
+            })
+            .collect()
+    } else {
+        state
+            .media_sessions
+            .lock()
+            .await
+            .values()
+            .filter(|session| {
+                session.kind == "whip"
+                    && session.room_id == room_id
+                    && session.meeting_no == meeting_no
+            })
+            .cloned()
+            .collect()
+    };
     for entry in state.store.meeting_recordings(meeting_no).await {
         if entry.ended_at.is_none()
             && !sessions
