@@ -241,6 +241,9 @@ test('promotes a hidden participant and respects manual video choices', async ({
     if (!hidden) throw new Error('Hidden participant is missing')
     const initialAudioOnly = host.getByTestId('audio-only-remote')
     await expect(initialAudioOnly).toHaveCount(1)
+    await expect(
+      host.getByTestId('video-grid').getByTestId('audio-only-remote')
+    ).toHaveCount(0)
     await expect(initialAudioOnly).toHaveAttribute('data-stream-id', hidden.id)
     await expect(initialAudioOnly).toHaveAttribute(
       'data-connection-state',
