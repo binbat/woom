@@ -11,6 +11,15 @@ use std::{
 #[derive(Clone)]
 pub struct Journal(Arc<Mutex<Connection>>, Arc<str>);
 
+fn sql_u64(value: u64, field: &str) -> Result<i64> {
+    i64::try_from(value).with_context(|| format!("{field} exceeds SQLite integer range"))
+}
+
+fn read_u64(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
+    let value: i64 = row.get(index)?;
+    u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+}
+
 impl Journal {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
@@ -127,17 +136,18 @@ impl Journal {
                     "invalid usage record identity"
                 );
                 record.context.validate()?;
+                let revision = sql_u64(record.revision, "usage revision")?;
                 let old: Option<u64> = tx
                     .query_row(
                         "SELECT revision FROM usage_records WHERE id=?",
                         [&record.id],
-                        |r| r.get(0),
+                        |r| read_u64(r, 0),
                     )
                     .optional()?;
                 if old.is_some_and(|v| v >= record.revision) {
                     continue;
                 }
-                let seq: u64 = tx.query_row(
+                let seq: i64 = tx.query_row(
                     "UPDATE usage_meta SET sequence=sequence+1 WHERE id=1 RETURNING sequence",
                     [],
                     |r| r.get(0),
@@ -146,7 +156,7 @@ impl Journal {
                     "INSERT INTO usage_records VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,sequence=excluded.sequence,resource=excluded.resource,body=excluded.body",
                     params![
                         record.id,
-                        record.revision,
+                        revision,
                         seq,
                         record.context.resource_id,
                         serde_json::to_string(&record)?
@@ -154,6 +164,7 @@ impl Journal {
                 )?;
             }
             if let Some((source, cursor)) = source_cursor {
+                let cursor = sql_u64(cursor, "usage cursor")?;
                 tx.execute(
                     "INSERT INTO usage_cursors VALUES(?1,?2) ON CONFLICT(source) DO UPDATE SET cursor=MAX(cursor,excluded.cursor)",
                     params![source, cursor],
@@ -172,7 +183,7 @@ impl Journal {
                 .query_row(
                     "SELECT cursor FROM usage_cursors WHERE source=?",
                     [source],
-                    |r| r.get(0),
+                    |r| read_u64(r, 0),
                 )
                 .optional()?
                 .unwrap_or(0))
@@ -189,8 +200,8 @@ impl Journal {
                 "SELECT sequence,body FROM usage_records WHERE sequence>?1 AND (?2 IS NULL OR resource=?2) ORDER BY sequence LIMIT ?3",
             )?;
             let rows = statement
-                .query_map(params![after, resource, limit + 1], |r| {
-                    Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?))
+                .query_map(params![after as i64, resource, (limit + 1) as i64], |r| {
+                    Ok((read_u64(r, 0)?, r.get::<_, String>(1)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let more = rows.len() > limit;
