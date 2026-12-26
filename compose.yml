@@ -11,7 +11,7 @@ services:
       context: ./docker
       dockerfile: Dockerfile.live777
       additional_contexts:
-        live777: https://github.com/binbat/live777.git#64f0e4303dfe580ece1be50ea1097262950c3b53
+        live777: https://github.com/binbat/live777.git#dbcba0827e31af563cd9336ec544035fbe073fba
     image: liveion:local
     container_name: live777
     hostname: live777

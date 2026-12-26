@@ -35,6 +35,8 @@ fn strip_client_query(uri: &axum::http::Uri) -> (String, Option<String>) {
     for (key, value) in url.query_pairs() {
         if key == "client" && !value.is_empty() {
             client = Some(value.into_owned());
+        } else if key == "nodes" || key == "node" {
+            // Clients must not spoof liveman node pinning or probe aliases.
         } else {
             kept.push((key.into_owned(), value.into_owned()));
         }
@@ -128,6 +130,87 @@ fn rewritten_location(
     })
 }
 
+const WHEP_LAYER_REL: &str = "urn:ietf:params:whep:ext:core:layer";
+
+fn split_link_header(value: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut in_angle = false;
+    let mut in_quotes = false;
+    for (idx, ch) in value.char_indices() {
+        match ch {
+            '<' if !in_quotes => in_angle = true,
+            '>' if !in_quotes => in_angle = false,
+            '"' if !in_angle => in_quotes = !in_quotes,
+            ',' if !in_angle && !in_quotes => {
+                parts.push(value[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = value[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn rewritten_link(value: &HeaderValue, upstream_url: &reqwest::Url) -> HeaderValue {
+    let Ok(raw) = value.to_str() else {
+        return value.clone();
+    };
+    let mut changed = false;
+    let rewritten: Vec<String> = split_link_header(raw)
+        .into_iter()
+        .map(|entry| {
+            let Some(start) = entry.find('<') else {
+                return entry.to_string();
+            };
+            let Some(rel_end) = entry[start..].find('>') else {
+                return entry.to_string();
+            };
+            let end = start + rel_end;
+            let params = &entry[end + 1..];
+            let is_layer = params.split(';').any(|param| {
+                let Some((name, val)) = param.split_once('=') else {
+                    return false;
+                };
+                name.trim().eq_ignore_ascii_case("rel")
+                    && val.trim().trim_matches('"') == WHEP_LAYER_REL
+            });
+            if !is_layer {
+                return entry.to_string();
+            }
+            let target = &entry[start + 1..end];
+            let Some(url) = upstream_url.join(target).ok() else {
+                return entry.to_string();
+            };
+            let Some(path) = canonical_media_path(url.path()) else {
+                return entry.to_string();
+            };
+            let mut resource = path.to_string();
+            if let Some(query) = url.query() {
+                resource.push('?');
+                resource.push_str(query);
+            }
+            if let Some(fragment) = url.fragment() {
+                resource.push('#');
+                resource.push_str(fragment);
+            }
+            if resource == target {
+                return entry.to_string();
+            }
+            changed = true;
+            format!("{}<{resource}>{}", &entry[..start], params)
+        })
+        .collect();
+    if !changed {
+        return value.clone();
+    }
+    HeaderValue::from_str(&rewritten.join(", ")).unwrap_or_else(|_| value.clone())
+}
+
 async fn authorize(
     state: &AppState,
     kind: &str,
@@ -158,15 +241,22 @@ fn same_grant(session: &MediaSession, grant: &MediaGrant) -> bool {
 /// recreates it. Ensure it exists before forwarding the subscribe POST
 /// upstream; a failed ensure is logged and does not block the forward
 /// (live777's WHEP 404 is then the real signal).
-async fn ensure_events_stream(state: &AppState, stream_id: &str) {
-    let mut request = state.http.post(format!(
+async fn ensure_events_stream(state: &AppState, room_id: &str, stream_id: &str) {
+    let url = format!(
         "{}/api/streams/{stream_id}",
         state.cfg.live777_url.trim_end_matches('/')
-    ));
-    if !state.cfg.live777_token.is_empty() {
-        request = request.bearer_auth(&state.cfg.live777_token);
-    }
-    match request.send().await {
+    );
+    match state
+        .cluster
+        .send_room_pinned(room_id, &url, |target_url| {
+            let mut request = state.http.post(target_url);
+            if !state.cfg.live777_token.is_empty() {
+                request = request.bearer_auth(&state.cfg.live777_token);
+            }
+            request
+        })
+        .await
+    {
         Ok(response)
             if response.status().is_success() || response.status() == StatusCode::CONFLICT => {}
         Ok(response) => tracing::warn!(
@@ -364,6 +454,26 @@ pub fn spawn_revocation_retry(state: AppState) {
     });
 }
 
+fn build_forward_request(
+    state: &AppState,
+    method: &Method,
+    url: &str,
+    headers: &HeaderMap,
+    connection: &[HeaderName],
+    body: Bytes,
+) -> reqwest::RequestBuilder {
+    let mut request = state.http.request(method.clone(), url).body(body);
+    for (name, value) in headers {
+        if !stripped(name, connection, true) {
+            request = request.header(name, value);
+        }
+    }
+    if !state.cfg.live777_token.is_empty() {
+        request = request.bearer_auth(&state.cfg.live777_token);
+    }
+    request
+}
+
 pub async fn forward(
     State(state): State<AppState>,
     Extension(user): Extension<UserId>,
@@ -377,8 +487,14 @@ pub async fn forward(
     let Some(route_kind) = segments.next() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let is_session_subresource = route_kind == "session" && uri.path().ends_with("/layer");
+    let session_key = if is_session_subresource {
+        uri.path().strip_suffix("/layer").unwrap_or(uri.path())
+    } else {
+        uri.path()
+    };
     let (kind, stream_id, existing_session) = if route_kind == "session" {
-        let session = state.media_sessions.lock().await.get(uri.path()).cloned();
+        let session = state.media_sessions.lock().await.get(session_key).cloned();
         let Some(session) = session else {
             return (StatusCode::FORBIDDEN, "media session is not authorized").into_response();
         };
@@ -442,11 +558,10 @@ pub async fn forward(
         String::new()
     };
     // Only events streams need this; user media streams auto-create on WHIP.
-    if kind == "whep"
-        && method == Method::POST
-        && crate::cable::events_room_id(&stream_id).is_some()
-    {
-        ensure_events_stream(&state, &stream_id).await;
+    if kind == "whep" && method == Method::POST {
+        if let Some(room_id) = crate::cable::events_room_id(&stream_id) {
+            ensure_events_stream(&state, room_id, &stream_id).await;
+        }
     }
 
     let url = format!(
@@ -457,17 +572,27 @@ pub async fn forward(
     let connection = connection_headers(&headers);
     let is_delete = method == Method::DELETE;
     let is_initial = method == Method::POST && existing_session.is_none();
-    let mut request = state.http.request(method, &url).body(body);
-    for (name, value) in &headers {
-        if !stripped(name, &connection, true) {
-            request = request.header(name, value);
-        }
-    }
-    if !state.cfg.live777_token.is_empty() {
-        request = request.bearer_auth(&state.cfg.live777_token);
-    }
+    let result = if is_initial && kind == "whip" {
+        state
+            .cluster
+            .send_room_pinned(&grant.room_id, &url, |target_url| {
+                build_forward_request(
+                    &state,
+                    &method,
+                    target_url,
+                    &headers,
+                    &connection,
+                    body.clone(),
+                )
+            })
+            .await
+    } else {
+        build_forward_request(&state, &method, &url, &headers, &connection, body)
+            .send()
+            .await
+    };
 
-    let response = match request.send().await {
+    let response = match result {
         Ok(response) => response,
         Err(error) => {
             tracing::warn!("Live777 request failed: {error}");
@@ -506,24 +631,30 @@ pub async fn forward(
                 }
                 builder = builder.header(name, location.value);
             }
+        } else if name == header::LINK {
+            builder = builder.header(name, rewritten_link(value, &upstream_url));
         } else {
             builder = builder.header(name, value);
         }
     }
     match response.bytes().await {
         Ok(body) => {
-            if route_kind == "session" && status == StatusCode::NOT_FOUND {
+            if !is_session_subresource && route_kind == "session" && status == StatusCode::NOT_FOUND
+            {
                 if let Some(expected) = existing_session.as_ref() {
                     let mut sessions = state.media_sessions.lock().await;
-                    if sessions.get(uri.path()) == Some(expected) {
-                        sessions.remove(uri.path());
+                    if sessions.get(session_key) == Some(expected) {
+                        sessions.remove(session_key);
                     }
                 }
-            } else if is_delete && (status.is_success() || status == StatusCode::NOT_FOUND) {
+            } else if !is_session_subresource
+                && is_delete
+                && (status.is_success() || status == StatusCode::NOT_FOUND)
+            {
                 let mut sessions = state.media_sessions.lock().await;
                 if let Some(expected) = existing_session.as_ref() {
-                    if sessions.get(uri.path()) == Some(expected) {
-                        sessions.remove(uri.path());
+                    if sessions.get(session_key) == Some(expected) {
+                        sessions.remove(session_key);
                     }
                 } else {
                     sessions.retain(|_, session| {
@@ -630,6 +761,45 @@ mod tests {
         );
         let uri: axum::http::Uri = "/whip/abc".parse().unwrap();
         assert_eq!(strip_client_query(&uri), ("/whip/abc".to_string(), None));
+        let uri: axum::http::Uri = "/whip/abc?nodes=edge-a&node=edge-b&keep=1".parse().unwrap();
+        assert_eq!(
+            strip_client_query(&uri),
+            ("/whip/abc?keep=1".to_string(), None)
+        );
+        let uri: axum::http::Uri = "/whep/abc?nodes=edge-a&client=tab-3".parse().unwrap();
+        assert_eq!(
+            strip_client_query(&uri),
+            ("/whep/abc".to_string(), Some("tab-3".to_string()))
+        );
+    }
+
+    #[test]
+    fn rewritten_link_normalizes_mounted_whep_layer_links_only() {
+        let upstream = reqwest::Url::parse("http://liveman:8888/liveman/whep/abc").unwrap();
+        let layer = HeaderValue::from_static(
+            "</liveman/session/abc/s1/layer?x=1>; rel=\"urn:ietf:params:whep:ext:core:layer\"",
+        );
+        assert_eq!(
+            rewritten_link(&layer, &upstream),
+            HeaderValue::from_static(
+                "</session/abc/s1/layer?x=1>; rel=\"urn:ietf:params:whep:ext:core:layer\""
+            )
+        );
+
+        let ice = HeaderValue::from_static(
+            "<turn:turn.example:3478>; rel=\"ice-server\"; username=\"u,1\"; credential=\"p\"",
+        );
+        assert_eq!(rewritten_link(&ice, &upstream), ice);
+
+        let combined = HeaderValue::from_static(
+            "</liveman/session/abc/s1/layer>; rel=urn:ietf:params:whep:ext:core:layer, <stun:stun.example:3478>; rel=\"ice-server\"",
+        );
+        assert_eq!(
+            rewritten_link(&combined, &upstream),
+            HeaderValue::from_static(
+                "</session/abc/s1/layer>; rel=urn:ietf:params:whep:ext:core:layer, <stun:stun.example:3478>; rel=\"ice-server\""
+            )
+        );
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod ai_selection;
 mod cable;
 mod caption_audio;
 mod caption_translation;
+mod cluster;
 mod logging;
 mod minutes;
 mod recording;

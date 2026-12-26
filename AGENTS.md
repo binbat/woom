@@ -8,25 +8,26 @@ WOOM is a self-hosted meeting service built on the
 [Live777](https://github.com/binbat/live777) WebRTC engine (WHIP/WHEP).
 
 - `src/` — Rust backend (axum). Serves the REST API (`/user/`, `/room/*`),
-  reverse-proxies `/whip/*`, `/whep/*` and their `/session/*` resources to
-  Live777, pushes room state over SSE (`/room/{id}/events`), and serves the
-  WebApp. Media and room APIs require current active-participant
-  authorization. SSE uses short-lived signed JWT tickets
-  (`EventTicketClaims`) from `POST /room/{id}/events/ticket`, distinct from
-  user/admin bearer tokens and playback tickets; `snapshot` and `message`
-  events carry a
-  per-room monotonically increasing `revision`. With `EVENTS_CABLE` enabled
-  (off by default), every published event is also injected into a per-room
-  `{roomId}-events` Live777 cable stream (`src/cable.rs`); active
-  participants get `eventsStream` in `GET /room/{id}` and the WebApp
-  (`webapp/components/use/cableEvents.ts`) receives the identical payloads
-  and revisions on a WHEP datachannel instead of SSE. The cable requires
-  the Live777 cable messages API (merged, no release yet — dev compose and
-  CI e2e build a pinned live777 commit, see `LIVE777_REF` in
-  `.github/workflows/test.yml` and `compose.yml`). It also
-  requires a single-node
-  woom↔live777 direct connection: cables do not bridge across liveman
-  cascade nodes, so cluster deployments are unsupported for now. Live777
+  reverse-proxies `/whip/*`, `/whep/*` and their `/session/*` resources
+  (including `/session/*/*/layer` and mounted `liveman` `Location`/`Link`
+  rewriting) to Live777 or `liveman`, pushes room state over SSE
+  (`/room/{id}/events`), and serves the WebApp. Media and room APIs require
+  current active-participant authorization. SSE uses short-lived signed JWT
+  tickets (`EventTicketClaims`) from `POST /room/{id}/events/ticket`, distinct
+  from user/admin bearer tokens and playback tickets; `snapshot` and `message`
+  events carry a per-room monotonically increasing `revision`. With
+  `EVENTS_CABLE` enabled (off by default), every published event is also
+  injected into a per-room `{roomId}-events` Live777 cable stream
+  (`src/cable.rs`); active participants get `eventsStream` in `GET /room/{id}`
+  and the WebApp (`webapp/components/use/cableEvents.ts`) receives the
+  identical payloads and revisions on a WHEP datachannel instead of SSE. The
+  cable requires the Live777 cable messages API (pinned via `LIVE777_REF` in
+  `.github/workflows/test.yml`, `compose.yml`, and
+  `crates/woom-usage/Cargo.toml`, including `liveman` recorder & cable parity
+  from `#567`). On `liveman`, `{roomId}-events` co-locates on the room anchor
+  node and injects go through `liveman`'s cable message endpoint up to that
+  node's `sub_max`; datachannel cables still do not bridge across inter-node
+  RTP cascades. Live777
   reaps publisher-less events streams, so WHEP subscribes ensure the stream
   exists before forwarding and the client treats 404 as retryable (only
   401/403 are terminal); the inject queue is bounded (4096) and drops new
@@ -51,10 +52,22 @@ WOOM is a self-hosted meeting service built on the
   45s TTL; participant offline reclamation uses a separate 24h TTL.
   `DATA_FILE=:memory:` is available for tests. Do not run multiple
   processes against one JSON file.
+- `src/cluster.rs` — Lightweight `liveman` cluster room-anchor affinity
+  (`MediaCluster`). Lazily probes `GET /api/nodes/` (caching `404`/`501` or
+  non-array `200` standalone `liveion` responses permanently so single-node
+  deployments pay zero ongoing overhead), excludes stopped and `pubMax = 0`
+  drained nodes, pins a room's WHIP publishes and `{roomId}-events` creation
+  to one anchor node via `?nodes={alias}` while stripping client-supplied
+  `nodes`/`node` query params, and rotates anchors transparently on
+  `422`/`502`/`503`/`504` before falling back unpinned. WHEP, `/session/*`,
+  recording, and usage remain unpinned so `liveman` handles same-node
+  preference, cross-node cascading, and session routing natively. Room anchors
+  are released on meeting end, inactive leave/kick, and `sweep`.
 - `src/config.rs` — Environment configuration. `SECRET` is required and must
   contain at least 32 bytes. Other variables: `PORT` 4000, `WOOM_BIND_IP`
-  (default `0.0.0.0`), `LIVE777_URL`,
-  `LIVE777_TOKEN`, `DATA_FILE` (default `./data/woom.json`), optional
+  (default `0.0.0.0`), `LIVEMAN_URL`/`LIVEMAN_TOKEN` (taking precedence over
+  legacy `LIVE777_URL`/`LIVE777_TOKEN`), `DATA_FILE` (default
+  `./data/woom.json`), optional
   `LOG_READ_TOKEN` for admin-only diagnostic export, optional
   `CAPTION_TOKEN` enabling the woom-media API, optional
   `EVENTS_CABLE` (unset/empty/`0`/`false` = off) dual-pushing room events
