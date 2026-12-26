@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { Stream, StreamState } from '../../lib/api'
 import { t } from '../../lib/i18n'
 import { registerPresentation, unregisterPresentation } from '../../store/atoms'
@@ -75,7 +75,7 @@ watch(
 // remote presence reports `connected`.
 onMounted(() => {
   if (props.userStatus.state === StreamState.Connected) {
-    whep.value.restart()
+    void whep.value.start()
   }
 })
 
@@ -88,11 +88,10 @@ watch(
   }
 )
 
-// unsubscribe when the tile leaves the visible set: without this the
-// module-level WHEPContext would keep receiving media forever
-onUnmounted(() => {
-  whep.value.setPlaybackElement(undefined)
-  whep.value.stop()
+// Release any tile <video> reference; WHEPContext lifetime is owned by
+// useWhepClient reference counting so tile <-> overflow handoffs keep live audio.
+onBeforeUnmount(() => {
+  whep.value.setPlaybackElement(null)
   unregisterPresentation(props.streamId)
 })
 

@@ -765,6 +765,7 @@ export class WHEPContext extends Context {
 interface ContextEntry {
   context: WHEPContext
   references: number
+  disposeQueued?: boolean
 }
 
 const contexts: ContextEntry[] = []
@@ -785,10 +786,16 @@ export default function useWhepClient(id: string): ShallowRef<WHEPData> {
   onScopeDispose(() => {
     context.removeEventListener(event.type, update)
     entry.references--
-    if (entry.references === 0) {
-      void context.stop()
-      const index = contexts.indexOf(entry)
-      if (index >= 0) contexts.splice(index, 1)
+    if (entry.references === 0 && !entry.disposeQueued) {
+      entry.disposeQueued = true
+      queueMicrotask(() => {
+        entry.disposeQueued = false
+        if (entry.references === 0) {
+          void context.stop()
+          const index = contexts.indexOf(entry)
+          if (index >= 0) contexts.splice(index, 1)
+        }
+      })
     }
   })
   return data

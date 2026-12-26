@@ -46,6 +46,7 @@ import DeviceBar from './device.vue'
 import LayoutSelect from './layout-select.vue'
 import MeetingPanel from './meeting-panel.vue'
 import Members from './members.vue'
+import AudioOnlyRemote from './player/audio-only-remote.vue'
 import Player from './player/player.vue'
 import WhepPlayer from './player/whep-player.vue'
 import WhipPlayer from './player/whip-player.vue'
@@ -818,6 +819,7 @@ onUnmounted(() => {
               <p class="mt-1 text-sm text-muted">{{ hiddenRemoteIds.length === 1 ? t('other') : t('others') }}</p>
             </div>
           </div>
+          <AudioOnlyRemote v-for="i in hiddenRemoteIds" :key="i" :stream-id="i" :user-status="remoteUserStatus[i]" />
           <Captions :captions="captions" />
         </div>
       </div>

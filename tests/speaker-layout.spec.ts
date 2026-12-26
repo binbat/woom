@@ -239,6 +239,16 @@ test('promotes a hidden participant and respects manual video choices', async ({
       participant => !visibleIds.includes(participant.id)
     )
     if (!hidden) throw new Error('Hidden participant is missing')
+    const initialAudioOnly = host.getByTestId('audio-only-remote')
+    await expect(initialAudioOnly).toHaveCount(1)
+    await expect(
+      host.getByTestId('video-grid').getByTestId('audio-only-remote')
+    ).toHaveCount(0)
+    await expect(initialAudioOnly).toHaveAttribute('data-stream-id', hidden.id)
+    await expect(initialAudioOnly).toHaveAttribute(
+      'data-connection-state',
+      'connected'
+    )
     await host.getByTestId('layout-select').selectOption('speaker')
     await host.getByTestId('focus-participant').selectOption(hidden.id)
     const main = host.getByTestId('speaker-player')
@@ -246,6 +256,16 @@ test('promotes a hidden participant and respects manual video choices', async ({
     await expectVideoPlaying(main.getByTestId('video-remote'))
     await expect(host.getByTestId('video-tile')).toHaveCount(9)
     await expect(host.getByTestId('overflow-tile')).toContainText('+1')
+    const swappedAudioOnly = host.getByTestId('audio-only-remote')
+    await expect(swappedAudioOnly).toHaveCount(1)
+    await expect(swappedAudioOnly).not.toHaveAttribute(
+      'data-stream-id',
+      hidden.id
+    )
+    await expect(swappedAudioOnly).toHaveAttribute(
+      'data-connection-state',
+      'connected'
+    )
     const tile = await participantTile(host, hidden.id)
     await tile.getByTestId('remote-video-toggle').click()
     await expect(main.getByTestId('video-off-avatar')).toBeVisible()

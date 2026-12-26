@@ -128,7 +128,9 @@ WOOM is a self-hosted meeting service built on the
   a stable tile, with no additional WHEP subscription or audio output.
   Never reparent/remount tiles just to change layouts. A focused hidden remote
   replaces the last visible remote within the nine-tile limit; default video
-  limits yield to focus, but explicit video overrides remain effective.
+  limits yield to focus, but explicit video overrides remain effective. Hidden
+  overflow remotes still mount an audio-only WHEP subscriber so their speech
+  remains audible beyond the nine-tile limit.
 - WHIP/WHEP clients are framework-agnostic classes exposed through
   composables. Asynchronous start/stop/restart operations use generations so
   stale sessions cannot update current state. Both publishing and subscribing
