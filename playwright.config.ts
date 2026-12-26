@@ -30,13 +30,35 @@ export default defineConfig({
   use: {
     baseURL,
     trace: 'retain-on-failure',
-    launchOptions: { args: chromiumArgs },
   },
   projects: [
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'], channel: 'chromium' },
+      use: {
+        ...devices['Desktop Chrome'],
+        channel: 'chromium',
+        launchOptions: { args: chromiumArgs },
+      },
     },
+    ...(process.env.E2E_FIREFOX
+      ? [
+          {
+            name: 'firefox',
+            use: {
+              ...devices['Desktop Firefox'],
+              launchOptions: {
+                firefoxUserPrefs: {
+                  'media.navigator.streams.fake': true,
+                  'media.navigator.permission.disabled': true,
+                  'media.autoplay.default': 0,
+                  'media.autoplay.blocking_policy': 0,
+                  'media.autoplay.block-webaudio': false,
+                },
+              },
+            },
+          },
+        ]
+      : []),
   ],
   webServer: {
     // Release binary serves webapp + API + WHIP/WHEP proxy on one origin.
