@@ -22,38 +22,33 @@ pub(crate) struct MediaSession {
     pub resource: String,
 }
 
-fn strip_client_query(uri: &axum::http::Uri) -> (String, Option<String>) {
-    let raw = uri.path_and_query().map(|v| v.as_str()).unwrap_or("/");
-    if uri.query().is_none() {
-        return (raw.to_string(), None);
+fn is_stream_endpoint(path: &str) -> bool {
+    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+    matches!(
+        (segments.next(), segments.next(), segments.next()),
+        (Some("whip" | "whep"), Some(_), None)
+    )
+}
+
+fn client_query_param(uri: &axum::http::Uri) -> Option<String> {
+    let raw = uri.path_and_query().map(|v| v.as_str())?;
+    uri.query()?;
+    let url = reqwest::Url::parse(&format!("http://woom.local{raw}")).ok()?;
+    url.query_pairs()
+        .filter(|(key, value)| key == "client" && !value.is_empty())
+        .map(|(_, value)| value.into_owned())
+        .last()
+}
+
+fn upstream_resource_and_client(uri: &axum::http::Uri) -> (String, Option<String>) {
+    if is_stream_endpoint(uri.path()) {
+        // Initial WHIP/WHEP handshakes never forward client query parameters
+        // upstream; only `client` is read locally for ownership checks.
+        (uri.path().to_string(), client_query_param(uri))
+    } else {
+        let raw = uri.path_and_query().map(|v| v.as_str()).unwrap_or("/");
+        (raw.to_string(), None)
     }
-    let Ok(url) = reqwest::Url::parse(&format!("http://woom.local{raw}")) else {
-        return (raw.to_string(), None);
-    };
-    let mut client = None;
-    let mut kept = Vec::new();
-    for (key, value) in url.query_pairs() {
-        if key == "client" && !value.is_empty() {
-            client = Some(value.into_owned());
-        } else {
-            kept.push((key.into_owned(), value.into_owned()));
-        }
-    }
-    let mut resource = url.path().to_string();
-    if !kept.is_empty() {
-        let mut serializer = reqwest::Url::parse("http://woom.local/").unwrap();
-        {
-            let mut pairs = serializer.query_pairs_mut();
-            for (key, value) in kept {
-                pairs.append_pair(&key, &value);
-            }
-        }
-        if let Some(query) = serializer.query() {
-            resource.push('?');
-            resource.push_str(query);
-        }
-    }
-    (resource, client)
 }
 
 #[derive(Debug)]
@@ -156,17 +151,24 @@ fn same_grant(session: &MediaSession, grant: &MediaGrant) -> bool {
 /// Live777 reaps publisher-less streams, so a `{room}-events` cable stream
 /// can be gone when a subscriber arrives in the gap before the next inject
 /// recreates it. Ensure it exists before forwarding the subscribe POST
-/// upstream; a failed ensure is logged and does not block the forward
-/// (live777's WHEP 404 is then the real signal).
-async fn ensure_events_stream(state: &AppState, stream_id: &str) {
-    let mut request = state.http.post(format!(
+/// upstream; a failed ensure is logged and does not block the forward —
+/// Live777's 404 is then the retryable signal.
+async fn ensure_events_stream(state: &AppState, room_id: &str, stream_id: &str) {
+    let url = format!(
         "{}/api/streams/{stream_id}",
         state.cfg.live777_url.trim_end_matches('/')
-    ));
-    if !state.cfg.live777_token.is_empty() {
-        request = request.bearer_auth(&state.cfg.live777_token);
-    }
-    match request.send().await {
+    );
+    match state
+        .cluster
+        .send_room_pinned(room_id, &url, |target_url| {
+            let mut request = state.http.post(target_url);
+            if !state.cfg.live777_token.is_empty() {
+                request = request.bearer_auth(&state.cfg.live777_token);
+            }
+            request
+        })
+        .await
+    {
         Ok(response)
             if response.status().is_success() || response.status() == StatusCode::CONFLICT => {}
         Ok(response) => tracing::warn!(
@@ -364,6 +366,26 @@ pub fn spawn_revocation_retry(state: AppState) {
     });
 }
 
+fn build_forward_request(
+    state: &AppState,
+    method: &Method,
+    url: &str,
+    headers: &HeaderMap,
+    connection: &[HeaderName],
+    body: Bytes,
+) -> reqwest::RequestBuilder {
+    let mut request = state.http.request(method.clone(), url).body(body);
+    for (name, value) in headers {
+        if !stripped(name, connection, true) {
+            request = request.header(name, value);
+        }
+    }
+    if !state.cfg.live777_token.is_empty() {
+        request = request.bearer_auth(&state.cfg.live777_token);
+    }
+    request
+}
+
 pub async fn forward(
     State(state): State<AppState>,
     Extension(user): Extension<UserId>,
@@ -372,7 +394,7 @@ pub async fn forward(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (upstream_resource, client_stream_id) = strip_client_query(&uri);
+    let (upstream_resource, client_stream_id) = upstream_resource_and_client(&uri);
     let mut segments = uri.path().split('/').filter(|segment| !segment.is_empty());
     let Some(route_kind) = segments.next() else {
         return StatusCode::NOT_FOUND.into_response();
@@ -441,12 +463,13 @@ pub async fn forward(
     } else {
         String::new()
     };
+    let is_delete = method == Method::DELETE;
+    let is_initial = method == Method::POST && existing_session.is_none();
     // Only events streams need this; user media streams auto-create on WHIP.
-    if kind == "whep"
-        && method == Method::POST
-        && crate::cable::events_room_id(&stream_id).is_some()
-    {
-        ensure_events_stream(&state, &stream_id).await;
+    if is_initial && kind == "whep" {
+        if let Some(room_id) = crate::cable::events_room_id(&stream_id) {
+            ensure_events_stream(&state, room_id, &stream_id).await;
+        }
     }
 
     let url = format!(
@@ -455,19 +478,27 @@ pub async fn forward(
         upstream_resource
     );
     let connection = connection_headers(&headers);
-    let is_delete = method == Method::DELETE;
-    let is_initial = method == Method::POST && existing_session.is_none();
-    let mut request = state.http.request(method, &url).body(body);
-    for (name, value) in &headers {
-        if !stripped(name, &connection, true) {
-            request = request.header(name, value);
-        }
-    }
-    if !state.cfg.live777_token.is_empty() {
-        request = request.bearer_auth(&state.cfg.live777_token);
-    }
+    let result = if is_initial && kind == "whip" {
+        state
+            .cluster
+            .send_room_pinned(&grant.room_id, &url, |target_url| {
+                build_forward_request(
+                    &state,
+                    &method,
+                    target_url,
+                    &headers,
+                    &connection,
+                    body.clone(),
+                )
+            })
+            .await
+    } else {
+        build_forward_request(&state, &method, &url, &headers, &connection, body)
+            .send()
+            .await
+    };
 
-    let response = match request.send().await {
+    let response = match result {
         Ok(response) => response,
         Err(error) => {
             tracing::warn!("Live777 request failed: {error}");
@@ -609,27 +640,41 @@ mod tests {
     }
 
     #[test]
-    fn strip_client_query_removes_only_client_param() {
+    fn stream_endpoints_forward_path_only_while_session_urls_keep_query() {
         let uri: axum::http::Uri = "/whep/abc?client=tab-1".parse().unwrap();
         assert_eq!(
-            strip_client_query(&uri),
+            upstream_resource_and_client(&uri),
             ("/whep/abc".to_string(), Some("tab-1".to_string()))
         );
-        let uri: axum::http::Uri = "/whep/abc?foo=1&client=tab-2&bar=x%20y".parse().unwrap();
+        let uri: axum::http::Uri = "/whep/abc?foo=1&client=tab-2&nodes[0]=edge-a"
+            .parse()
+            .unwrap();
         assert_eq!(
-            strip_client_query(&uri),
-            (
-                "/whep/abc?foo=1&bar=x+y".to_string(),
-                Some("tab-2".to_string())
-            )
+            upstream_resource_and_client(&uri),
+            ("/whep/abc".to_string(), Some("tab-2".to_string()))
         );
-        let uri: axum::http::Uri = "/whep/abc?foo=1".parse().unwrap();
+        let uri: axum::http::Uri = "/whep/abc?client=".parse().unwrap();
         assert_eq!(
-            strip_client_query(&uri),
-            ("/whep/abc?foo=1".to_string(), None)
+            upstream_resource_and_client(&uri),
+            ("/whep/abc".to_string(), None)
         );
-        let uri: axum::http::Uri = "/whip/abc".parse().unwrap();
-        assert_eq!(strip_client_query(&uri), ("/whip/abc".to_string(), None));
+        let uri: axum::http::Uri = "/whip/abc?nodes=edge-a&nodes[0]=edge-b&foo=1"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            upstream_resource_and_client(&uri),
+            ("/whip/abc".to_string(), None)
+        );
+        let uri: axum::http::Uri = "/session/abc/s1?resource=whip".parse().unwrap();
+        assert_eq!(
+            upstream_resource_and_client(&uri),
+            ("/session/abc/s1?resource=whip".to_string(), None)
+        );
+        let uri: axum::http::Uri = "/whip/abc/session?x=1".parse().unwrap();
+        assert_eq!(
+            upstream_resource_and_client(&uri),
+            ("/whip/abc/session?x=1".to_string(), None)
+        );
     }
 
     #[test]

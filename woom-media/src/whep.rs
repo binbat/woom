@@ -263,10 +263,22 @@ fn sdp_has_ice_candidate(sdp: &str) -> bool {
 
 /// Resolve the `Location` header against the WHEP endpoint URL. Live777 sends
 /// an absolute path (`/session/{streamId}/{sessionId}`); absolute URLs pass
-/// through unchanged.
+/// through unchanged. When `base` is mounted under a subpath (such as
+/// `http://gateway/liveman/whep/{stream}`), unprefixed `/session/...` locations
+/// stay under that mount prefix.
 fn resolve_location(base: &str, location: &str) -> Result<String> {
     let base = Url::parse(base).with_context(|| format!("parse WHEP URL {base}"))?;
-    base.join(location)
+    let adjusted = match base.path().rfind("/whep/").map(|idx| &base.path()[..idx]) {
+        Some(prefix)
+            if !prefix.is_empty()
+                && location.starts_with("/session/")
+                && !location.starts_with(&format!("{prefix}/")) =>
+        {
+            format!("{prefix}{location}")
+        }
+        _ => location.to_string(),
+    };
+    base.join(&adjusted)
         .map(|url| url.to_string())
         .with_context(|| format!("resolve WHEP Location {location}"))
 }
@@ -443,6 +455,14 @@ mod tests {
             )
             .unwrap(),
             "http://other.example.com:8888/session/abc/s1"
+        );
+        assert_eq!(
+            resolve_location("http://gateway/liveman/whep/abc", "/session/abc/s1").unwrap(),
+            "http://gateway/liveman/session/abc/s1"
+        );
+        assert_eq!(
+            resolve_location("http://gateway/liveman/whep/abc", "/liveman/session/abc/s1").unwrap(),
+            "http://gateway/liveman/session/abc/s1"
         );
     }
 

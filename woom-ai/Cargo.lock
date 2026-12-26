@@ -1031,7 +1031,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "live777-usage"
 version = "0.10.2"
-source = "git+https://github.com/binbat/live777?rev=64f0e4303dfe580ece1be50ea1097262950c3b53#64f0e4303dfe580ece1be50ea1097262950c3b53"
+source = "git+https://github.com/binbat/live777?rev=44b0fe5d2bc75828cb7f5b758fb48a8565613ff6#44b0fe5d2bc75828cb7f5b758fb48a8565613ff6"
 dependencies = [
  "anyhow",
  "serde",

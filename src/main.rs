@@ -2,6 +2,7 @@ mod api;
 mod asr_keywords;
 mod cable;
 mod caption_ai;
+mod cluster;
 mod config;
 mod events;
 mod helper;

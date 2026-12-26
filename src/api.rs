@@ -90,6 +90,7 @@ pub struct AppState {
     pub ai: woom_ai::Client,
     pub usage: woom_usage::Journal,
     pub(crate) cable: Option<CableEvents>,
+    pub(crate) cluster: crate::cluster::MediaCluster,
     pub(crate) logs: ClientLogStore,
     pub(crate) media_sessions: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
     pub(crate) write_gate: Arc<Mutex<()>>,
@@ -99,9 +100,16 @@ pub struct AppState {
 impl AppState {
     pub fn new(store: Arc<Store>, bus: EventBus, cfg: Config) -> Self {
         let http = reqwest::Client::new();
-        let cable = cfg
-            .events_cable
-            .then(|| CableEvents::spawn(http.clone(), &cfg.live777_url, &cfg.live777_token));
+        let cluster =
+            crate::cluster::MediaCluster::new(http.clone(), &cfg.live777_url, &cfg.live777_token);
+        let cable = cfg.events_cable.then(|| {
+            CableEvents::spawn(
+                http.clone(),
+                &cfg.live777_url,
+                &cfg.live777_token,
+                cluster.clone(),
+            )
+        });
         let ai = woom_ai::Client::new(
             cfg.ai.clone(),
             cfg.ai_url.as_deref(),
@@ -122,6 +130,7 @@ impl AppState {
             http,
             pending_media_revocations: Arc::new(Mutex::new(HashMap::new())),
             cable,
+            cluster,
             logs: ClientLogStore::new(),
             media_sessions: Arc::new(Mutex::new(HashMap::new())),
             write_gate: Arc::new(Mutex::new(())),
@@ -292,6 +301,27 @@ pub async fn sweep(state: &AppState) {
     .await;
 }
 
+async fn room_has_activity(state: &AppState, room_id: &str) -> bool {
+    let has_sessions = state
+        .media_sessions
+        .lock()
+        .await
+        .values()
+        .any(|session| session.room_id == room_id);
+    if has_sessions {
+        return true;
+    }
+    state.store.room_state(room_id).await.is_some_and(|room| {
+        room.meeting.is_some() && room.participants.iter().any(|p| p.leave_at.is_none())
+    })
+}
+
+async fn release_inactive_room_node(state: &AppState, room_id: &str) {
+    if !room_has_activity(state, room_id).await {
+        state.cluster.release_room(room_id);
+    }
+}
+
 async fn sweep_at(state: &AppState, now: i64, presence_ttl: u64, participant_ttl: u64) {
     {
         let _guard = state.write_gate.lock().await;
@@ -309,6 +339,12 @@ async fn sweep_at(state: &AppState, now: i64, presence_ttl: u64, participant_ttl
     transcribe_minutes_sessions(state, &invalid).await;
     proxy::revoke_media_sessions(state, invalid).await;
     recorder::reconcile(state).await;
+    {
+        let _guard = state.write_gate.lock().await;
+        for room_id in state.cluster.assigned_rooms() {
+            release_inactive_room_node(state, &room_id).await;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -739,6 +775,7 @@ async fn leave_meeting(
             let sessions =
                 proxy::take_media_sessions(&state, &room_id, Some(&user.0), stream_id.as_deref())
                     .await;
+            release_inactive_room_node(&state, &room_id).await;
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
@@ -759,6 +796,7 @@ async fn end_meeting(
     match state.store.end(&room_id, &user.0).await {
         Ok(command) => {
             let sessions = proxy::take_media_sessions(&state, &room_id, None, None).await;
+            state.cluster.release_room(&room_id);
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
@@ -794,6 +832,7 @@ async fn remove_participant(
     match state.store.kick(&room_id, &user.0, &target).await {
         Ok(command) => {
             let sessions = proxy::take_media_sessions(&state, &room_id, Some(&target), None).await;
+            release_inactive_room_node(&state, &room_id).await;
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;

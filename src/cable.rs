@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
+use crate::cluster::MediaCluster;
 use crate::events::RoomEvent;
 
 /// Cable label carrying room events. Undeclared labels fall to the Live777
@@ -38,6 +39,7 @@ pub fn events_room_id(stream_id: &str) -> Option<&str> {
 }
 
 struct Job {
+    room_id: String,
     stream: String,
     data: String,
 }
@@ -55,11 +57,16 @@ impl CableEvents {
     /// Spawn the background inject worker. The task is never joined and is
     /// aborted with the runtime on shutdown; queued events may be lost, which
     /// is recoverable client-side.
-    pub fn spawn(http: reqwest::Client, live777_url: &str, live777_token: &str) -> Self {
+    pub fn spawn(
+        http: reqwest::Client,
+        live777_url: &str,
+        live777_token: &str,
+        cluster: MediaCluster,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
         let base = live777_url.trim_end_matches('/').to_string();
         let token = live777_token.to_string();
-        tokio::spawn(run(receiver, http, base, token));
+        tokio::spawn(run(receiver, http, base, token, cluster));
         Self {
             sender,
             dropped: Arc::new(AtomicU64::new(0)),
@@ -72,6 +79,7 @@ impl CableEvents {
     /// snapshot carries the full room state.
     pub fn enqueue(&self, event: &RoomEvent) {
         let job = Job {
+            room_id: event.room_id.clone(),
             stream: events_stream_id(&event.room_id),
             data: event.payload_json(),
         };
@@ -103,9 +111,10 @@ async fn run(
     http: reqwest::Client,
     base: String,
     token: String,
+    cluster: MediaCluster,
 ) {
     while let Some(job) = receiver.recv().await {
-        inject(&http, &base, &token, &job).await;
+        inject(&http, &base, &token, &cluster, &job).await;
     }
 }
 
@@ -129,7 +138,13 @@ fn inject_request(
     request
 }
 
-async fn inject(http: &reqwest::Client, base: &str, token: &str, job: &Job) {
+async fn inject(
+    http: &reqwest::Client,
+    base: &str,
+    token: &str,
+    cluster: &MediaCluster,
+    job: &Job,
+) {
     match inject_request(http, base, token, job).send().await {
         Ok(response) if response.status().is_success() => return,
         Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {}
@@ -148,11 +163,17 @@ async fn inject(http: &reqwest::Client, base: &str, token: &str, job: &Job) {
     }
     // Unknown stream: provision the per-room events stream lazily, then retry
     // the inject once. "Already exists" (409) counts as success here.
-    let mut create = http.post(format!("{base}/api/streams/{}", job.stream));
-    if !token.is_empty() {
-        create = create.bearer_auth(token);
-    }
-    match create.send().await {
+    let create_url = format!("{base}/api/streams/{}", job.stream);
+    let result = cluster
+        .send_room_pinned(&job.room_id, &create_url, |url| {
+            let mut create = http.post(url);
+            if !token.is_empty() {
+                create = create.bearer_auth(token);
+            }
+            create
+        })
+        .await;
+    match result {
         Ok(response)
             if response.status().is_success()
                 || response.status() == reqwest::StatusCode::CONFLICT => {}
