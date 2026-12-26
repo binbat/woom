@@ -8,7 +8,8 @@
 //! caches standalone `liveion` (`404`/`501`) permanently with zero ongoing
 //! overhead, pins a room's WHIP publishes and `{room_id}-events` stream creation
 //! to one healthy anchor node (`?nodes={anchor}`), and transparently rotates
-//! anchors on overflow, drain, or node failure.
+//! anchors on overflow, drain, or node failure. A missing events stream can
+//! also use the strict pinned WHEP route to let `liveion` auto-create it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -27,6 +28,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 struct EligibleNode {
     alias: String,
     pub_max: Option<u16>,
+    sub_max: Option<u16>,
 }
 
 #[derive(Debug)]
@@ -85,6 +87,7 @@ struct LivemanNode {
 #[serde(rename_all = "camelCase")]
 struct NodePolicy {
     pub_max: Option<u16>,
+    sub_max: Option<u16>,
 }
 
 fn url_with_node(base_url: &str, alias: &str) -> String {
@@ -92,6 +95,29 @@ fn url_with_node(base_url: &str, alias: &str) -> String {
         return base_url.to_string();
     };
     url.query_pairs_mut().append_pair("nodes", alias);
+    url.into()
+}
+
+fn pinned_whep_url(base_url: &str, alias: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(base_url) else {
+        return base_url.to_string();
+    };
+    let stream = url.path_segments().and_then(|mut segments| {
+        let stream = segments.next_back()?;
+        (!stream.is_empty() && segments.next_back() == Some("whep")).then(|| stream.to_string())
+    });
+    let Some(stream) = stream else {
+        return base_url.to_string();
+    };
+    let Ok(mut segments) = url.path_segments_mut() else {
+        return base_url.to_string();
+    };
+    segments
+        .pop_if_empty()
+        .pop()
+        .pop()
+        .extend(["api", "whep", alias, &stream]);
+    drop(segments);
     url.into()
 }
 
@@ -242,17 +268,23 @@ impl MediaCluster {
             .collect();
 
         let policy_futures = running_aliases.into_iter().map(|alias| async move {
-            let pub_max = self.fetch_node_pub_max(&alias).await;
-            (alias, pub_max)
+            let policy = self.fetch_node_policy(&alias).await;
+            (alias, policy)
         });
         let mut nodes: Vec<EligibleNode> = join_all(policy_futures)
             .await
             .into_iter()
-            .filter_map(|(alias, pub_max)| {
+            .filter_map(|(alias, policy)| {
+                let (pub_max, sub_max) =
+                    policy.map_or((None, None), |policy| (policy.pub_max, policy.sub_max));
                 if pub_max == Some(0) {
                     None
                 } else {
-                    Some(EligibleNode { alias, pub_max })
+                    Some(EligibleNode {
+                        alias,
+                        pub_max,
+                        sub_max,
+                    })
                 }
             })
             .collect();
@@ -264,7 +296,7 @@ impl MediaCluster {
         }
     }
 
-    async fn fetch_node_pub_max(&self, alias: &str) -> Option<u16> {
+    async fn fetch_node_policy(&self, alias: &str) -> Option<NodePolicy> {
         let url = policy_url(&self.inner.base_url, alias)?;
         let response = self
             .auth(self.inner.http.get(url).timeout(PROBE_TIMEOUT))
@@ -275,7 +307,7 @@ impl MediaCluster {
             return None;
         }
         let body = response.bytes().await.ok()?;
-        serde_json::from_slice::<NodePolicy>(&body).ok()?.pub_max
+        serde_json::from_slice::<NodePolicy>(&body).ok()
     }
 
     async fn select_room_anchor(
@@ -379,17 +411,32 @@ impl MediaCluster {
         }
     }
 
-    /// Sends a room-scoped placement request pinned to the room's anchor node
-    /// when talking to `liveman`. On `422`/`502`/`503`/`504`, rotates the room
-    /// anchor and retries once more before falling back unpinned.
-    pub async fn send_room_pinned<F>(
+    fn node_allows_subscribers(&self, alias: &str) -> bool {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("cluster state lock poisoned");
+        let Topology::Cluster { nodes, .. } = &state.topology else {
+            return true;
+        };
+        nodes
+            .iter()
+            .find(|node| node.alias == alias)
+            .is_none_or(|node| node.sub_max != Some(0))
+    }
+
+    async fn send_room_pinned_with<F, G>(
         &self,
         room_id: &str,
         base_url: &str,
-        build_request: F,
+        target_url: F,
+        build_request: G,
+        require_subscribers: bool,
     ) -> Result<reqwest::Response, reqwest::Error>
     where
-        F: Fn(&str) -> reqwest::RequestBuilder,
+        F: Fn(&str, &str) -> String,
+        G: Fn(&str) -> reqwest::RequestBuilder,
     {
         let mut excluded = HashSet::new();
         for attempt in 0..2 {
@@ -399,7 +446,10 @@ impl MediaCluster {
             else {
                 break;
             };
-            let target_url = url_with_node(base_url, &anchor);
+            if require_subscribers && !self.node_allows_subscribers(&anchor) {
+                break;
+            }
+            let target_url = target_url(base_url, &anchor);
             match build_request(&target_url).send().await {
                 Ok(response)
                     if matches!(
@@ -424,6 +474,37 @@ impl MediaCluster {
             }
         }
         build_request(base_url).send().await
+    }
+
+    /// Sends a room-scoped placement request pinned to the room's anchor node
+    /// when talking to `liveman`. On `422`/`502`/`503`/`504`, rotates the room
+    /// anchor and retries once more before falling back unpinned.
+    pub async fn send_room_pinned<F>(
+        &self,
+        room_id: &str,
+        base_url: &str,
+        build_request: F,
+    ) -> Result<reqwest::Response, reqwest::Error>
+    where
+        F: Fn(&str) -> reqwest::RequestBuilder,
+    {
+        self.send_room_pinned_with(room_id, base_url, url_with_node, build_request, false)
+            .await
+    }
+
+    /// Uses liveman's strict pinned WHEP route so liveion can auto-create a
+    /// missing events stream without publish-capacity admission.
+    pub async fn send_room_pinned_whep<F>(
+        &self,
+        room_id: &str,
+        base_url: &str,
+        build_request: F,
+    ) -> Result<reqwest::Response, reqwest::Error>
+    where
+        F: Fn(&str) -> reqwest::RequestBuilder,
+    {
+        self.send_room_pinned_with(room_id, base_url, pinned_whep_url, build_request, true)
+            .await
     }
 }
 
@@ -463,6 +544,18 @@ mod tests {
             origin: format!("http://{addr}"),
             task,
         }
+    }
+
+    #[test]
+    fn pinned_whep_urls_preserve_mount_and_query() {
+        assert_eq!(
+            pinned_whep_url("http://localhost:7777/whep/room-events", "node-a"),
+            "http://localhost:7777/api/whep/node-a/room-events"
+        );
+        assert_eq!(
+            pinned_whep_url("http://gateway/liveman/whep/room-events?x=1", "node-a"),
+            "http://gateway/liveman/api/whep/node-a/room-events?x=1"
+        );
     }
 
     #[tokio::test]

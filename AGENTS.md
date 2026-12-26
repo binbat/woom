@@ -26,8 +26,11 @@ WOOM is a self-hosted meeting service built on the
   `crates/woom-usage/Cargo.toml`, including `liveman` recorder & cable parity
   from `#567`). On `liveman`, `{roomId}-events` co-locates on the room anchor
   node and injects go through `liveman`'s cable message endpoint up to that
-  node's `sub_max`; datachannel cables still do not bridge across inter-node
-  RTP cascades. Live777
+  node's `sub_max`. Ordinary WHEP subscriptions retain native `sub_max`
+  scheduling. If an events stream is missing, WOOM retries the WHEP through
+  `liveman`'s strict pinned route so `liveion` auto-creates it without
+  `pubMax` admission; `subMax = 0` suppresses this fallback. Datachannel
+  cables still do not bridge across inter-node RTP cascades. Live777
   reaps publisher-less events streams, so WHEP subscribes ensure the stream
   exists before forwarding and the client treats 404 as retryable (only
   401/403 are terminal); the inject queue is bounded (4096) and drops new
@@ -59,9 +62,11 @@ WOOM is a self-hosted meeting service built on the
   drained nodes, pins a room's WHIP publishes and `{roomId}-events` creation
   to one anchor node via `?nodes={alias}` while stripping client-supplied
   `nodes`/`node` query params, and rotates anchors transparently on
-  `422`/`502`/`503`/`504` before falling back unpinned. WHEP, `/session/*`,
-  recording, and usage remain unpinned so `liveman` handles same-node
-  preference, cross-node cascading, and session routing natively. Room anchors
+  `422`/`502`/`503`/`504` before falling back unpinned. Ordinary WHEP,
+  `/session/*`, recording, and usage remain unpinned so `liveman` handles
+  same-node preference, cross-node cascading, and session routing natively;
+  only a missing events stream retries WHEP through the strict pinned route.
+  Room anchors
   are released on meeting end, inactive leave/kick, and `sweep`.
 - `src/config.rs` — Environment configuration. `SECRET` is required and must
   contain at least 32 bytes. Other variables: `PORT` 4000, `WOOM_BIND_IP`

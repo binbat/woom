@@ -239,8 +239,9 @@ fn same_grant(session: &MediaSession, grant: &MediaGrant) -> bool {
 /// Live777 reaps publisher-less streams, so a `{room}-events` cable stream
 /// can be gone when a subscriber arrives in the gap before the next inject
 /// recreates it. Ensure it exists before forwarding the subscribe POST
-/// upstream; a failed ensure is logged and does not block the forward
-/// (live777's WHEP 404 is then the real signal).
+/// upstream; a failed ensure is logged and does not block the forward. On a
+/// liveman cluster, a resulting WHEP 404 retries through the strict pinned
+/// route so liveion can auto-create the stream without publish admission.
 async fn ensure_events_stream(state: &AppState, room_id: &str, stream_id: &str) {
     let url = format!(
         "{}/api/streams/{stream_id}",
@@ -572,6 +573,8 @@ pub async fn forward(
     let connection = connection_headers(&headers);
     let is_delete = method == Method::DELETE;
     let is_initial = method == Method::POST && existing_session.is_none();
+    let is_initial_events =
+        is_initial && kind == "whep" && crate::cable::events_room_id(&stream_id).is_some();
     let result = if is_initial && kind == "whip" {
         state
             .cluster
@@ -587,9 +590,27 @@ pub async fn forward(
             })
             .await
     } else {
-        build_forward_request(&state, &method, &url, &headers, &connection, body)
+        build_forward_request(&state, &method, &url, &headers, &connection, body.clone())
             .send()
             .await
+    };
+    let result = match result {
+        Ok(response) if is_initial_events && response.status() == StatusCode::NOT_FOUND => {
+            state
+                .cluster
+                .send_room_pinned_whep(&grant.room_id, &url, |target_url| {
+                    build_forward_request(
+                        &state,
+                        &method,
+                        target_url,
+                        &headers,
+                        &connection,
+                        body.clone(),
+                    )
+                })
+                .await
+        }
+        result => result,
     };
 
     let response = match result {

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Mutex,
 };
 use std::time::Duration;
@@ -23,6 +23,7 @@ struct MockNode {
     alias: String,
     status: String,
     pub_max: Option<u16>,
+    sub_max: Option<u16>,
     active_pubs: usize,
 }
 
@@ -42,6 +43,9 @@ struct MockLivemanState {
     created_streams: Arc<Mutex<HashSet<String>>>,
     objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     next_id: Arc<AtomicUsize>,
+    block_next_delete: Arc<AtomicBool>,
+    delete_started: Arc<AtomicBool>,
+    delete_release: Arc<tokio::sync::Notify>,
 }
 
 impl MockLivemanState {
@@ -59,6 +63,7 @@ fn mock_liveman_router(state: MockLivemanState) -> Router {
         .route("/api/nodes/{alias}/policy", get(node_policy))
         .route("/whip/{stream}", post(whip_publish))
         .route("/whep/{stream}", post(whep_subscribe))
+        .route("/api/whep/{alias}/{stream}", post(pinned_whep_subscribe))
         .route("/session/{*rest}", any(session_op))
         .route("/api/streams/{stream}", post(create_stream))
         .route(
@@ -101,7 +106,7 @@ async fn node_policy(State(state): State<MockLivemanState>, Path(alias): Path<St
     let Some(node) = nodes.iter().find(|n| n.alias == alias) else {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     };
-    Json(json!({ "pubMax": node.pub_max, "subMax": null })).into_response()
+    Json(json!({ "pubMax": node.pub_max, "subMax": node.sub_max })).into_response()
 }
 
 async fn whip_publish(
@@ -157,6 +162,35 @@ async fn whep_subscribe(
         .lock()
         .unwrap()
         .push((stream.clone(), query.get("nodes").cloned()));
+    if stream.ends_with("-events") && !state.created_streams.lock().unwrap().contains(&stream) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    whep_created(state, stream)
+}
+
+async fn pinned_whep_subscribe(
+    State(state): State<MockLivemanState>,
+    Path((alias, stream)): Path<(String, String)>,
+) -> Response {
+    {
+        let nodes = state.nodes.lock().unwrap();
+        let Some(node) = nodes.iter().find(|node| node.alias == alias) else {
+            return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+        };
+        if node.status != "running" {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    }
+    state.created_streams.lock().unwrap().insert(stream.clone());
+    state
+        .whep_calls
+        .lock()
+        .unwrap()
+        .push((stream.clone(), Some(alias)));
+    whep_created(state, stream)
+}
+
+fn whep_created(state: MockLivemanState, stream: String) -> Response {
     let id = state.next_id.fetch_add(1, Ordering::SeqCst);
     let location = format!("/liveman/session/{stream}/whep-{id}");
     let layer_link = format!(
@@ -177,6 +211,10 @@ async fn session_op(
     method: Method,
     OriginalUri(uri): OriginalUri,
 ) -> StatusCode {
+    if method == Method::DELETE && state.block_next_delete.swap(false, Ordering::SeqCst) {
+        state.delete_started.store(true, Ordering::SeqCst);
+        state.delete_release.notified().await;
+    }
     state
         .session_calls
         .lock()
@@ -190,11 +228,25 @@ async fn create_stream(
     Path(stream): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    let requested = query.get("nodes").cloned();
     state
         .stream_creates
         .lock()
         .unwrap()
-        .push((stream.clone(), query.get("nodes").cloned()));
+        .push((stream.clone(), requested.clone()));
+    if state.created_streams.lock().unwrap().contains(&stream) {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let has_capacity = state.nodes.lock().unwrap().iter().any(|node| {
+        node.status == "running"
+            && requested.as_ref().is_none_or(|alias| alias == &node.alias)
+            && node
+                .pub_max
+                .is_none_or(|max| node.active_pubs < max as usize)
+    });
+    if !has_capacity {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     state.created_streams.lock().unwrap().insert(stream);
     StatusCode::NO_CONTENT.into_response()
 }
@@ -299,12 +351,14 @@ async fn same_room_publishers_colocate_and_distinct_rooms_spread_across_nodes() 
             alias: "node-a".into(),
             status: "running".into(),
             pub_max: Some(10),
+            sub_max: None,
             active_pubs: 0,
         },
         MockNode {
             alias: "node-b".into(),
             status: "running".into(),
             pub_max: Some(10),
+            sub_max: None,
             active_pubs: 0,
         },
     ]);
@@ -444,18 +498,21 @@ async fn anchor_overflow_drain_and_node_failure_rotate_seamlessly() {
             alias: "node-a".into(),
             status: "running".into(),
             pub_max: Some(1),
+            sub_max: None,
             active_pubs: 0,
         },
         MockNode {
             alias: "node-b".into(),
             status: "running".into(),
             pub_max: Some(5),
+            sub_max: None,
             active_pubs: 0,
         },
         MockNode {
             alias: "node-c".into(),
             status: "stopped".into(),
             pub_max: Some(5),
+            sub_max: None,
             active_pubs: 0,
         },
     ]);
@@ -550,6 +607,7 @@ async fn events_cable_and_recording_work_through_liveman_cluster() {
         alias: "node-a".into(),
         status: "running".into(),
         pub_max: Some(10),
+        sub_max: None,
         active_pubs: 0,
     }]);
     let liveman = serve(mock_liveman_router(liveman_state.clone())).await;
@@ -687,4 +745,166 @@ async fn events_cable_and_recording_work_through_liveman_cluster() {
     let ops = liveman_state.index_ops.lock().unwrap().clone();
     assert!(ops.iter().any(|op| op.starts_with("PATCH ")));
     assert!(ops.iter().any(|op| op.starts_with("DELETE ")));
+}
+
+#[tokio::test]
+async fn end_cleanup_does_not_release_reopened_room_anchor() {
+    let liveman_state = MockLivemanState::new(vec![
+        MockNode {
+            alias: "node-a".into(),
+            status: "running".into(),
+            pub_max: Some(10),
+            sub_max: None,
+            active_pubs: 0,
+        },
+        MockNode {
+            alias: "node-b".into(),
+            status: "running".into(),
+            pub_max: Some(10),
+            sub_max: None,
+            active_pubs: 0,
+        },
+    ]);
+    let liveman = serve(mock_liveman_router(liveman_state.clone())).await;
+    let (server, _state) = spawn_cluster_app(&liveman.origin, false, false).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let guest = new_user(&client, &server).await;
+    let room = new_room(&client, &server, &owner).await;
+
+    let old_stream = join(&client, &server, &room, &owner).await;
+    let old_publish = bearer(
+        client.post(format!("{}/whip/{old_stream}", server.origin)),
+        &owner,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(old_publish.status(), ReqwestStatus::CREATED);
+
+    liveman_state
+        .block_next_delete
+        .store(true, Ordering::SeqCst);
+    let end_client = client.clone();
+    let end_origin = server.origin.clone();
+    let end_room = room.clone();
+    let end_token = owner.token.clone();
+    let end_task = tokio::spawn(async move {
+        end_client
+            .post(format!("{end_origin}/room/{end_room}/end"))
+            .bearer_auth(end_token)
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !liveman_state.delete_started.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let first_new_stream = join(&client, &server, &room, &owner).await;
+    let first_new_publish = bearer(
+        client.post(format!("{}/whip/{first_new_stream}", server.origin)),
+        &owner,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(first_new_publish.status(), ReqwestStatus::CREATED);
+
+    liveman_state.delete_release.notify_one();
+    let end_response = tokio::time::timeout(Duration::from_secs(5), end_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(end_response.status(), ReqwestStatus::NO_CONTENT);
+
+    let second_new_stream = join(&client, &server, &room, &guest).await;
+    let second_new_publish = bearer(
+        client.post(format!("{}/whip/{second_new_stream}", server.origin)),
+        &guest,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(second_new_publish.status(), ReqwestStatus::CREATED);
+
+    let calls = liveman_state.whip_calls.lock().unwrap().clone();
+    let new_calls: Vec<_> = calls
+        .into_iter()
+        .filter(|(stream, _)| stream == &first_new_stream || stream == &second_new_stream)
+        .collect();
+    assert_eq!(new_calls.len(), 2);
+    assert_eq!(new_calls[0].0, first_new_stream);
+    assert_eq!(new_calls[1].0, second_new_stream);
+    assert!(new_calls[0].1.is_some());
+    assert_eq!(new_calls[0].1, new_calls[1].1);
+}
+
+async fn events_status_with_full_publish_capacity(
+    sub_max: Option<u16>,
+) -> (ReqwestStatus, Vec<(String, Option<String>)>) {
+    let liveman_state = MockLivemanState::new(vec![MockNode {
+        alias: "node-a".into(),
+        status: "running".into(),
+        pub_max: Some(1),
+        sub_max,
+        active_pubs: 0,
+    }]);
+    let liveman = serve(mock_liveman_router(liveman_state.clone())).await;
+    let (server, state) = spawn_cluster_app(&liveman.origin, true, false).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room = new_room(&client, &server, &owner).await;
+    let stream = state
+        .store
+        .join(&room, &owner.stream_id, None, None)
+        .await
+        .unwrap()
+        .value
+        .stream_id;
+
+    let publish = bearer(
+        client.post(format!("{}/whip/{stream}", server.origin)),
+        &owner,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(publish.status(), ReqwestStatus::CREATED);
+
+    let events = bearer(
+        client.post(format!("{}/whep/{room}-events", server.origin)),
+        &owner,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    let status = events.status();
+    let calls = liveman_state.whep_calls.lock().unwrap().clone();
+    (status, calls)
+}
+
+#[tokio::test]
+async fn events_whep_recovers_when_publish_capacity_is_full() {
+    let (status, calls) = events_status_with_full_publish_capacity(None).await;
+    assert_eq!(status, ReqwestStatus::CREATED);
+    let nodes: Vec<_> = calls.into_iter().map(|(_, node)| node).collect();
+    assert_eq!(nodes, vec![None, Some("node-a".into())]);
+}
+
+#[tokio::test]
+async fn events_whep_recovery_respects_subscriber_drain() {
+    let (status, calls) = events_status_with_full_publish_capacity(Some(0)).await;
+    assert_eq!(status, ReqwestStatus::NOT_FOUND);
+    let nodes: Vec<_> = calls.into_iter().map(|(_, node)| node).collect();
+    assert_eq!(nodes, vec![None, None]);
 }

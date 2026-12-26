@@ -797,12 +797,12 @@ async fn end_meeting(
     match state.store.end(&room_id, &user.0).await {
         Ok(command) => {
             let sessions = proxy::take_media_sessions(&state, &room_id, None, None).await;
+            state.cluster.release_room(&room_id);
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
             transcribe_minutes_sessions(&state, &sessions).await;
             proxy::revoke_media_sessions(&state, sessions).await;
-            state.cluster.release_room(&room_id);
             StatusCode::NO_CONTENT.into_response()
         }
         Err(error) => store_error(error),
