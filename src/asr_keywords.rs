@@ -29,7 +29,7 @@ fn parse_keywords(text: &str, transcript: &str) -> Vec<String> {
     )
 }
 
-pub(crate) fn spawn(state: AppState) {
+pub fn spawn(state: AppState) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

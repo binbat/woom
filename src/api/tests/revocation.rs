@@ -420,6 +420,7 @@ async fn lag_after_kick_and_new_meeting_returns_only_safe_end_snapshot() {
         admin_password: None,
         oidc: None,
         events_cable: false,
+        database_url: "postgresql://localhost/woom-test".into(),
         usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
     };

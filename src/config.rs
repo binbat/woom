@@ -66,6 +66,7 @@ pub struct Config {
     pub admin_password: Option<String>,
     pub oidc: Option<OidcConfig>,
     pub events_cable: bool,
+    pub database_url: String,
     pub data_file: PathBuf,
     pub usage_database: String,
 }
@@ -144,6 +145,7 @@ impl fmt::Debug for Config {
             )
             .field("oidc", &self.oidc)
             .field("events_cable", &self.events_cable)
+            .field("database_url", &"[CONFIGURED]")
             .field("data_file", &self.data_file)
             .finish()
     }
@@ -287,6 +289,7 @@ impl Config {
         }
         Ok(Self {
             usage_database,
+            database_url: env("DATABASE_URL", "postgresql://localhost/woom"),
             secret,
             port: env("PORT", "4000"),
             live777_url: lookup("LIVEMAN_URL")

@@ -79,6 +79,7 @@ fn test_config(live777_url: &str) -> Config {
         admin_password: None,
         oidc: None,
         events_cable: false,
+        database_url: "postgresql://localhost/woom-test".into(),
         usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
     }
@@ -993,6 +994,7 @@ async fn event_stream_recovers_a_full_snapshot_after_lag() {
         admin_password: None,
         oidc: None,
         events_cable: false,
+        database_url: "postgresql://localhost/woom-test".into(),
         usage_database: ":memory:".into(),
         data_file: PathBuf::from(":memory:"),
     };

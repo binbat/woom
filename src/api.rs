@@ -207,6 +207,8 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::auth::routes())
         .route("/user/", post(create_user))
         .route("/api/version", get(app_version))
+        .route("/health/live", get(|| async { StatusCode::OK }))
+        .route("/health/ready", get(health_ready))
         .route(
             "/log",
             post(client_log)
@@ -230,6 +232,7 @@ pub fn router(state: AppState) -> Router {
             get(record_playback),
         )
         .fallback(spa::handler)
+        .layer(middleware::from_fn_with_state(state.clone(), refresh_store))
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<Body>| {
                 tracing::info_span!(
@@ -240,6 +243,38 @@ pub fn router(state: AppState) -> Router {
             }),
         )
         .with_state(state)
+}
+
+async fn health_ready(State(state): State<AppState>) -> StatusCode {
+    match state.store.refresh().await {
+        Ok(()) => StatusCode::OK,
+        Err(error) => {
+            tracing::warn!("API readiness check failed: {error}");
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    }
+}
+
+async fn refresh_store(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let shared_read = [
+        "/room/",
+        "/user/",
+        "/whip/",
+        "/whep/",
+        "/session/",
+        "/caption",
+        "/api/admin",
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix));
+    if shared_read {
+        if let Err(error) = state.store.refresh().await {
+            tracing::error!("could not refresh shared room state: {error}");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
+    next.run(request).await
 }
 
 fn media_routes() -> Router<AppState> {
@@ -355,7 +390,7 @@ async fn sweep_at(state: &AppState, now: i64, presence_ttl: u64, participant_ttl
 }
 
 #[derive(Clone)]
-pub(crate) struct UserId(pub String);
+pub struct UserId(pub String);
 
 #[derive(Serialize, Deserialize)]
 struct Claims {
@@ -460,6 +495,7 @@ fn store_error(error: StoreError) -> Response {
         StoreError::InvalidData(_)
         | StoreError::Io(_)
         | StoreError::Json(_)
+        | StoreError::Database(_)
         | StoreError::Task(_) => {
             tracing::error!("store command failed: {error}");
             return self::error(StatusCode::INTERNAL_SERVER_ERROR, "storage error");
@@ -473,6 +509,9 @@ fn store_error(error: StoreError) -> Response {
 /// Both sites run under the write gate, so cable injection order matches
 /// commit order.
 fn publish_event(state: &AppState, event: RoomEvent) {
+    if state.store.is_shared() {
+        return;
+    }
     if let Some(cable) = &state.cable {
         cable.enqueue(&event);
     }

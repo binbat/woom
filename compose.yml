@@ -1,4 +1,20 @@
 services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: woom
+      POSTGRES_PASSWORD: woom
+      POSTGRES_DB: woom
+    ports:
+      - "5432:5432/tcp"
+    volumes:
+      - woom-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U woom -d woom"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
   live777:
     # Pinned live777 main merge commit after v0.10.2. Includes the cable messages
     # API, usage metering (#538/#539/#540), and independent audio/video
@@ -137,5 +153,6 @@ networks:
     name: woom
 
 volumes:
+  woom-postgres:
   woom-ai-data:
   live777-storage:

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::model::{Caption, Message, Participant, Presence};
@@ -9,13 +9,13 @@ use crate::model::{Caption, Message, Participant, Presence};
 pub const SNAPSHOT_MESSAGE_LIMIT: usize = 50;
 const EVENT_BUFFER: usize = 64;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub ai: woom_ai::Selection,
     pub ai_version: u64,
     #[serde(rename = "type")]
-    pub kind: &'static str,
+    pub kind: String,
     pub revision: u64,
     pub meeting_no: Option<String>,
     pub streams: HashMap<String, Presence>,
@@ -45,7 +45,7 @@ impl Snapshot {
         Self {
             ai: Default::default(),
             ai_version: 0,
-            kind: "snapshot",
+            kind: "snapshot".into(),
             revision,
             meeting_no: None,
             streams: HashMap::new(),
@@ -61,32 +61,34 @@ impl Snapshot {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageEvent {
     #[serde(rename = "type")]
-    pub kind: &'static str,
+    pub kind: String,
     pub revision: u64,
     pub message: Message,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionEvent {
     #[serde(rename = "type")]
-    pub kind: &'static str,
+    pub kind: String,
     pub revision: u64,
     pub caption: Caption,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
 pub enum EventPayload {
     Snapshot(Snapshot),
     Message(MessageEvent),
     Caption(CaptionEvent),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RoomEvent {
     pub room_id: String,
     pub revision: u64,
@@ -107,7 +109,7 @@ impl RoomEvent {
             room_id: room_id.to_string(),
             revision,
             payload: EventPayload::Message(MessageEvent {
-                kind: "message",
+                kind: "message".into(),
                 revision,
                 message,
             }),
@@ -119,7 +121,7 @@ impl RoomEvent {
             room_id: room_id.to_string(),
             revision,
             payload: EventPayload::Caption(CaptionEvent {
-                kind: "caption",
+                kind: "caption".into(),
                 revision,
                 caption,
             }),
