@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
+#[cfg(test)]
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -528,6 +529,7 @@ enum Change {
 
 pub struct Store {
     inner: RwLock<Inner>,
+    #[cfg(test)]
     data_file: Option<PathBuf>,
     pub(crate) postgres: Option<PgPool>,
     state_version: AtomicU64,
@@ -537,12 +539,14 @@ impl Store {
     pub fn memory() -> Self {
         Self {
             inner: RwLock::new(Inner::default()),
+            #[cfg(test)]
             data_file: None,
             postgres: None,
             state_version: AtomicU64::new(0),
         }
     }
 
+    #[cfg(test)]
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref();
         if path == Path::new(":memory:") {
@@ -621,6 +625,7 @@ impl Store {
         }
         Ok(Self {
             inner: RwLock::new(inner),
+            #[cfg(test)]
             data_file: Some(path.to_path_buf()),
             postgres: None,
             state_version: AtomicU64::new(0),
@@ -664,6 +669,7 @@ impl Store {
             .await?;
         let store = Self {
             inner: RwLock::new(Inner::default()),
+            #[cfg(test)]
             data_file: None,
             postgres: Some(pool),
             state_version: AtomicU64::new(0),
@@ -731,10 +737,15 @@ impl Store {
     }
 
     async fn persist(&self, data: Data) -> Result<(), StoreError> {
-        let Some(path) = self.data_file.clone() else {
-            return Ok(());
-        };
-        tokio::task::spawn_blocking(move || write_atomic(&path, &data)).await??;
+        #[cfg(test)]
+        {
+            let Some(path) = self.data_file.clone() else {
+                return Ok(());
+            };
+            tokio::task::spawn_blocking(move || write_atomic(&path, &data)).await??;
+        }
+        #[cfg(not(test))]
+        let _ = data;
         Ok(())
     }
 
@@ -2628,6 +2639,7 @@ impl Store {
     }
 }
 
+#[cfg(test)]
 fn sync_directory(directory: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -2640,10 +2652,12 @@ fn sync_directory(directory: &Path) -> std::io::Result<()> {
     }
 }
 
+#[cfg(test)]
 fn write_atomic(path: &Path, data: &Data) -> Result<(), StoreError> {
     write_atomic_with_sync(path, data, sync_directory)
 }
 
+#[cfg(test)]
 fn write_atomic_with_sync<F>(path: &Path, data: &Data, sync: F) -> Result<(), StoreError>
 where
     F: FnOnce(&Path) -> std::io::Result<()>,

@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use axum::{extract::OriginalUri, http::HeaderValue};
 use reqwest::{RequestBuilder, StatusCode as ReqwestStatus};
 use serde_json::{json, Value};
@@ -81,7 +79,6 @@ fn test_config(live777_url: &str) -> Config {
         events_cable: false,
         database_url: "postgresql://localhost/woom-test".into(),
         usage_database: ":memory:".into(),
-        data_file: PathBuf::from(":memory:"),
     }
 }
 
@@ -1069,7 +1066,6 @@ async fn event_stream_recovers_a_full_snapshot_after_lag() {
         events_cable: false,
         database_url: "postgresql://localhost/woom-test".into(),
         usage_database: ":memory:".into(),
-        data_file: PathBuf::from(":memory:"),
     };
     let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
     let room_id = state.store.create_room("owner").await.unwrap().room_id;

@@ -32,7 +32,7 @@ pub(crate) struct TranslationRequest {
 pub fn router(engine: Engine, token: String) -> anyhow::Result<Router> {
     anyhow::ensure!(
         token.trim().len() >= 32,
-        "WOOM_AI_TOKEN must contain at least 32 bytes"
+        "WOOM_AI_GATEWAY_TOKEN must contain at least 32 bytes"
     );
     let state = Service {
         engine,

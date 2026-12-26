@@ -16,7 +16,14 @@ pub fn init(service: &str) -> Config {
         commit = crate::version::COMMIT_HASH,
         "starting service"
     );
-    let cfg = Config::from_env().unwrap_or_else(|error| panic!("invalid configuration: {error}"));
+    let mut cfg =
+        Config::from_env().unwrap_or_else(|error| panic!("invalid configuration: {error}"));
+    if cfg.ai_url.is_none() {
+        cfg.ai_url = Some("http://localhost:6005".into());
+    }
+    if cfg.ai_token.is_none() {
+        panic!("WOOM_AI_GATEWAY_TOKEN must be configured for woom-api and woom-worker");
+    }
     tracing::info!("{cfg:?}");
     cfg
 }
@@ -40,7 +47,13 @@ pub async fn app_state(cfg: &Config) -> AppState {
             .await
             .unwrap_or_else(|error| panic!("failed to connect to PostgreSQL: {error}")),
     );
-    AppState::new(store, events::new_bus(), cfg.clone())
+    let mut local = cfg.clone();
+    local.usage_database = ":memory:".into();
+    let mut state = AppState::new(store, events::new_bus(), local);
+    state.usage = woom_usage::Journal::connect_postgres(&cfg.database_url)
+        .await
+        .unwrap_or_else(|error| panic!("failed to initialize PostgreSQL usage journal: {error}"));
+    state
 }
 
 #[cfg(test)]

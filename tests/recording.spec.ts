@@ -158,7 +158,7 @@ test.describe('AI minutes audio', () => {
   test.use({ baseURL: MINUTES_ORIGIN })
 
   let aiServer: Server
-  let woom: ChildProcess
+  let processes: ChildProcess[] = []
   let transcriptionRequests = 0
 
   test.beforeAll(async () => {
@@ -201,19 +201,41 @@ test.describe('AI minutes audio', () => {
       throw new Error('AI test server has no TCP port')
     }
     const aiUrl = `http://127.0.0.1:${address.port}/v1`
-    woom = spawn('./target/release/woom', {
-      env: {
-        ...process.env,
-        PORT: String(MINUTES_PORT),
-        LIVE777_URL: process.env.E2E_LIVE777_URL || 'http://localhost:7777',
-        SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-        DATA_FILE: ':memory:',
-        QWEN_API_BASE_URL: aiUrl,
-        MINUTES_URL: aiUrl,
-        MINUTES_MODEL: 'e2e-minutes',
-      },
-      stdio: ['ignore', 'inherit', 'inherit'],
-    })
+    const databaseUrl =
+      process.env.E2E_DATABASE_URL ||
+      'postgresql://woom:woom@localhost:5432/woom'
+    const gatewayToken = 'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a'
+    const gatewayUrl = 'http://127.0.0.1:6005'
+    const sharedEnv = {
+      ...process.env,
+      DATABASE_URL: databaseUrl,
+      LIVEMAN_URL: process.env.E2E_LIVE777_URL || 'http://localhost:7777',
+      WOOM_AI_GATEWAY_URL: gatewayUrl,
+      WOOM_AI_GATEWAY_TOKEN: gatewayToken,
+      SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+    }
+    processes = [
+      spawn('./woom-ai-gateway/target/release/woom-ai-gateway', {
+        env: {
+          ...sharedEnv,
+          QWEN_API_KEY: 'e2e-test-key',
+          QWEN_API_BASE_URL: aiUrl,
+          QWEN_TEXT_MODEL: 'e2e-minutes',
+          POST_MEETING_ASR_MODEL: 'e2e-transcription',
+          MINUTES_URL: aiUrl,
+          MINUTES_MODEL: 'e2e-minutes',
+        },
+        stdio: ['ignore', 'inherit', 'inherit'],
+      }),
+      spawn('./target/release/woom-api', {
+        env: { ...sharedEnv, PORT: String(MINUTES_PORT) },
+        stdio: ['ignore', 'inherit', 'inherit'],
+      }),
+      spawn('./target/release/woom-worker', {
+        env: { ...sharedEnv, WOOM_WORKER_PORT: '4102' },
+        stdio: ['ignore', 'inherit', 'inherit'],
+      }),
+    ]
     await expect
       .poll(
         async () => {
@@ -229,11 +251,15 @@ test.describe('AI minutes audio', () => {
   })
 
   test.afterAll(async () => {
-    if (woom?.exitCode === null && woom.signalCode === null) {
-      const exited = once(woom, 'exit')
-      woom.kill()
-      await exited
-    }
+    await Promise.all(
+      processes.map(async child => {
+        if (child.exitCode === null && child.signalCode === null) {
+          const exited = once(child, 'exit')
+          child.kill()
+          await exited
+        }
+      })
+    )
     if (aiServer?.listening) {
       aiServer.closeAllConnections()
       await new Promise<void>(resolve => aiServer.close(() => resolve()))

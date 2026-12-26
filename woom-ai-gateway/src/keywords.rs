@@ -2,6 +2,7 @@
 use crate::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sqlx_core::{query::query, row::Row};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,10 +53,69 @@ pub(crate) fn load(path: Option<&std::path::Path>) -> HashMap<String, Vocabulary
         .unwrap_or_default()
 }
 impl Engine {
-    async fn persist_vocabularies(
+    pub async fn init_database(&mut self, database_url: &str) -> Result<(), String> {
+        let pool = sqlx::PgPoolOptions::new()
+            .max_connections(8)
+            .connect(database_url)
+            .await
+            .map_err(|_| "could not connect AI vocabulary database")?;
+        query(
+            "CREATE TABLE IF NOT EXISTS woom_ai_vocabularies (
+                meeting_id TEXT PRIMARY KEY,
+                id TEXT NOT NULL,
+                words JSONB NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .map_err(|_| "could not initialize AI vocabulary database")?;
+        let rows = query("SELECT meeting_id, id, words FROM woom_ai_vocabularies")
+            .fetch_all(&pool)
+            .await
+            .map_err(|_| "could not load AI vocabularies")?;
+        let mut tables = HashMap::new();
+        for row in rows {
+            let words = serde_json::from_value(row.get("words"))
+                .map_err(|_| "invalid stored AI vocabulary")?;
+            tables.insert(
+                row.get("meeting_id"),
+                Vocabulary {
+                    id: row.get("id"),
+                    words,
+                },
+            );
+        }
+        self.vocabularies = Arc::new(Mutex::new(tables));
+        self.database = Some(pool);
+        Ok(())
+    }
+
+    async fn persist_vocabulary(
         &self,
+        meeting_id: &str,
         tables: &HashMap<String, Vocabulary>,
     ) -> Result<(), String> {
+        if let Some(pool) = &self.database {
+            if let Some(vocabulary) = tables.get(meeting_id) {
+                query(
+                    "INSERT INTO woom_ai_vocabularies (meeting_id, id, words) VALUES ($1, $2, $3)
+                     ON CONFLICT (meeting_id) DO UPDATE SET id = EXCLUDED.id, words = EXCLUDED.words",
+                )
+                .bind(meeting_id)
+                .bind(&vocabulary.id)
+                .bind(serde_json::to_value(&vocabulary.words).map_err(|_| "invalid vocabulary")?)
+                .execute(pool)
+                .await
+                .map_err(|_| "could not persist speech vocabulary")?;
+            } else {
+                query("DELETE FROM woom_ai_vocabularies WHERE meeting_id = $1")
+                    .bind(meeting_id)
+                    .execute(pool)
+                    .await
+                    .map_err(|_| "could not delete speech vocabulary")?;
+            }
+            return Ok(());
+        }
         let Some(path) = &self.cfg.vocabulary_file else {
             return Ok(());
         };
@@ -131,7 +191,7 @@ impl Engine {
             drop(tables);
             // Retry disk persistence too, if the last cloud update succeeded
             // while its registry write failed.
-            return self.persist_vocabularies(&snapshot).await;
+            return self.persist_vocabulary(&hints.meeting_id, &snapshot).await;
         }
         if hints.keywords.is_empty() && existing.is_none() {
             return Ok(());
@@ -182,7 +242,7 @@ impl Engine {
                 .or_else(|| body["output"]["vocabulary_id"].as_str().map(str::to_string))
                 .ok_or("missing vocabulary ID")?;
             tables.insert(
-                hints.meeting_id,
+                hints.meeting_id.clone(),
                 Vocabulary {
                     id,
                     words: hints.keywords,
@@ -191,7 +251,8 @@ impl Engine {
         }
         let snapshot = tables.clone();
         drop(tables);
-        self.persist_vocabularies(&snapshot).await?;
+        self.persist_vocabulary(&hints.meeting_id, &snapshot)
+            .await?;
         Ok(())
     }
 }

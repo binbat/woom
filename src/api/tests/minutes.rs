@@ -116,7 +116,6 @@ async fn spawn_app_with_providers(
         events_cable: false,
         database_url: "postgresql://localhost/woom-test".into(),
         usage_database: ":memory:".into(),
-        data_file: PathBuf::from(":memory:"),
     };
     let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
     let server = serve(router(state.clone())).await;

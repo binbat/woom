@@ -1,0 +1,257 @@
+use crate::{Page, Record};
+use anyhow::{ensure, Context as _, Result};
+use sqlx::PgPool;
+use sqlx_core::{query::query, row::Row};
+
+#[derive(Clone)]
+pub struct PostgresJournal {
+    pool: PgPool,
+    identity: std::sync::Arc<str>,
+}
+
+impl PostgresJournal {
+    pub async fn connect(database_url: &str) -> Result<Self> {
+        let pool = sqlx::PgPoolOptions::new()
+            .max_connections(8)
+            .connect(database_url)
+            .await?;
+        query(
+            "CREATE TABLE IF NOT EXISTS usage_meta (
+                id SMALLINT PRIMARY KEY CHECK (id = 1), sequence BIGINT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await?;
+        query("INSERT INTO usage_meta VALUES (1, 0) ON CONFLICT (id) DO NOTHING")
+            .execute(&pool)
+            .await?;
+        query(
+            "CREATE TABLE IF NOT EXISTS usage_records (
+                id TEXT PRIMARY KEY,
+                revision BIGINT NOT NULL,
+                sequence BIGINT NOT NULL,
+                resource TEXT NOT NULL,
+                body TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await?;
+        query("CREATE INDEX IF NOT EXISTS usage_sequence ON usage_records (sequence)")
+            .execute(&pool)
+            .await?;
+        query("CREATE INDEX IF NOT EXISTS usage_resource ON usage_records (resource)")
+            .execute(&pool)
+            .await?;
+        query("CREATE TABLE IF NOT EXISTS usage_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .execute(&pool)
+            .await?;
+        query("CREATE TABLE IF NOT EXISTS usage_cursors (source TEXT PRIMARY KEY, cursor BIGINT NOT NULL)")
+            .execute(&pool)
+            .await?;
+        query(
+            "INSERT INTO usage_state (key, value)
+             VALUES ('journal-id', md5(random()::text || clock_timestamp()::text))
+             ON CONFLICT (key) DO NOTHING",
+        )
+        .execute(&pool)
+        .await?;
+        let row = query("SELECT value FROM usage_state WHERE key = 'journal-id'")
+            .fetch_one(&pool)
+            .await?;
+        let identity: String = row.get("value");
+        Ok(Self {
+            pool,
+            identity: identity.into(),
+        })
+    }
+
+    pub async fn set_state(&self, key: &str, value: &str) -> Result<()> {
+        query(
+            "INSERT INTO usage_state (key, value) VALUES ($1, $2)
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn states(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let rows = query("SELECT key, value FROM usage_state WHERE left(key, length($1)) = $1")
+            .bind(prefix)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.get("key"), row.get("value")))
+            .collect())
+    }
+
+    pub async fn get(&self, id: &str) -> Result<Option<Record>> {
+        let row = query("SELECT body FROM usage_records WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|row| {
+            let body: String = row.get("body");
+            serde_json::from_str(&body).context("invalid stored usage")
+        })
+        .transpose()
+    }
+
+    pub async fn import_with_state(
+        &self,
+        records: Vec<Record>,
+        source_cursor: Option<(String, u64)>,
+        state: Vec<(String, String)>,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for (key, value) in state {
+            query(
+                "INSERT INTO usage_state (key, value) VALUES ($1, $2)
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            )
+            .bind(key)
+            .bind(value)
+            .execute(&mut *tx)
+            .await?;
+        }
+        for record in records {
+            ensure!(
+                !record.id.is_empty() && record.revision > 0,
+                "invalid usage record identity"
+            );
+            record.context.validate()?;
+            let revision =
+                i64::try_from(record.revision).context("usage revision exceeds range")?;
+            let old = query("SELECT revision FROM usage_records WHERE id = $1")
+                .bind(&record.id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            if old.is_some_and(|row| row.get::<i64, _>("revision") >= revision) {
+                continue;
+            }
+            let row = query(
+                "UPDATE usage_meta SET sequence = sequence + 1 WHERE id = 1 RETURNING sequence",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            let sequence: i64 = row.get("sequence");
+            query(
+                "INSERT INTO usage_records (id, revision, sequence, resource, body)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (id) DO UPDATE SET
+                    revision = EXCLUDED.revision,
+                    sequence = EXCLUDED.sequence,
+                    resource = EXCLUDED.resource,
+                    body = EXCLUDED.body",
+            )
+            .bind(&record.id)
+            .bind(revision)
+            .bind(sequence)
+            .bind(&record.context.resource_id)
+            .bind(serde_json::to_string(&record)?)
+            .execute(&mut *tx)
+            .await?;
+        }
+        if let Some((source, cursor)) = source_cursor {
+            let cursor = i64::try_from(cursor).context("usage cursor exceeds range")?;
+            query(
+                "INSERT INTO usage_cursors (source, cursor) VALUES ($1, $2)
+                 ON CONFLICT (source) DO UPDATE SET cursor = GREATEST(usage_cursors.cursor, EXCLUDED.cursor)",
+            )
+            .bind(source)
+            .bind(cursor)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn cursor(&self, source: &str) -> Result<u64> {
+        let row = query("SELECT cursor FROM usage_cursors WHERE source = $1")
+            .bind(source)
+            .fetch_optional(&self.pool)
+            .await?;
+        let value = row.map_or(0, |row| row.get::<i64, _>("cursor"));
+        u64::try_from(value).context("stored usage cursor is negative")
+    }
+
+    pub async fn page(&self, after: u64, resource: Option<String>, limit: usize) -> Result<Page> {
+        ensure!(after <= i64::MAX as u64, "invalid cursor");
+        let limit = limit.clamp(1, 1000);
+        let rows = query(
+            "SELECT sequence, body FROM usage_records
+             WHERE sequence > $1 AND ($2 IS NULL OR resource = $2)
+             ORDER BY sequence LIMIT $3",
+        )
+        .bind(after as i64)
+        .bind(resource)
+        .bind((limit + 1) as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        let more = rows.len() > limit;
+        let mut page = Page {
+            cursor: after,
+            has_more: more,
+            records: Vec::new(),
+            journal_id: self.identity.to_string(),
+            warnings: Vec::new(),
+        };
+        for row in rows.into_iter().take(limit) {
+            page.cursor = row.get::<i64, _>("sequence") as u64;
+            let body: String = row.get("body");
+            page.records.push(serde_json::from_str(&body)?);
+        }
+        Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires WOOM_TEST_DATABASE_URL"]
+    async fn postgres_journal_replays_atomically_and_pages() {
+        let url = std::env::var("WOOM_TEST_DATABASE_URL").unwrap();
+        let journal = PostgresJournal::connect(&url).await.unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let source = format!("test-{id}");
+        let record = Record {
+            id: id.clone(),
+            revision: 1,
+            context: crate::Context {
+                resource_id: "meeting".into(),
+                participant_id: "speaker".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        journal
+            .import_with_state(
+                vec![record.clone()],
+                Some((source.clone(), 7)),
+                vec![(format!("test:{id}"), "ok".into())],
+            )
+            .await
+            .unwrap();
+        journal
+            .import_with_state(vec![record], Some((source.clone(), 7)), Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(journal.get(&id).await.unwrap().unwrap().revision, 1);
+        assert_eq!(journal.cursor(&source).await.unwrap(), 7);
+        assert_eq!(
+            journal.states(&format!("test:{id}")).await.unwrap(),
+            vec![(format!("test:{id}"), "ok".into())]
+        );
+        let page = journal.page(0, Some("meeting".into()), 100).await.unwrap();
+        assert_eq!(
+            page.records.iter().filter(|record| record.id == id).count(),
+            1
+        );
+    }
+}

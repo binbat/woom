@@ -1,6 +1,5 @@
 use std::fmt;
 use std::net::IpAddr;
-use std::path::PathBuf;
 
 #[derive(Clone)]
 pub struct OidcConfig {
@@ -67,7 +66,6 @@ pub struct Config {
     pub oidc: Option<OidcConfig>,
     pub events_cable: bool,
     pub database_url: String,
-    pub data_file: PathBuf,
     pub usage_database: String,
 }
 
@@ -146,7 +144,6 @@ impl fmt::Debug for Config {
             .field("oidc", &self.oidc)
             .field("events_cable", &self.events_cable)
             .field("database_url", &"[CONFIGURED]")
-            .field("data_file", &self.data_file)
             .finish()
     }
 }
@@ -195,8 +192,11 @@ impl Config {
             woom_ai::ConfigError::MissingCaptionSttUrl => ConfigError::MissingCaptionSttUrl,
             _ => ConfigError::InvalidAiConfig,
         })?;
-        let ai_url = lookup("WOOM_AI_URL").filter(|s| !s.trim().is_empty());
-        let ai_token = lookup("WOOM_AI_TOKEN")
+        let ai_url = lookup("WOOM_AI_GATEWAY_URL")
+            .or_else(|| lookup("WOOM_AI_URL"))
+            .filter(|s| !s.trim().is_empty());
+        let ai_token = lookup("WOOM_AI_GATEWAY_TOKEN")
+            .or_else(|| lookup("WOOM_AI_TOKEN"))
             .filter(|s| !s.is_empty())
             .or_else(|| caption_token.clone());
         if let Some(url) = &ai_url {
@@ -265,25 +265,9 @@ impl Config {
                 && !value.eq_ignore_ascii_case("false")
         });
         let env = |key: &str, default: &str| lookup(key).unwrap_or_else(|| default.to_string());
-        let data_file = PathBuf::from(env("DATA_FILE", "./data/woom.json"));
-        if ai_url.is_none()
-            && ai.vocabulary_file.is_none()
-            && data_file != std::path::Path::new(":memory:")
-        {
-            ai.vocabulary_file = Some(data_file.with_extension("asr-vocabularies.json"));
-        }
         let usage_database = lookup("WOOM_USAGE_DATABASE")
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| {
-                if data_file == std::path::Path::new(":memory:") {
-                    ":memory:".into()
-                } else {
-                    data_file
-                        .with_extension("usage.sqlite")
-                        .display()
-                        .to_string()
-                }
-            });
+            .unwrap_or_else(|| ":memory:".into());
         if ai_url.is_none() && ai.usage_database.is_none() {
             ai.usage_database = Some(usage_database.clone());
         }
@@ -304,7 +288,6 @@ impl Config {
             admin_password,
             oidc,
             events_cable,
-            data_file,
         })
     }
 }
@@ -581,7 +564,6 @@ mod tests {
             ("ADMIN_PASSWORD", "admin-secret-password"),
         ])
         .unwrap();
-        assert_eq!(cfg.data_file, PathBuf::from("./data/woom.json"));
         let debug = format!("{cfg:?}");
         assert!(!debug.contains("0123456789abcdef"));
         assert!(!debug.contains("upstream-secret"));

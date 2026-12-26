@@ -17,6 +17,7 @@ pub struct Engine {
     pub http: reqwest::Client,
     pub(crate) vocabulary_updates: Arc<tokio::sync::Mutex<()>>,
     pub(crate) vocabularies: crate::keywords::Vocabularies,
+    pub(crate) database: Option<sqlx::PgPool>,
     pub(crate) correction_capacity: Arc<Semaphore>,
 }
 impl Engine {
@@ -44,6 +45,7 @@ impl Engine {
             cfg,
             http: reqwest::Client::new(),
             vocabularies: Arc::new(tokio::sync::Mutex::new(vocabularies)),
+            database: None,
             vocabulary_updates: Default::default(),
             correction_capacity: Arc::new(Semaphore::new(2)),
         }

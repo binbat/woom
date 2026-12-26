@@ -3,10 +3,10 @@
 /dist
 /static/dist
 /data
-/woom-media/target
-/woom-ai/scripts/.venv
+/woom-caption-worker/target
+/woom-ai-gateway/scripts/.venv
 /sherpa-onnx-*
-/woom-ai/scripts/sherpa-onnx-*
+/woom-ai-gateway/scripts/sherpa-onnx-*
 /.git
 /test-results
 /playwright-report
@@ -14,4 +14,4 @@
 .vscode
 node_modules
 
-/woom-ai/target
+/woom-ai-gateway/target

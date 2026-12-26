@@ -56,22 +56,47 @@ export default defineConfig({
       },
     },
     {
-      command: './target/release/woom',
+      command: './target/release/woom-api',
       url: `${woomURL}/auth/config`,
       reuseExistingServer: process.env.E2E_REUSE_SERVER === 'true',
       timeout: 30_000,
       env: {
         PORT: woomPort,
-        LIVE777_URL:
+        DATABASE_URL:
+          process.env.E2E_DATABASE_URL ||
+          'postgresql://woom:woom@localhost:5432/woom',
+        LIVEMAN_URL:
           process.env.E2E_LIVE777_URL ||
-          process.env.LIVE777_URL ||
+          process.env.LIVEMAN_URL ||
           'http://localhost:7777',
+        WOOM_AI_GATEWAY_URL: 'http://localhost:6005',
+        WOOM_AI_GATEWAY_TOKEN:
+          'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a',
         SECRET: 'e2e-oidc-9f6c2a84d17b43e0a5c98f21e6d04b7a',
         WOOM_OIDC_ISSUER: oidcURL,
         WOOM_OIDC_CLIENT_ID: 'woom',
         WOOM_OIDC_CLIENT_SECRET: 'woom-dev-oidc-secret',
         WOOM_PUBLIC_URL: woomURL,
-        DATA_FILE: ':memory:',
+      },
+    },
+    {
+      command: './target/release/woom-worker',
+      url: 'http://localhost:4002/health/ready',
+      reuseExistingServer: process.env.E2E_REUSE_SERVER === 'true',
+      timeout: 30_000,
+      env: {
+        WOOM_WORKER_PORT: '4002',
+        DATABASE_URL:
+          process.env.E2E_DATABASE_URL ||
+          'postgresql://woom:woom@localhost:5432/woom',
+        LIVEMAN_URL:
+          process.env.E2E_LIVE777_URL ||
+          process.env.LIVEMAN_URL ||
+          'http://localhost:7777',
+        WOOM_AI_GATEWAY_URL: 'http://localhost:6005',
+        WOOM_AI_GATEWAY_TOKEN:
+          'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        SECRET: 'e2e-oidc-9f6c2a84d17b43e0a5c98f21e6d04b7a',
       },
     },
   ],

@@ -21,7 +21,7 @@ use crate::speech::{self, InputEvent};
 use crate::stt::{ServerMessage, SttConnector};
 use crate::whep::WhepSubscriber;
 use crate::woom::{CaptionSegment, WoomClient};
-use crate::{Config, SpeakerKey};
+use crate::{Config, CaptionStreamKey};
 
 const WHEP_CONNECT_INITIAL: Duration = Duration::from_secs(1);
 const WHEP_CONNECT_MAX: Duration = Duration::from_secs(15);
@@ -31,7 +31,7 @@ type SleepOpt = Option<Pin<Box<Sleep>>>;
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     cfg: Arc<Config>,
-    key: SpeakerKey,
+    key: CaptionStreamKey,
     speaker_name: String,
     woom: WoomClient,
     stt: Arc<dyn SttConnector>,
@@ -52,7 +52,7 @@ pub async fn run(
 #[allow(clippy::too_many_arguments)]
 async fn run_inner(
     cfg: Arc<Config>,
-    key: SpeakerKey,
+    key: CaptionStreamKey,
     woom: WoomClient,
     stt: Arc<dyn SttConnector>,
     cancel: CancellationToken,
@@ -152,7 +152,7 @@ async fn poll_sleep(sleep_opt: &mut SleepOpt) {
 /// WHEP subscribe with exponential backoff until success or cancellation.
 async fn connect_whep_loop(
     cfg: &Config,
-    key: &SpeakerKey,
+    key: &CaptionStreamKey,
     cancel: &CancellationToken,
 ) -> Option<WhepSubscriber> {
     let stream_id = &key.stream_id;
@@ -189,7 +189,7 @@ async fn connect_whep_loop(
 #[allow(clippy::too_many_arguments)]
 async fn post_caption(
     woom: &WoomClient,
-    key: &SpeakerKey,
+    key: &CaptionStreamKey,
     segment_id: &str,
     text: &str,
     is_final: bool,

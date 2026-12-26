@@ -10,7 +10,8 @@ export default defineConfigWithVueTs(
     ignores: [
       'static/',
       'target/',
-      'woom-media/',
+      'woom-caption-worker/',
+      'woom-ai-gateway/',
       'test-results/',
       'playwright-report/',
       'blob-report/',

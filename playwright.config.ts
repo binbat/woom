@@ -60,29 +60,58 @@ export default defineConfig({
         ]
       : []),
   ],
-  webServer: {
-    // Release binary serves webapp + API + WHIP/WHEP proxy on one origin.
-    // Build it first: `npm run build && cargo build --release`
-    // (or just use `npm run test:e2e`). Live777 must be running,
-    // see tests/global-setup.ts.
-    command: './target/release/woom',
-    url: baseURL,
-    reuseExistingServer: process.env.E2E_REUSE_SERVER === 'true',
-    timeout: 30_000,
-    env: {
-      PORT: e2ePort,
-      LIVE777_URL:
-        process.env.E2E_LIVE777_URL ||
-        process.env.LIVE777_URL ||
-        'http://localhost:7777',
-      SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-      LOG_READ_TOKEN: 'e2e-log-reader-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-      CAPTION_TOKEN: 'e2e-caption-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-      ADMIN_USER: 'admin',
-      ADMIN_PASSWORD: 'e2e-admin-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-      DATA_FILE: ':memory:',
-      // opt in locally (live777 >= 0.11.0); CI's pinned live777 keeps it off
-      EVENTS_CABLE: process.env.EVENTS_CABLE ?? '',
+  webServer: [
+    {
+      // Release binaries serve webapp + API and meeting workers on one database.
+      command: './target/release/woom-api',
+      url: baseURL,
+      reuseExistingServer: process.env.E2E_REUSE_SERVER === 'true',
+      timeout: 30_000,
+      env: {
+        PORT: e2ePort,
+        DATABASE_URL:
+          process.env.E2E_DATABASE_URL ||
+          'postgresql://woom:woom@localhost:5432/woom',
+        LIVEMAN_URL:
+          process.env.E2E_LIVE777_URL ||
+          process.env.LIVEMAN_URL ||
+          'http://localhost:7777',
+        WOOM_AI_GATEWAY_URL:
+          process.env.E2E_AI_GATEWAY_URL || 'http://localhost:6005',
+        WOOM_AI_GATEWAY_TOKEN:
+          'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        LOG_READ_TOKEN: 'e2e-log-reader-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        CAPTION_TOKEN: 'e2e-caption-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        ADMIN_USER: 'admin',
+        ADMIN_PASSWORD: 'e2e-admin-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        EVENTS_CABLE: process.env.EVENTS_CABLE ?? '',
+      },
     },
-  },
+    {
+      command: './target/release/woom-worker',
+      url: 'http://localhost:4002/health/ready',
+      reuseExistingServer: process.env.E2E_REUSE_SERVER === 'true',
+      timeout: 30_000,
+      env: {
+        WOOM_WORKER_PORT: '4002',
+        DATABASE_URL:
+          process.env.E2E_DATABASE_URL ||
+          'postgresql://woom:woom@localhost:5432/woom',
+        LIVEMAN_URL:
+          process.env.E2E_LIVE777_URL ||
+          process.env.LIVEMAN_URL ||
+          'http://localhost:7777',
+        WOOM_AI_GATEWAY_URL:
+          process.env.E2E_AI_GATEWAY_URL || 'http://localhost:6005',
+        WOOM_AI_GATEWAY_TOKEN:
+          'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        CAPTION_TOKEN: 'e2e-caption-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        ADMIN_USER: 'admin',
+        ADMIN_PASSWORD: 'e2e-admin-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        EVENTS_CABLE: process.env.EVENTS_CABLE ?? '',
+      },
+    },
+  ],
 })

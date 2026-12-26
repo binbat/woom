@@ -313,7 +313,6 @@ async fn transcribe_audio_chunk(state: &AppState, ogg: &[u8]) -> Result<String, 
 mod tests {
     use super::*;
     use base64::Engine;
-    use std::path::PathBuf;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -613,7 +612,6 @@ mod tests {
             events_cable: false,
             database_url: "postgresql://localhost/woom-test".into(),
             usage_database: ":memory:".into(),
-            data_file: PathBuf::from(":memory:"),
         };
         AppState::new(Arc::new(Store::memory()), events::new_bus(), cfg)
     }
