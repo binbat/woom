@@ -310,12 +310,66 @@ impl MediaCluster {
         serde_json::from_slice::<NodePolicy>(&body).ok()
     }
 
+    fn current_healthy_subscriber_anchor(&self, room_id: &str) -> Option<String> {
+        let now = Instant::now();
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("cluster state lock poisoned");
+        state.quarantined_nodes.retain(|_, until| *until > now);
+        let Topology::Cluster { nodes, .. } = &state.topology else {
+            return None;
+        };
+        let current = state.room_anchors.get(room_id)?;
+        if state.quarantined_nodes.contains_key(current) {
+            return None;
+        }
+        nodes
+            .iter()
+            .find(|node| node.alias == *current)
+            .is_some_and(|node| node.sub_max != Some(0))
+            .then(|| current.clone())
+    }
+
+    fn restore_anchor_if_present(&self, room_id: &str, alias: Option<String>) {
+        let Some(alias) = alias else {
+            return;
+        };
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("cluster state lock poisoned");
+        let Topology::Cluster { nodes, .. } = &state.topology else {
+            return;
+        };
+        if nodes.iter().any(|node| node.alias == alias) {
+            state.room_anchors.insert(room_id.to_string(), alias);
+        }
+    }
+
+    fn can_fallback_unpinned_events(&self, excluded: &HashSet<String>) -> bool {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("cluster state lock poisoned");
+        let Topology::Cluster { nodes, .. } = &state.topology else {
+            return true;
+        };
+        nodes
+            .iter()
+            .any(|node| !excluded.contains(&node.alias) && node.sub_max != Some(0))
+    }
+
     async fn select_room_anchor(
         &self,
         room_id: &str,
         excluded: &HashSet<String>,
         force_refresh: bool,
-    ) -> Option<String> {
+        require_subscribers: bool,
+    ) -> (Option<String>, bool) {
         self.ensure_topology(force_refresh).await;
         let now = Instant::now();
         let mut state = self
@@ -326,43 +380,49 @@ impl MediaCluster {
         state.quarantined_nodes.retain(|_, until| *until > now);
 
         let Topology::Cluster { nodes, .. } = &state.topology else {
-            return None;
+            return (None, false);
         };
         if nodes.is_empty() {
             state.room_anchors.remove(room_id);
-            return None;
+            return (None, true);
         }
 
         if let Some(current) = state.room_anchors.get(room_id) {
             if !excluded.contains(current)
                 && !state.quarantined_nodes.contains_key(current)
-                && nodes.iter().any(|node| node.alias == *current)
+                && nodes
+                    .iter()
+                    .find(|node| node.alias == *current)
+                    .is_some_and(|node| !require_subscribers || node.sub_max != Some(0))
             {
-                return Some(current.clone());
+                return (Some(current.clone()), true);
             }
         }
 
+        let allows = |node: &&EligibleNode| {
+            !excluded.contains(&node.alias) && (!require_subscribers || node.sub_max != Some(0))
+        };
         let mut candidates: Vec<&EligibleNode> = nodes
             .iter()
-            .filter(|node| {
-                !excluded.contains(&node.alias)
-                    && !state.quarantined_nodes.contains_key(&node.alias)
-            })
+            .filter(|node| allows(node) && !state.quarantined_nodes.contains_key(&node.alias))
             .collect();
         if candidates.is_empty() {
-            candidates = nodes
-                .iter()
-                .filter(|node| !excluded.contains(&node.alias))
-                .collect();
+            candidates = nodes.iter().filter(allows).collect();
         }
         if candidates.is_empty() {
-            state.room_anchors.remove(room_id);
-            return None;
+            let current_missing = state
+                .room_anchors
+                .get(room_id)
+                .is_some_and(|current| !nodes.iter().any(|node| node.alias == *current));
+            if !require_subscribers || current_missing {
+                state.room_anchors.remove(room_id);
+            }
+            return (None, true);
         }
 
         let start = state.rr_cursor % candidates.len();
         let mut best_alias = None;
-        let mut best_score = (false, usize::MAX);
+        let mut best_score = (false, false, usize::MAX);
         for offset in 0..candidates.len() {
             let candidate = candidates[(start + offset) % candidates.len()];
             let load = state
@@ -372,25 +432,29 @@ impl MediaCluster {
                     other_room.as_str() != room_id && *alias == &candidate.alias
                 })
                 .count();
+            let allows_subs = candidate.sub_max != Some(0);
             let has_headroom = candidate.pub_max.is_none_or(|max| load < max as usize);
+            let score_pair = (allows_subs, has_headroom);
+            let best_pair = (best_score.0, best_score.1);
             let better = match best_alias {
                 None => true,
                 Some(_) => {
-                    (has_headroom && !best_score.0)
-                        || (has_headroom == best_score.0 && load < best_score.1)
+                    score_pair > best_pair || (score_pair == best_pair && load < best_score.2)
                 }
             };
             if better {
-                best_score = (has_headroom, load);
+                best_score = (allows_subs, has_headroom, load);
                 best_alias = Some(candidate.alias.clone());
             }
         }
         state.rr_cursor = state.rr_cursor.wrapping_add(1);
-        let chosen = best_alias?;
-        state
-            .room_anchors
-            .insert(room_id.to_string(), chosen.clone());
-        Some(chosen)
+        let chosen = best_alias;
+        if let Some(ref alias) = chosen {
+            state
+                .room_anchors
+                .insert(room_id.to_string(), alias.clone());
+        }
+        (chosen, true)
     }
 
     fn mark_node_unavailable(&self, room_id: &str, alias: &str) {
@@ -411,45 +475,27 @@ impl MediaCluster {
         }
     }
 
-    fn node_allows_subscribers(&self, alias: &str) -> bool {
-        let state = self
-            .inner
-            .state
-            .lock()
-            .expect("cluster state lock poisoned");
-        let Topology::Cluster { nodes, .. } = &state.topology else {
-            return true;
-        };
-        nodes
-            .iter()
-            .find(|node| node.alias == alias)
-            .is_none_or(|node| node.sub_max != Some(0))
-    }
-
-    async fn send_room_pinned_with<F, G>(
+    /// Sends a room-scoped placement request pinned to the room's anchor node
+    /// when talking to `liveman`. On `422`/`502`/`503`/`504`, rotates the room
+    /// anchor and retries once more before falling back unpinned.
+    pub async fn send_room_pinned<F>(
         &self,
         room_id: &str,
         base_url: &str,
-        target_url: F,
-        build_request: G,
-        require_subscribers: bool,
+        build_request: F,
     ) -> Result<reqwest::Response, reqwest::Error>
     where
-        F: Fn(&str, &str) -> String,
-        G: Fn(&str) -> reqwest::RequestBuilder,
+        F: Fn(&str) -> reqwest::RequestBuilder,
     {
         let mut excluded = HashSet::new();
         for attempt in 0..2 {
-            let Some(anchor) = self
-                .select_room_anchor(room_id, &excluded, attempt > 0)
+            let (Some(anchor), _) = self
+                .select_room_anchor(room_id, &excluded, attempt > 0, false)
                 .await
             else {
                 break;
             };
-            if require_subscribers && !self.node_allows_subscribers(&anchor) {
-                break;
-            }
-            let target_url = target_url(base_url, &anchor);
+            let target_url = url_with_node(base_url, &anchor);
             match build_request(&target_url).send().await {
                 Ok(response)
                     if matches!(
@@ -476,35 +522,129 @@ impl MediaCluster {
         build_request(base_url).send().await
     }
 
-    /// Sends a room-scoped placement request pinned to the room's anchor node
-    /// when talking to `liveman`. On `422`/`502`/`503`/`504`, rotates the room
-    /// anchor and retries once more before falling back unpinned.
-    pub async fn send_room_pinned<F>(
+    /// Provisions a `{room_id}-events` stream on a subscriber-capable node.
+    /// A `503` indicates full `pub_max` rather than an unhealthy node, so the
+    /// room's anchor is preserved for subsequent `send_room_pinned_whep`
+    /// recovery instead of quarantining healthy nodes. Returns `None` when no
+    /// subscriber-capable cluster node remains eligible.
+    pub async fn send_room_pinned_events_stream<F>(
         &self,
         room_id: &str,
         base_url: &str,
         build_request: F,
-    ) -> Result<reqwest::Response, reqwest::Error>
+    ) -> Option<Result<reqwest::Response, reqwest::Error>>
     where
         F: Fn(&str) -> reqwest::RequestBuilder,
     {
-        self.send_room_pinned_with(room_id, base_url, url_with_node, build_request, false)
-            .await
+        let mut saved_anchor = self.current_healthy_subscriber_anchor(room_id);
+        let mut excluded = HashSet::new();
+        for attempt in 0..2 {
+            let (anchor, is_cluster) = self
+                .select_room_anchor(room_id, &excluded, attempt > 0, true)
+                .await;
+            let Some(anchor) = anchor else {
+                if !is_cluster {
+                    break;
+                }
+                continue;
+            };
+            let target_url = url_with_node(base_url, &anchor);
+            match build_request(&target_url).send().await {
+                Ok(response)
+                    if matches!(
+                        response.status(),
+                        StatusCode::UNPROCESSABLE_ENTITY
+                            | StatusCode::BAD_GATEWAY
+                            | StatusCode::GATEWAY_TIMEOUT
+                    ) =>
+                {
+                    tracing::warn!(
+                        room_id,
+                        node = %anchor,
+                        status = %response.status(),
+                        "liveman node rejected events stream create; rotating room anchor"
+                    );
+                    self.mark_node_unavailable(room_id, &anchor);
+                    if saved_anchor.as_deref() == Some(anchor.as_str()) {
+                        saved_anchor = None;
+                    }
+                    excluded.insert(anchor);
+                }
+                Ok(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE => {
+                    tracing::debug!(
+                        room_id,
+                        node = %anchor,
+                        "liveman node has no publish capacity for events stream; keeping anchor"
+                    );
+                    excluded.insert(anchor);
+                }
+                Ok(response) => return Some(Ok(response)),
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        self.restore_anchor_if_present(room_id, saved_anchor);
+        if !self.can_fallback_unpinned_events(&excluded) {
+            return None;
+        }
+        Some(build_request(base_url).send().await)
     }
 
     /// Uses liveman's strict pinned WHEP route so liveion can auto-create a
-    /// missing events stream without publish-capacity admission.
+    /// missing events stream without publish-capacity admission. Returns
+    /// `None` when no subscriber-capable cluster node can be tried so callers
+    /// keep their initial unpinned `404` without sending a duplicate request.
     pub async fn send_room_pinned_whep<F>(
         &self,
         room_id: &str,
         base_url: &str,
         build_request: F,
-    ) -> Result<reqwest::Response, reqwest::Error>
+    ) -> Option<Result<reqwest::Response, reqwest::Error>>
     where
         F: Fn(&str) -> reqwest::RequestBuilder,
     {
-        self.send_room_pinned_with(room_id, base_url, pinned_whep_url, build_request, true)
-            .await
+        let mut excluded = HashSet::new();
+        for attempt in 0..2 {
+            let (anchor, is_cluster) = self
+                .select_room_anchor(room_id, &excluded, attempt > 0, true)
+                .await;
+            let Some(anchor) = anchor else {
+                if !is_cluster {
+                    return None;
+                }
+                continue;
+            };
+            let target_url = pinned_whep_url(base_url, &anchor);
+            match build_request(&target_url).send().await {
+                Ok(response)
+                    if matches!(
+                        response.status(),
+                        StatusCode::UNPROCESSABLE_ENTITY
+                            | StatusCode::BAD_GATEWAY
+                            | StatusCode::GATEWAY_TIMEOUT
+                    ) =>
+                {
+                    tracing::warn!(
+                        room_id,
+                        node = %anchor,
+                        status = %response.status(),
+                        "liveman node rejected pinned events WHEP; rotating room anchor"
+                    );
+                    self.mark_node_unavailable(room_id, &anchor);
+                    excluded.insert(anchor);
+                }
+                Ok(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE => {
+                    tracing::warn!(
+                        room_id,
+                        node = %anchor,
+                        "liveman node returned 503 for pinned events WHEP; trying another node"
+                    );
+                    excluded.insert(anchor);
+                }
+                Ok(response) => return Some(Ok(response)),
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        None
     }
 }
 
@@ -592,6 +732,15 @@ mod tests {
             assert_eq!(res.status(), StatusCode::CREATED);
         }
         assert_eq!(probes.load(Ordering::SeqCst), 1);
+        assert!(cluster
+            .send_room_pinned_whep(
+                "100-100-100",
+                &format!("{}/whep/100-100-100-events", server.origin),
+                |url| http.post(url),
+            )
+            .await
+            .is_none());
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -627,6 +776,15 @@ mod tests {
                 .unwrap();
             assert_eq!(res.status(), StatusCode::CREATED);
         }
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        assert!(cluster
+            .send_room_pinned_whep(
+                "100-100-100",
+                &format!("{}/whep/100-100-100-events", server.origin),
+                |url| http.post(url),
+            )
+            .await
+            .is_none());
         assert_eq!(probes.load(Ordering::SeqCst), 1);
     }
 

@@ -247,9 +247,9 @@ async fn ensure_events_stream(state: &AppState, room_id: &str, stream_id: &str) 
         "{}/api/streams/{stream_id}",
         state.cfg.live777_url.trim_end_matches('/')
     );
-    match state
+    let Some(result) = state
         .cluster
-        .send_room_pinned(room_id, &url, |target_url| {
+        .send_room_pinned_events_stream(room_id, &url, |target_url| {
             let mut request = state.http.post(target_url);
             if !state.cfg.live777_token.is_empty() {
                 request = request.bearer_auth(&state.cfg.live777_token);
@@ -257,7 +257,10 @@ async fn ensure_events_stream(state: &AppState, room_id: &str, stream_id: &str) 
             request
         })
         .await
-    {
+    else {
+        return;
+    };
+    match result {
         Ok(response)
             if response.status().is_success() || response.status() == StatusCode::CONFLICT => {}
         Ok(response) => tracing::warn!(
@@ -595,21 +598,20 @@ pub async fn forward(
             .await
     };
     let result = match result {
-        Ok(response) if is_initial_events && response.status() == StatusCode::NOT_FOUND => {
-            state
-                .cluster
-                .send_room_pinned_whep(&grant.room_id, &url, |target_url| {
-                    build_forward_request(
-                        &state,
-                        &method,
-                        target_url,
-                        &headers,
-                        &connection,
-                        body.clone(),
-                    )
-                })
-                .await
-        }
+        Ok(response) if is_initial_events && response.status() == StatusCode::NOT_FOUND => state
+            .cluster
+            .send_room_pinned_whep(&grant.room_id, &url, |target_url| {
+                build_forward_request(
+                    &state,
+                    &method,
+                    target_url,
+                    &headers,
+                    &connection,
+                    body.clone(),
+                )
+            })
+            .await
+            .unwrap_or(Ok(response)),
         result => result,
     };
 

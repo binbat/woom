@@ -906,5 +906,265 @@ async fn events_whep_recovery_respects_subscriber_drain() {
     let (status, calls) = events_status_with_full_publish_capacity(Some(0)).await;
     assert_eq!(status, ReqwestStatus::NOT_FOUND);
     let nodes: Vec<_> = calls.into_iter().map(|(_, node)| node).collect();
-    assert_eq!(nodes, vec![None, None]);
+    assert_eq!(nodes, vec![None]);
+}
+
+#[tokio::test]
+async fn events_whep_skips_subscriber_drained_node_and_preserves_anchor_under_cluster_full_pub_max()
+{
+    // Case A: anchored node becomes sub_max=0 while sibling node is pub_max full.
+    let liveman_a = MockLivemanState::new(vec![
+        MockNode {
+            alias: "node-a".into(),
+            status: "running".into(),
+            pub_max: Some(1),
+            sub_max: None,
+            active_pubs: 0,
+        },
+        MockNode {
+            alias: "node-b".into(),
+            status: "running".into(),
+            pub_max: Some(1),
+            sub_max: None,
+            active_pubs: 0,
+        },
+    ]);
+    let server_a = serve(mock_liveman_router(liveman_a.clone())).await;
+    let (woom_a, state_a) = spawn_cluster_app(&server_a.origin, true, false).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &woom_a).await;
+    let room = new_room(&client, &woom_a, &owner).await;
+    let stream = state_a
+        .store
+        .join(&room, &owner.stream_id, None, None)
+        .await
+        .unwrap()
+        .value
+        .stream_id;
+
+    let whip = bearer(
+        client.post(format!("{}/whip/{stream}", woom_a.origin)),
+        &owner,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(whip.status(), ReqwestStatus::CREATED);
+    assert_eq!(
+        liveman_a.whip_calls.lock().unwrap()[0].1.as_deref(),
+        Some("node-a")
+    );
+
+    {
+        let mut nodes = liveman_a.nodes.lock().unwrap();
+        nodes[0].sub_max = Some(0);
+        nodes[1].active_pubs = 1;
+    }
+    let events = bearer(
+        client.post(format!("{}/whep/{room}-events", woom_a.origin)),
+        &owner,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(events.status(), ReqwestStatus::CREATED);
+    assert_eq!(
+        liveman_a
+            .whep_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, node)| node.clone())
+            .collect::<Vec<_>>(),
+        vec![None, Some("node-b".into())]
+    );
+
+    // Case B: both nodes at pub_max full; ensure_events_stream 503s must keep room1 anchored on node-a.
+    let liveman_b = MockLivemanState::new(vec![
+        MockNode {
+            alias: "node-a".into(),
+            status: "running".into(),
+            pub_max: Some(1),
+            sub_max: None,
+            active_pubs: 0,
+        },
+        MockNode {
+            alias: "node-b".into(),
+            status: "running".into(),
+            pub_max: Some(1),
+            sub_max: None,
+            active_pubs: 0,
+        },
+    ]);
+    let server_b = serve(mock_liveman_router(liveman_b.clone())).await;
+    let (woom_b, state_b) = spawn_cluster_app(&server_b.origin, true, false).await;
+    let owner1 = new_user(&client, &woom_b).await;
+    let owner2 = new_user(&client, &woom_b).await;
+    let room1 = new_room(&client, &woom_b, &owner1).await;
+    let room2 = new_room(&client, &woom_b, &owner2).await;
+    let s1 = state_b
+        .store
+        .join(&room1, &owner1.stream_id, None, None)
+        .await
+        .unwrap()
+        .value
+        .stream_id;
+    let s2 = state_b
+        .store
+        .join(&room2, &owner2.stream_id, None, None)
+        .await
+        .unwrap()
+        .value
+        .stream_id;
+
+    assert_eq!(
+        bearer(client.post(format!("{}/whip/{s1}", woom_b.origin)), &owner1)
+            .body("offer")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        ReqwestStatus::CREATED
+    );
+    assert_eq!(
+        bearer(client.post(format!("{}/whip/{s2}", woom_b.origin)), &owner2)
+            .body("offer")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        ReqwestStatus::CREATED
+    );
+
+    let events1 = bearer(
+        client.post(format!("{}/whep/{room1}-events", woom_b.origin)),
+        &owner1,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(events1.status(), ReqwestStatus::CREATED);
+    assert_eq!(
+        liveman_b
+            .stream_creates
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, node)| node.clone())
+            .collect::<Vec<_>>(),
+        vec![Some("node-a".into()), Some("node-b".into())]
+    );
+    assert_eq!(
+        liveman_b
+            .whep_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, node)| node.clone())
+            .collect::<Vec<_>>(),
+        vec![None, Some("node-a".into())]
+    );
+}
+
+#[tokio::test]
+async fn leave_cleanup_does_not_release_rejoined_room_anchor() {
+    let liveman_state = MockLivemanState::new(vec![
+        MockNode {
+            alias: "node-a".into(),
+            status: "running".into(),
+            pub_max: Some(10),
+            sub_max: None,
+            active_pubs: 0,
+        },
+        MockNode {
+            alias: "node-b".into(),
+            status: "running".into(),
+            pub_max: Some(10),
+            sub_max: None,
+            active_pubs: 0,
+        },
+    ]);
+    let liveman = serve(mock_liveman_router(liveman_state.clone())).await;
+    let (server, _state) = spawn_cluster_app(&liveman.origin, false, false).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let guest = new_user(&client, &server).await;
+    let room = new_room(&client, &server, &owner).await;
+
+    let old_stream = join(&client, &server, &room, &owner).await;
+    let old_publish = bearer(
+        client.post(format!("{}/whip/{old_stream}", server.origin)),
+        &owner,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(old_publish.status(), ReqwestStatus::CREATED);
+
+    liveman_state
+        .block_next_delete
+        .store(true, Ordering::SeqCst);
+    let leave_client = client.clone();
+    let leave_origin = server.origin.clone();
+    let leave_room = room.clone();
+    let leave_token = owner.token.clone();
+    let leave_task = tokio::spawn(async move {
+        leave_client
+            .post(format!("{leave_origin}/room/{leave_room}/leave"))
+            .bearer_auth(leave_token)
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !liveman_state.delete_started.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let first_new_stream = join(&client, &server, &room, &owner).await;
+    let first_new_publish = bearer(
+        client.post(format!("{}/whip/{first_new_stream}", server.origin)),
+        &owner,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(first_new_publish.status(), ReqwestStatus::CREATED);
+
+    liveman_state.delete_release.notify_one();
+    let leave_response = tokio::time::timeout(Duration::from_secs(5), leave_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(leave_response.status(), ReqwestStatus::NO_CONTENT);
+
+    let second_new_stream = join(&client, &server, &room, &guest).await;
+    let second_new_publish = bearer(
+        client.post(format!("{}/whip/{second_new_stream}", server.origin)),
+        &guest,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(second_new_publish.status(), ReqwestStatus::CREATED);
+
+    let calls = liveman_state.whip_calls.lock().unwrap().clone();
+    let new_calls: Vec<_> = calls
+        .into_iter()
+        .filter(|(stream, _)| stream == &first_new_stream || stream == &second_new_stream)
+        .collect();
+    assert_eq!(new_calls.len(), 2);
+    assert_eq!(new_calls[0].0, first_new_stream);
+    assert_eq!(new_calls[1].0, second_new_stream);
+    assert!(new_calls[0].1.is_some());
+    assert_eq!(new_calls[0].1, new_calls[1].1);
 }

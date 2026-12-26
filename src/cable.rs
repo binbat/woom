@@ -164,8 +164,8 @@ async fn inject(
     // Unknown stream: provision the per-room events stream lazily, then retry
     // the inject once. "Already exists" (409) counts as success here.
     let create_url = format!("{base}/api/streams/{}", job.stream);
-    match cluster
-        .send_room_pinned(&job.room_id, &create_url, |url| {
+    let Some(result) = cluster
+        .send_room_pinned_events_stream(&job.room_id, &create_url, |url| {
             let mut create = http.post(url);
             if !token.is_empty() {
                 create = create.bearer_auth(token);
@@ -173,7 +173,10 @@ async fn inject(
             create
         })
         .await
-    {
+    else {
+        return;
+    };
+    match result {
         Ok(response)
             if response.status().is_success()
                 || response.status() == reqwest::StatusCode::CONFLICT => {}

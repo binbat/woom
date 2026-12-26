@@ -776,12 +776,12 @@ async fn leave_meeting(
             let sessions =
                 proxy::take_media_sessions(&state, &room_id, Some(&user.0), stream_id.as_deref())
                     .await;
+            release_inactive_room_anchor(&state, &room_id).await;
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
             transcribe_minutes_sessions(&state, &sessions).await;
             proxy::revoke_media_sessions(&state, sessions).await;
-            release_inactive_room_anchor(&state, &room_id).await;
             StatusCode::NO_CONTENT.into_response()
         }
         Err(error) => store_error(error),
@@ -833,12 +833,12 @@ async fn remove_participant(
     match state.store.kick(&room_id, &user.0, &target).await {
         Ok(command) => {
             let sessions = proxy::take_media_sessions(&state, &room_id, Some(&target), None).await;
+            release_inactive_room_anchor(&state, &room_id).await;
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
             transcribe_minutes_sessions(&state, &sessions).await;
             proxy::revoke_media_sessions(&state, sessions).await;
-            release_inactive_room_anchor(&state, &room_id).await;
             StatusCode::NO_CONTENT.into_response()
         }
         Err(error) => store_error(error),
