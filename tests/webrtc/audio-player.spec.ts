@@ -214,3 +214,116 @@ test('unmuting retries a rejected autoplay attempt on the same audio element', a
     audioMuted: false,
   })
 })
+
+test('page gesture unlocks rejected autoplay, cleans up listeners, and resumes browser-paused audio', async ({
+  page,
+}) => {
+  await page.route('**/__audio-player', route =>
+    route.fulfill({ contentType: 'text/html', body: '<html></html>' })
+  )
+  await page.goto('/__audio-player')
+  const result = await page.evaluate(async fixtureUrl => {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    const audioElements: HTMLAudioElement[] = []
+    const originalPlay = HTMLMediaElement.prototype.play
+    let attempts = 0
+    let rejectFirst = true
+    let useNativePlay = false
+    HTMLMediaElement.prototype.play = function () {
+      if (this instanceof HTMLAudioElement) {
+        audioElements.push(this)
+        attempts++
+        if (rejectFirst && attempts === 1) {
+          return Promise.reject(new DOMException('Blocked', 'NotAllowedError'))
+        }
+        if (useNativePlay) {
+          return originalPlay.call(this)
+        }
+      }
+      return Promise.resolve()
+    }
+    const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+    try {
+      const { mountAudioPlayer, speakerStatus } = (await import(
+        fixtureUrl
+      )) as typeof import('./audio-player-fixture')
+      speakerStatus.value = true
+
+      // Case 1: unmuted autoplay rejected -> page click unlocks once on same element
+      const player1 = mountAudioPlayer(stream, { audio: true })
+      await wait(50)
+      const firstElement = audioElements[0]
+      document.body.click()
+      await wait(30)
+      const attemptsAfterFirstClick = attempts
+      const sameElementAfterClick = audioElements.at(-1) === firstElement
+      document.body.click()
+      await wait(30)
+      const attemptsAfterSecondClick = attempts
+      player1.unmount()
+
+      // Case 2: unmounting before gesture removes window listeners
+      attempts = 0
+      const player2 = mountAudioPlayer(stream, { audio: true })
+      await wait(50)
+      player2.unmount()
+      document.body.click()
+      await wait(30)
+      const attemptsAfterUnmountClick = attempts
+
+      // Case 3: muted autoplay succeeds, remote unmutes, browser pauses -> gesture resumes
+      attempts = 0
+      audioElements.length = 0
+      rejectFirst = false
+      useNativePlay = true
+      const player3 = mountAudioPlayer(stream, { audio: false })
+      await wait(50)
+      const pausedEl = audioElements[0]
+      const initialPaused = pausedEl?.paused
+      player3.setRemoteAudio(true)
+      await wait(30)
+      pausedEl.pause()
+      await wait(30)
+      const pausedAfterUnmute = pausedEl.paused
+      const attemptsBeforeResume = attempts
+      document.body.click()
+      await wait(50)
+      const attemptsAfterResume = attempts
+      const sameElementAfterResume = audioElements.at(-1) === pausedEl
+      const pausedAfterResume = pausedEl.paused
+      const mutedAfterResume = pausedEl.muted
+      player3.unmount()
+
+      return {
+        attemptsAfterFirstClick,
+        sameElementAfterClick,
+        attemptsAfterSecondClick,
+        attemptsAfterUnmountClick,
+        initialPaused,
+        pausedAfterUnmute,
+        attemptsBeforeResume,
+        attemptsAfterResume,
+        sameElementAfterResume,
+        pausedAfterResume,
+        mutedAfterResume,
+      }
+    } finally {
+      HTMLMediaElement.prototype.play = originalPlay
+      for (const track of stream.getTracks()) track.stop()
+    }
+  }, `/@fs${process.cwd()}/tests/webrtc/audio-player-fixture.ts`)
+
+  expect(result).toEqual({
+    attemptsAfterFirstClick: 2,
+    sameElementAfterClick: true,
+    attemptsAfterSecondClick: 2,
+    attemptsAfterUnmountClick: 1,
+    initialPaused: false,
+    pausedAfterUnmute: true,
+    attemptsBeforeResume: 1,
+    attemptsAfterResume: 2,
+    sameElementAfterResume: true,
+    pausedAfterResume: false,
+    mutedAfterResume: false,
+  })
+})

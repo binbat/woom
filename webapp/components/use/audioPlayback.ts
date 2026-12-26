@@ -14,6 +14,8 @@ export interface AudioPlaybackOptions {
   localMuted?: MaybeRefOrGetter<boolean | undefined>
 }
 
+const GESTURE_EVENTS = ['click', 'keydown', 'touchend'] as const
+
 const normalizeSinkId = (deviceId: string) =>
   deviceId && deviceId !== 'none' ? deviceId : ''
 
@@ -34,12 +36,44 @@ export function useAudioPlayback(options: AudioPlaybackOptions) {
   let audioEl: HTMLAudioElement | undefined
   let boundTrack: MediaStreamTrack | undefined
   let playAttempt = 0
-  let playRejected = false
+  let needsResume = false
+  let nativePlaying = false
+  let gestureArmed = false
+
+  const onUserGesture = () => {
+    if (!audioEl || elementMuted.value) return
+    if (needsResume || (nativePlaying && audioEl.paused)) {
+      audioEl.muted = false
+      attemptPlay()
+    } else {
+      disarmGestureUnlock()
+    }
+  }
+
+  const armGestureUnlock = () => {
+    if (gestureArmed) return
+    gestureArmed = true
+    for (const eventName of GESTURE_EVENTS) {
+      window.addEventListener(eventName, onUserGesture)
+    }
+  }
+
+  const disarmGestureUnlock = () => {
+    if (!gestureArmed) return
+    gestureArmed = false
+    for (const eventName of GESTURE_EVENTS) {
+      window.removeEventListener(eventName, onUserGesture)
+    }
+  }
 
   const teardown = () => {
+    disarmGestureUnlock()
     const el = audioEl
     audioEl = undefined
     boundTrack = undefined
+    playAttempt++
+    needsResume = false
+    nativePlaying = false
     if (el) {
       el.pause()
       el.srcObject = null
@@ -51,10 +85,20 @@ export function useAudioPlayback(options: AudioPlaybackOptions) {
     const el = audioEl
     if (!el) return
     const attempt = ++playAttempt
-    playRejected = false
-    void el.play().catch(() => {
-      if (audioEl === el && playAttempt === attempt) playRejected = true
-    })
+    needsResume = false
+    nativePlaying = false
+    disarmGestureUnlock()
+    void el
+      .play()
+      .then(() => {
+        if (audioEl !== el || playAttempt !== attempt) return
+        if (!el.paused) nativePlaying = true
+      })
+      .catch(() => {
+        if (audioEl !== el || playAttempt !== attempt) return
+        needsResume = true
+        if (!elementMuted.value) armGestureUnlock()
+      })
   }
 
   watch(
@@ -67,6 +111,12 @@ export function useAudioPlayback(options: AudioPlaybackOptions) {
       if (!audioEl) {
         const el = document.createElement('audio')
         el.autoplay = true
+        el.addEventListener('pause', () => {
+          if (audioEl !== el || !el.paused || el.ended) return
+          nativePlaying = false
+          needsResume = true
+          if (!elementMuted.value) armGestureUnlock()
+        })
         audioEl = el
         if (el.setSinkId && sinkId.value) {
           void el.setSinkId(sinkId.value).catch(() => {})
@@ -85,7 +135,13 @@ export function useAudioPlayback(options: AudioPlaybackOptions) {
   watch(elementMuted, muted => {
     if (!audioEl) return
     audioEl.muted = muted
-    if (!muted && playRejected) attemptPlay()
+    if (muted) {
+      disarmGestureUnlock()
+      return
+    }
+    if (needsResume || (nativePlaying && audioEl.paused)) {
+      attemptPlay()
+    }
   })
 
   watch(sinkId, nextSink => {
