@@ -217,7 +217,10 @@ pub fn router(state: AppState) -> Router {
             "/room/{roomId}/recording/minutes",
             post(start_minutes_recording).delete(stop_minutes_recording),
         )
-        .route("/room/{roomId}/usage", get(crate::usage::meeting_usage))
+        .route(
+            "/room/{roomId}/meetings/{meetingNo}/usage",
+            get(crate::usage::meeting_usage),
+        )
         .route("/room/{roomId}/records", get(room_records))
         .route(
             "/room/{roomId}/records/{meetingNo}/playback/ticket",

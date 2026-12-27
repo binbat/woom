@@ -1,14 +1,14 @@
-//! Cost reporting only. Collection failure never interrupts a meeting.
+//! Per-meeting usage reporting. Collection failure never interrupts a meeting.
 use crate::api::{AppState, UserId};
 use axum::{
-    extract::{Extension, Path, Query, State},
+    extract::{Extension, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Duration};
-use woom_usage::{Context, Journal, Page, Summary};
+use woom_usage::{Context, Journal, MeetingUsage, Page};
 
 /// Correlation metadata is normalized inside `Meter::begin` so a stray
 /// character can never silently drop a paid attempt.
@@ -285,23 +285,21 @@ struct SourceStatus {
 #[serde(rename_all = "camelCase")]
 struct Report {
     #[serde(flatten)]
-    summary: Summary,
+    usage: MeetingUsage,
     sources: std::collections::BTreeMap<String, SourceStatus>,
+    /// Bounded reads must never be presented as exact totals.
+    records_truncated: bool,
 }
+/// Exact aggregation needs every record, but a single meeting's journal is
+/// one row per attempt rather than one row per checkpoint. Bound it anyway so
+/// a pathological meeting cannot exhaust the API replica.
+const MAX_MEETING_RECORDS: usize = 50_000;
 async fn report(s: &AppState, meeting: &str) -> Response {
-    let mut cursor = 0;
-    let mut records = Vec::new();
-    loop {
-        let page = match s.usage.page(cursor, Some(meeting.into()), 1000).await {
-            Ok(p) => p,
+    let (records, records_truncated) =
+        match s.usage.records(meeting.into(), MAX_MEETING_RECORDS).await {
+            Ok(result) => result,
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
-        cursor = page.cursor;
-        records.extend(page.records);
-        if !page.has_more {
-            break;
-        }
-    }
     let mut sources = std::collections::BTreeMap::new();
     if let Ok(states) = s.usage.states("health:").await {
         for (k, v) in states {
@@ -315,21 +313,16 @@ async fn report(s: &AppState, meeting: &str) -> Response {
         }
     }
     Json(Report {
-        summary: Summary::from_records(records),
+        usage: MeetingUsage::from_records(meeting.into(), records),
         sources,
+        records_truncated,
     })
     .into_response()
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UsageQuery {
-    meeting_no: Option<String>,
-}
 pub async fn meeting_usage(
     State(s): State<AppState>,
-    Path(room): Path<String>,
+    Path((room, meeting)): Path<(String, String)>,
     Extension(user): Extension<UserId>,
-    Query(q): Query<UsageQuery>,
 ) -> Response {
     let Some(state) = s.store.room_state(&room).await else {
         return StatusCode::NOT_FOUND.into_response();
@@ -337,28 +330,22 @@ pub async fn meeting_usage(
     if state.room.owner != user.0 {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let meeting = match q.meeting_no {
-        Some(no) => {
-            let active = state.meeting.as_ref().is_some_and(|m| m.meeting_no == no);
-            if !active
-                && s.store
-                    .record_for_minutes(&room, &no, &user.0)
-                    .await
-                    .is_err()
-            {
-                return StatusCode::NOT_FOUND.into_response();
-            }
-            no
-        }
-        None => match state.meeting {
-            Some(m) => m.meeting_no,
-            None => return StatusCode::NOT_FOUND.into_response(),
-        },
-    };
+    let active = state
+        .meeting
+        .as_ref()
+        .is_some_and(|m| m.meeting_no == meeting);
+    if !active
+        && s.store
+            .record_for_minutes(&room, &meeting, &user.0)
+            .await
+            .is_err()
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     report(&s, &meeting).await
 }
 pub async fn admin_usage(State(s): State<AppState>, Path(no): Path<String>) -> Response {
-    if s.store.record_by_meeting_no(&no).await.is_err() {
+    if !s.store.meeting_exists(&no).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     report(&s, &no).await

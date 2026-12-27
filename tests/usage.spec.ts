@@ -1,11 +1,11 @@
 import { expect, test } from '@playwright/test'
 import { createMeeting, getApiToken, joinRoom } from './helper'
 
-test('meeting owner sees model consumption units in completed history, outside the call', async ({
+test('meeting owner sees exact traffic, token, caption and ASR totals in history', async ({
   page,
 }) => {
   const roomId = await createMeeting(page)
-  await joinRoom(page, 'Cost owner')
+  await joinRoom(page, 'Usage owner')
   await expect(page.getByTestId('meeting-usage')).toHaveCount(0)
   const ended = await page.request.post(`/room/${roomId}/end`, {
     headers: { Authorization: `Bearer ${await getApiToken(page)}` },
@@ -14,82 +14,71 @@ test('meeting owner sees model consumption units in completed history, outside t
   await page.goto(`/${roomId}/records`)
   await expect(page.getByTestId('record-item')).toHaveCount(1)
   await page.getByTestId('record-expand').click()
-  await page.route(`**/room/${roomId}/usage?*`, route =>
+  await page.route(`**/room/${roomId}/meetings/*/usage`, route =>
     route.fulfill({
       json: {
-        records: [
+        meetingNo: 'meeting',
+        traffic: {
+          ingressBytes: '1024',
+          egressBytes: '2500',
+          totalBytes: '3524',
+        },
+        tokens: {
+          input: '120',
+          output: '80',
+          total: '200',
+          cachedInput: '40',
+          uncachedInput: '80',
+        },
+        realtimeCaptions: {
+          activeMs: '12345',
+          sessions: 2,
+          activeSessions: 0,
+        },
+        asr: {
+          processedAudioMs: '10500',
+          submittedAudioMs: '11000',
+        },
+        participants: [
           {
-            id: 'qwen-asr',
-            context: {
-              resourceId: 'meeting',
-              participantId: 'speaker',
-              purpose: 'camera',
-              operationId: 'op',
+            participantId: 'speaker',
+            traffic: {
+              ingressBytes: '1024',
+              egressBytes: '2500',
+              totalBytes: '3524',
             },
-            category: 'ai',
-            feature: 'realtime_asr',
-            provider: 'qwen',
-            model: 'fun-asr-realtime',
-            status: 'completed',
-            completeness: 'complete',
-            accountingBoundary: 'provider-request-usage',
-            measurements: { 'audio.input.ms': 5250 },
+            tokens: {
+              input: '0',
+              output: '0',
+              total: '0',
+              cachedInput: '0',
+              uncachedInput: '0',
+            },
+            realtimeCaptions: {
+              activeMs: '12345',
+              sessions: 2,
+              activeSessions: 0,
+            },
+            asr: {
+              processedAudioMs: '10500',
+              submittedAudioMs: '11000',
+            },
           },
+        ],
+        attempts: [
           {
-            id: 'paraformer-correction',
-            context: {
-              resourceId: 'meeting',
-              participantId: 'speaker',
-              purpose: 'caption_correction',
-              operationId: 'op-2',
-            },
-            category: 'ai',
-            feature: 'caption_correction',
-            provider: 'local',
-            model: 'paraformer-zh',
-            status: 'completed',
-            completeness: 'complete',
-            accountingBoundary: 'local-audio-duration',
-            measurements: { 'audio.input.ms': 2250 },
-          },
-          {
-            id: 'qwen-text',
-            context: {
-              resourceId: 'meeting',
-              participantId: '',
-              purpose: 'minutes',
-              operationId: 'op-3',
-            },
-            category: 'ai',
+            id: 'ai:attempt-1',
             feature: 'minutes',
             provider: 'qwen',
             model: 'qwen-plus',
             status: 'completed',
             completeness: 'complete',
-            accountingBoundary: 'provider-request-usage',
-            measurements: { 'input.tokens': 120, 'output.tokens': 80 },
-          },
-          {
-            id: 'zipformer-asr',
-            context: {
-              resourceId: 'meeting',
-              participantId: 'speaker',
-              purpose: 'realtime_asr',
-              operationId: 'op-4',
-            },
-            category: 'ai',
-            feature: 'realtime_asr',
-            provider: 'local',
-            model: 'zipformer-zh-en',
-            status: 'completed',
-            completeness: 'complete',
-            accountingBoundary: 'local-audio-duration',
-            measurements: { 'audio.input.ms': 3000 },
           },
         ],
-        standardCostNanos: { CNY: '800000000' },
-        unpricedRecords: 3,
+        recordCount: 6,
         incompleteRecords: 0,
+        observedAtMs: 1,
+        recordsTruncated: false,
         sources: {
           media: { available: true, checkedAtMs: 1 },
           ai: { available: true, checkedAtMs: 1 },
@@ -98,34 +87,48 @@ test('meeting owner sees model consumption units in completed history, outside t
     })
   )
   await page.getByTestId('usage-toggle').click()
-  await expect(
-    page.getByTestId('usage-feature').filter({ hasText: 'fun-asr-realtime' })
-  ).toContainText('5.25 s')
-  await expect(
-    page.getByTestId('usage-feature').filter({ hasText: 'paraformer-zh' })
-  ).toContainText('2.25 s')
-  await expect(
-    page.getByTestId('usage-feature').filter({ hasText: 'zipformer-zh-en' })
-  ).toContainText('3 s')
-  await expect(
-    page.getByTestId('usage-feature').filter({ hasText: 'qwen-plus' })
-  ).toContainText('120 tokens')
-  await expect(
-    page.getByTestId('usage-feature').filter({ hasText: 'qwen-plus' })
-  ).toContainText('80 tokens')
-  await expect(page.getByTestId('usage-total')).toHaveCount(0)
-  await expect(
-    page.getByTestId('usage-feature').filter({ hasText: 'Live captions' })
-  ).toHaveCount(2)
+  await expect(page.getByTestId('usage-traffic')).toContainText('3,524 B')
+  await expect(page.getByTestId('usage-traffic')).toContainText('1,024 B')
+  await expect(page.getByTestId('usage-traffic')).toContainText('2,500 B')
+  await expect(page.getByTestId('usage-tokens')).toContainText('200 tokens')
+  await expect(page.getByTestId('usage-tokens')).toContainText('120 tokens')
+  await expect(page.getByTestId('usage-tokens')).toContainText('80 tokens')
+  await expect(page.getByTestId('usage-tokens')).toContainText('40 tokens')
+  await expect(page.getByTestId('usage-realtime-captions')).toContainText(
+    '12.345 s'
+  )
+  await expect(page.getByTestId('usage-realtime-captions')).toContainText(
+    'Caption sessions: 2'
+  )
+  await expect(page.getByTestId('usage-asr')).toContainText('10.5 s')
+  await expect(page.getByTestId('usage-asr')).toContainText('11 s')
   await expect(page.getByTestId('usage-incomplete')).toHaveCount(0)
   await page.getByTestId('usage-participants').locator('summary').click()
-  await expect(
-    page.getByTestId('usage-participant-row').filter({ hasText: 'speaker' })
-  ).toContainText('10.5 s')
+  const participant = page
+    .getByTestId('usage-participant-row')
+    .filter({ hasText: 'speaker' })
+  await expect(participant).toContainText('3,524 B')
+  await expect(participant).toContainText('12.345 s')
+  await expect(participant).toContainText('10.5 s')
   await page.getByTestId('usage-audit-toggle').click()
-  const realtimeRecord = page
-    .getByTestId('usage-record')
-    .filter({ hasText: 'fun-asr-realtime' })
-  await realtimeRecord.getByTestId('usage-record-toggle').click()
-  await expect(realtimeRecord).toContainText('fun-asr-realtime')
+  const attempt = page.getByTestId('usage-attempt')
+  await expect(attempt).toContainText('qwen-plus')
+  await expect(attempt).toContainText('Meeting minutes')
+  await expect(attempt).toContainText('Completed · Complete')
+  await expect(page.getByTestId('usage-audit-limit')).toContainText(
+    'first 1 attempts'
+  )
+  await page.evaluate(() => {
+    const settings = JSON.parse(localStorage.getItem('setting-storage') || '{}')
+    localStorage.setItem(
+      'setting-storage',
+      JSON.stringify({ ...settings, language: 'zh-CN' })
+    )
+  })
+  await page.reload()
+  await page.getByTestId('record-expand').click()
+  await page.getByTestId('usage-toggle').click()
+  await page.getByTestId('usage-audit-toggle').click()
+  await expect(attempt).toContainText('会议纪要')
+  await expect(attempt).toContainText('已完成 · 完整')
 })

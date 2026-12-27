@@ -187,7 +187,7 @@ starts real API, worker and AI processes. Set `E2E_KEEP_DATABASE=true` to retain
 the database or `E2E_EVENTS_CABLE=true` to test cable transport.
 
 See [AGENTS.md](./AGENTS.md) for development conventions and
-[docs/usage-costs.md](./docs/usage-costs.md) for metering.
+[docs/usage.md](./docs/usage.md) for per-meeting metering.
 
 ## Security notes
 

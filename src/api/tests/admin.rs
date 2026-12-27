@@ -229,6 +229,16 @@ async fn admin_lists_views_and_deletes_records() {
         .await
         .unwrap();
     assert_eq!(detail.status(), ReqwestStatus::NOT_FOUND);
+    let usage = client
+        .get(format!(
+            "{}/api/admin/records/{}/usage",
+            server.origin, meeting.meeting_no
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(usage.status(), ReqwestStatus::NOT_FOUND);
     let deleted_again = client
         .delete(format!(
             "{}/api/admin/records/{}",
@@ -357,4 +367,35 @@ async fn admin_generates_minutes_for_any_record() {
         .await
         .unwrap();
     assert_eq!(response.status(), ReqwestStatus::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn admin_usage_reports_an_active_meeting() {
+    let client = reqwest::Client::new();
+    let (server, state) = spawn_admin_app(None).await;
+    let owner = new_user(&client, &server).await;
+    let room = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room, &owner).await;
+    let meeting_no = state
+        .store
+        .room_state(&room)
+        .await
+        .unwrap()
+        .meeting
+        .unwrap()
+        .meeting_no;
+    let token = admin_login_token(&client, &server).await;
+    let response = client
+        .get(format!(
+            "{}/api/admin/records/{meeting_no}/usage",
+            server.origin
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::OK);
+    let report: Value = response.json().await.unwrap();
+    assert_eq!(report["meetingNo"], meeting_no);
+    assert_eq!(report["recordsTruncated"], false);
 }

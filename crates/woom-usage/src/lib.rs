@@ -11,9 +11,14 @@ use std::{
 };
 
 mod journal;
+mod meeting;
 mod postgres_journal;
 mod sqlite_journal;
 pub use journal::Journal;
+pub use meeting::{
+    AsrUsage, AttemptUsage, CaptionUsage, MeetingUsage, ParticipantUsage, TokenUsage, TrafficUsage,
+    UsageTotals,
+};
 
 pub const CONTEXT_HEADER: &str = "x-live777-usage";
 
@@ -370,6 +375,7 @@ impl Meter {
             rates: self.rates.clone(),
             healthy: self.healthy.clone(),
             finished: false,
+            detached_checkpoint: None,
         })
     }
 }
@@ -379,6 +385,7 @@ pub struct Attempt {
     rates: Arc<Vec<Rate>>,
     finished: bool,
     healthy: Arc<AtomicBool>,
+    detached_checkpoint: Option<tokio::task::JoinHandle<()>>,
 }
 impl Attempt {
     pub async fn checkpoint(&mut self) -> Result<()> {
@@ -390,7 +397,39 @@ impl Attempt {
             .await
             .inspect_err(|_| self.healthy.store(false, Ordering::Relaxed))
     }
+    /// Persist a checkpoint without awaiting the journal write on the caller's
+    /// hot path. At most one detached write runs per attempt. A busy write
+    /// coalesces intermediate checkpoints. `finish` drains the detached write
+    /// before persisting the final state, and revision guards reject stale writes.
+    pub fn checkpoint_detached(&mut self) {
+        if self
+            .detached_checkpoint
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        self.detached_checkpoint.take();
+        self.record.revision += 1;
+        self.record.observed_at_ms = now_ms();
+        self.record.price();
+        let record = self.record.clone();
+        let journal = self.journal.clone();
+        let healthy = self.healthy.clone();
+        self.detached_checkpoint = Some(runtime.spawn(async move {
+            if journal.import(vec![record], None).await.is_err() {
+                healthy.store(false, Ordering::Relaxed);
+                tracing::error!("usage checkpoint persistence failed; attempt remains incomplete");
+            }
+        }));
+    }
     pub async fn finish(mut self, status: &str) -> Result<()> {
+        if let Some(checkpoint) = self.detached_checkpoint.take() {
+            let _ = checkpoint.await;
+        }
         self.record.status = status.into();
         self.record.ended_at_ms = Some(now_ms());
         self.checkpoint().await?;
@@ -459,10 +498,9 @@ impl Attempt {
                 .measurements
                 .insert("output.reasoning.tokens".into(), reasoning);
         }
-        if let Some(ms) = payload["duration_ms"]
-            .as_u64()
-            .or_else(|| usage["seconds"].as_u64().and_then(|s| s.checked_mul(1000)))
-            .or_else(|| usage["duration"].as_u64().and_then(|s| s.checked_mul(1000)))
+        if let Some(ms) = duration_value(&payload["duration_ms"], 1)
+            .or_else(|| duration_value(&usage["seconds"], 1000))
+            .or_else(|| duration_value(&usage["duration"], 1000))
         {
             self.record
                 .measurements
@@ -470,11 +508,35 @@ impl Attempt {
                 .and_modify(|previous| *previous = (*previous).max(ms))
                 .or_insert(ms);
         }
-        if !self.record.measurements.is_empty() {
+        if [
+            "input.tokens",
+            "input.cached.tokens",
+            "input.uncached.tokens",
+            "input.audio.tokens",
+            "input.text.tokens",
+            "output.tokens",
+            "output.reasoning.tokens",
+            "audio.input.ms",
+        ]
+        .iter()
+        .any(|metric| self.record.measurements.contains_key(*metric))
+        {
             self.record.completeness = "complete".into();
         }
     }
 }
+fn duration_value(value: &serde_json::Value, unit_ms: u64) -> Option<u64> {
+    if let Some(value) = value.as_u64() {
+        return value.checked_mul(unit_ms);
+    }
+    let value = value.as_f64()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let milliseconds = (value * unit_ms as f64).round();
+    (milliseconds <= u64::MAX as f64).then_some(milliseconds as u64)
+}
+
 impl Drop for Attempt {
     fn drop(&mut self) {
         if self.finished {
@@ -502,48 +564,6 @@ fn tracing_fallback() {
     tracing::error!("usage persistence failed; latest attempt remains incomplete");
 }
 
-#[derive(Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Summary {
-    pub records: Vec<Record>,
-    /// Currency → decimal integer billionths. Never sum different currencies.
-    pub standard_cost_nanos: BTreeMap<String, String>,
-    pub unpriced_records: usize,
-    pub incomplete_records: usize,
-}
-impl Summary {
-    pub fn from_records(records: Vec<Record>) -> Self {
-        let mut totals = BTreeMap::<String, u128>::new();
-        let mut summary = Self::default();
-        for r in &records {
-            if r.cost_status == "not_applicable" {
-                continue;
-            }
-            if r.cost_status == "unpriced" {
-                summary.unpriced_records += 1;
-            }
-            if r.completeness != "complete" || r.cost_status == "incomplete" {
-                summary.incomplete_records += 1;
-            }
-            for line in &r.costs {
-                if let Ok(amount) = line.amount_nanos.parse::<u128>() {
-                    let total = totals.entry(line.rate.currency.clone()).or_default();
-                    if let Some(sum) = total.checked_add(amount) {
-                        *total = sum;
-                    } else {
-                        summary.incomplete_records += 1;
-                    }
-                }
-            }
-        }
-        summary.standard_cost_nanos = totals
-            .into_iter()
-            .map(|(k, v)| (k, v.to_string()))
-            .collect();
-        summary.records = records;
-        summary
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -576,6 +596,120 @@ mod tests {
         }
         panic!("cancelled attempt was not retained");
     }
+    #[tokio::test]
+    async fn detached_checkpoint_keeps_revisions_monotonic() {
+        let meter = Meter::open(":memory:", None).unwrap();
+        let mut attempt = meter
+            .begin(
+                Context {
+                    resource_id: "meeting".into(),
+                    ..Default::default()
+                },
+                "realtime_asr",
+                "qwen",
+                "m",
+            )
+            .await
+            .unwrap();
+        attempt
+            .record
+            .measurements
+            .insert("caption.active.ms".into(), 100);
+        attempt.checkpoint_detached();
+        assert_eq!(attempt.record.revision, 2);
+        let id = attempt.record.id.clone();
+        attempt.finish("completed").await.unwrap();
+        let stored = meter.journal.get(&id).await.unwrap().unwrap();
+        assert_eq!(stored.revision, 3);
+        assert_eq!(stored.measurements["caption.active.ms"], 100);
+    }
+
+    #[tokio::test]
+    async fn busy_detached_checkpoint_coalesces_without_spawning_more_work() {
+        let meter = Meter::open(":memory:", None).unwrap();
+        let mut attempt = meter
+            .begin(Default::default(), "realtime_asr", "qwen", "m")
+            .await
+            .unwrap();
+        attempt.detached_checkpoint = Some(tokio::spawn(std::future::pending()));
+        attempt.checkpoint_detached();
+        assert_eq!(attempt.record.revision, 1);
+        attempt.detached_checkpoint.take().unwrap().abort();
+        let id = attempt.record.id.clone();
+        attempt.finish("completed").await.unwrap();
+        let stored = meter.journal.get(&id).await.unwrap().unwrap();
+        assert_eq!(stored.revision, 2);
+    }
+
+    #[tokio::test]
+    async fn finish_waits_for_the_detached_checkpoint() {
+        let meter = Meter::open(":memory:", None).unwrap();
+        let mut attempt = meter
+            .begin(Default::default(), "realtime_asr", "qwen", "m")
+            .await
+            .unwrap();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        attempt.detached_checkpoint = Some(tokio::spawn(async move {
+            started_tx.send(()).unwrap();
+            let _ = release_rx.await;
+        }));
+        started_rx.await.unwrap();
+        attempt
+            .record
+            .measurements
+            .insert("caption.active.ms".into(), 250);
+        let id = attempt.record.id.clone();
+        let finish = tokio::spawn(async move { attempt.finish("completed").await });
+        tokio::task::yield_now().await;
+        assert!(!finish.is_finished());
+        release_tx.send(()).unwrap();
+        finish.await.unwrap().unwrap();
+        let stored = meter.journal.get(&id).await.unwrap().unwrap();
+        assert_eq!(stored.revision, 2);
+        assert_eq!(stored.status, "completed");
+        assert_eq!(stored.measurements["caption.active.ms"], 250);
+    }
+
+    #[tokio::test]
+    async fn internal_caption_metrics_do_not_complete_empty_provider_usage() {
+        let meter = Meter::open(":memory:", None).unwrap();
+        let mut attempt = meter
+            .begin(
+                Context {
+                    resource_id: "meeting".into(),
+                    ..Default::default()
+                },
+                "realtime_asr",
+                "qwen",
+                "m",
+            )
+            .await
+            .unwrap();
+        attempt
+            .record
+            .measurements
+            .insert("caption.active.ms".into(), 100);
+        attempt
+            .record
+            .measurements
+            .insert("audio.submitted.ms".into(), 100);
+        attempt.response(&serde_json::json!({"usage": {}}), None);
+        assert_eq!(attempt.record.completeness, "pending");
+        attempt.response(&serde_json::json!({"usage": {"seconds": 2.5}}), None);
+        assert_eq!(attempt.record.completeness, "complete");
+        assert_eq!(attempt.record.measurements["audio.input.ms"], 2500);
+        attempt.finish("completed").await.unwrap();
+    }
+
+    #[test]
+    fn fractional_provider_durations_retain_millisecond_precision() {
+        assert_eq!(duration_value(&serde_json::json!(5.25), 1000), Some(5250));
+        assert_eq!(duration_value(&serde_json::json!(0.0005), 1000), Some(1));
+        assert_eq!(duration_value(&serde_json::json!(7), 1000), Some(7000));
+        assert_eq!(duration_value(&serde_json::json!(-1), 1000), None);
+    }
+
     #[test]
     fn correlation_metadata_is_normalized_instead_of_dropped() {
         let mut context = Context {

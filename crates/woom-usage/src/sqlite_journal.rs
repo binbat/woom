@@ -191,6 +191,28 @@ impl SqliteJournal {
         .await
     }
 
+    pub async fn records(&self, resource: String, limit: usize) -> Result<(Vec<Record>, bool)> {
+        let limit = limit.clamp(1, 100_000);
+        self.run(move |db| {
+            let mut statement = db.prepare(
+                "SELECT body FROM usage_records WHERE resource=?1 ORDER BY sequence LIMIT ?2",
+            )?;
+            let rows = statement
+                .query_map(params![resource, (limit + 1) as i64], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let truncated = rows.len() > limit;
+            let records = rows
+                .into_iter()
+                .take(limit)
+                .map(|body| serde_json::from_str(&body).context("invalid stored usage"))
+                .collect::<Result<Vec<_>>>()?;
+            Ok((records, truncated))
+        })
+        .await
+    }
+
     pub async fn page(&self, after: u64, resource: Option<String>, limit: usize) -> Result<Page> {
         ensure!(after <= i64::MAX as u64, "invalid cursor");
         let limit = limit.clamp(1, 1000);

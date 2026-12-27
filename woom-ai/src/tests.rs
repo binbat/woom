@@ -970,6 +970,18 @@ async fn utterance_switch_preserves_old_session_and_disables_new_corrections() {
     let page = base.usage_page(0).await.unwrap();
     assert_eq!(page.records.len(), 3);
     assert!(page.records.iter().all(|r| r.provider == "local"));
+    let realtime: Vec<_> = page
+        .records
+        .iter()
+        .filter(|record| record.feature == "realtime_asr")
+        .collect();
+    assert_eq!(realtime.len(), 2);
+    assert!(realtime.iter().all(|record| {
+        record.measurements.contains_key("caption.active.ms")
+            && record.measurements["audio.submitted.ms"] > 0
+            && record.measurements["audio.input.ms"] == record.measurements["audio.submitted.ms"]
+            && record.ended_at_ms >= Some(record.started_at_ms)
+    }));
     assert!(page
         .records
         .iter()

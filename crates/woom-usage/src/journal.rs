@@ -85,4 +85,14 @@ impl Journal {
             Self::Postgres(journal) => journal.page(after, resource, limit).await,
         }
     }
+
+    /// Current records for one meeting, bounded by `limit`. The boolean is
+    /// true when more rows exist, so a caller can flag a truncated report
+    /// instead of presenting partial totals as exact.
+    pub async fn records(&self, resource: String, limit: usize) -> Result<(Vec<Record>, bool)> {
+        match self {
+            Self::Sqlite(journal) => journal.records(resource, limit).await,
+            Self::Postgres(journal) => journal.records(resource, limit).await,
+        }
+    }
 }

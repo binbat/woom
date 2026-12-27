@@ -445,7 +445,7 @@ async fn upstream(headers: HeaderMap, OriginalUri(uri): OriginalUri) -> Response
     };
     let location =
         HeaderValue::from_str(&format!("http://upstream.invalid{}", uri.path())).unwrap();
-    (
+    let mut response = (
         StatusCode::CREATED,
         [(header::LOCATION, location)],
         Json(json!({
@@ -454,7 +454,18 @@ async fn upstream(headers: HeaderMap, OriginalUri(uri): OriginalUri) -> Response
             "endToEnd": value(header::HeaderName::from_static("x-end-to-end")),
         })),
     )
-        .into_response()
+        .into_response();
+    response.headers_mut().append(
+        header::LINK,
+        HeaderValue::from_static("<stun:stun.example.com>; rel=\"ice-server\""),
+    );
+    response.headers_mut().append(
+        header::LINK,
+        HeaderValue::from_static(
+            "<turn:turn.example.com>; rel=\"ice-server\"; username=\"u\"; credential=\"p\"",
+        ),
+    );
+    response
 }
 
 #[tokio::test]
@@ -482,6 +493,19 @@ async fn media_proxy_authorizes_nested_routes_and_preserves_headers() {
     .await
     .unwrap();
     assert_eq!(response.status(), ReqwestStatus::CREATED);
+    let links: Vec<_> = response
+        .headers()
+        .get_all(header::LINK)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(
+        links,
+        [
+            "<stun:stun.example.com>; rel=\"ice-server\"",
+            "<turn:turn.example.com>; rel=\"ice-server\"; username=\"u\"; credential=\"p\""
+        ]
+    );
     assert_eq!(
         response.headers()[header::LOCATION.as_str()],
         format!("/whip/{}/session", owner_stream)
