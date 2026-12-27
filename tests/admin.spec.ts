@@ -16,6 +16,27 @@ import {
 
 const CAPTION_TOKEN = 'e2e-caption-9f6c2a84d17b43e0a5c98f21e6d04b7a'
 
+const emptyUsageReport = {
+  meetingNo: 'meeting',
+  traffic: { ingressBytes: '0', egressBytes: '0', totalBytes: '0' },
+  tokens: {
+    input: '0',
+    output: '0',
+    total: '0',
+    cachedInput: '0',
+    uncachedInput: '0',
+  },
+  realtimeCaptions: { activeMs: '0', sessions: 0, activeSessions: 0 },
+  asr: { processedAudioMs: '0', submittedAudioMs: '0' },
+  participants: [],
+  attempts: [],
+  recordCount: 0,
+  incompleteRecords: 0,
+  observedAtMs: 1,
+  recordsTruncated: false,
+  sources: {},
+}
+
 // Seed one archived meeting (caption + chat) through the API and return its
 // room id; uses a throwaway page only for the standard join flow
 async function seedRecord(
@@ -74,6 +95,11 @@ test('admin lists, inspects, replays and deletes meeting records', async ({
   request,
 }) => {
   const roomId = await seedRecord(page, request)
+  let usageRequests = 0
+  await page.route('**/api/admin/records/*/usage', route => {
+    usageRequests += 1
+    return route.fulfill({ json: emptyUsageReport })
+  })
   await adminSignIn(page)
 
   const item = page.getByTestId('admin-record-item')
@@ -83,14 +109,32 @@ test('admin lists, inspects, replays and deletes meeting records', async ({
   await page.getByTestId('admin-record-expand').click()
   const transcript = page.getByTestId('admin-transcript')
   await expect(transcript).toContainText('admin console transcript')
+  expect(usageRequests).toBe(0)
+
+  await page.getByTestId('admin-tab-usage').click()
+  await expect(page.getByTestId('admin-tab-usage')).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await expect(page.getByTestId('meeting-usage')).toBeVisible()
+  await expect(page.getByTestId('usage-empty')).toBeVisible()
+  await expect(page.getByTestId('usage-toggle')).toHaveCount(0)
+  await expect(transcript).toHaveCount(0)
+  expect(usageRequests).toBe(1)
 
   await page.getByTestId('admin-tab-chat').click()
   await expect(page.getByTestId('admin-chat')).toContainText(
     'admin console chat'
   )
+  await expect(page.getByTestId('meeting-usage')).toHaveCount(0)
 
-  await page.getByTestId('admin-tab-replay').click()
+  await page.getByTestId('admin-tab-chat').press('End')
+  await expect(page.getByTestId('admin-tab-replay')).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
   await expect(page.getByTestId('admin-replay')).toBeVisible()
+  await expect(page.getByTestId('meeting-usage')).toHaveCount(0)
   await expect(page.getByTestId('replay-entry')).toHaveCount(2)
 
   // no text provider in the e2e environment: the action reports "not enabled"

@@ -3,12 +3,17 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { getMeetingUsage, type UsageReport } from '../lib/api'
 import { errorText, type MessageKey, t } from '../lib/i18n'
 
-const props = defineProps<{
-  roomId: string
-  meetingNo: string
-  admin?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    roomId: string
+    meetingNo: string
+    admin?: boolean
+    collapsible?: boolean
+  }>(),
+  { collapsible: true }
+)
 const opened = ref(false)
+const active = computed(() => props.collapsible === false || opened.value)
 const report = ref<UsageReport | null>(null)
 const error = ref<unknown>('')
 const auditOpened = ref(false)
@@ -128,7 +133,7 @@ async function load(version: number) {
     if (version !== generation) return
     error.value = e
   }
-  if (version !== generation || !opened.value) return
+  if (version !== generation || !active.value) return
   rounds += 1
   const slow =
     rounds >= FAST_POLL_ROUNDS || document.visibilityState === 'hidden'
@@ -144,16 +149,22 @@ const refresh = () => {
   void load(generation)
 }
 watch(
-  () => [opened.value, props.roomId, props.meetingNo, props.admin] as const,
+  () => [active.value, props.roomId, props.meetingNo, props.admin] as const,
   () => {
     generation++
     clearTimeout(timer)
     rounds = 0
     report.value = null
     error.value = ''
-    if (opened.value) void load(generation)
-  }
+    if (active.value) void load(generation)
+  },
+  { immediate: true }
 )
+const updateOpened = (event: Event) => {
+  if (props.collapsible !== false) {
+    opened.value = (event.target as HTMLDetailsElement).open
+  }
+}
 onUnmounted(() => {
   generation++
   clearTimeout(timer)
@@ -161,8 +172,14 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <details class="rounded-xl bg-control px-3 py-2 text-sm" data-testid="meeting-usage" @toggle="opened = ($event.target as HTMLDetailsElement).open">
-    <summary class="cursor-pointer font-medium text-foreground" data-testid="usage-toggle">{{ t('usage_title') }}</summary>
+  <component
+    :is="collapsible === false ? 'section' : 'details'"
+    class="rounded-xl bg-control px-3 py-2 text-sm"
+    data-testid="meeting-usage"
+    @toggle="updateOpened"
+  >
+    <summary v-if="collapsible !== false" class="cursor-pointer font-medium text-foreground" data-testid="usage-toggle">{{ t('usage_title') }}</summary>
+    <h3 v-else class="font-medium text-foreground">{{ t('usage_title') }}</h3>
     <p v-if="error" class="mt-2 text-danger" data-testid="usage-error">{{ errorText(error) }}</p>
     <div v-if="report" class="mt-2 flex flex-col gap-3">
       <div class="flex items-start justify-between gap-3">
@@ -228,5 +245,5 @@ onUnmounted(() => {
         </div>
       </details>
     </div>
-  </details>
+  </component>
 </template>

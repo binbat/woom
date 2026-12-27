@@ -207,6 +207,7 @@
   "transcript": "Transcript",
   "minutes": "Minutes",
   "replay": "Replay",
+  "text_replay": "Text replay",
   "none": "none",
   "screen": "screen",
   "record_summary": "{participants} participants · {messages} messages · {captions} transcript lines",
