@@ -39,8 +39,9 @@ packet durations use the fixed 48 kHz sample timeline.
 
 Realtime ASR checkpoints persist active time and submitted audio every five
 seconds and once at session end. Each attempt has at most one detached journal
-write; a busy write coalesces intermediate checkpoints until the next write or
-the final checkpoint. Opus samples are counted incrementally as complete pages
+write; a busy write coalesces intermediate checkpoints until the next write.
+Finishing an attempt drains its detached write before saving the final state.
+Opus samples are counted incrementally as complete pages
 arrive, without reparsing the session on the caption-forwarding loop. An active
 session checkpoint is `pending`, never `complete`; only actual provider
 measurements can complete it. A normal completed session therefore has its exact

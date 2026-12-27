@@ -399,8 +399,8 @@ impl Attempt {
     }
     /// Persist a checkpoint without awaiting the journal write on the caller's
     /// hot path. At most one detached write runs per attempt. A busy write
-    /// coalesces intermediate checkpoints; the next checkpoint or `finish`
-    /// persists the latest state, and revision guards reject stale writes.
+    /// coalesces intermediate checkpoints. `finish` drains the detached write
+    /// before persisting the final state, and revision guards reject stale writes.
     pub fn checkpoint_detached(&mut self) {
         if self
             .detached_checkpoint
@@ -427,6 +427,9 @@ impl Attempt {
         }));
     }
     pub async fn finish(mut self, status: &str) -> Result<()> {
+        if let Some(checkpoint) = self.detached_checkpoint.take() {
+            let _ = checkpoint.await;
+        }
         self.record.status = status.into();
         self.record.ended_at_ms = Some(now_ms());
         self.checkpoint().await?;
@@ -636,6 +639,31 @@ mod tests {
         attempt.finish("completed").await.unwrap();
         let stored = meter.journal.get(&id).await.unwrap().unwrap();
         assert_eq!(stored.revision, 2);
+    }
+
+    #[tokio::test]
+    async fn finish_waits_for_the_detached_checkpoint() {
+        let meter = Meter::open(":memory:", None).unwrap();
+        let mut attempt = meter
+            .begin(Default::default(), "realtime_asr", "qwen", "m")
+            .await
+            .unwrap();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        attempt.detached_checkpoint = Some(tokio::spawn(async move {
+            started_tx.send(()).unwrap();
+            let _ = release_rx.await;
+        }));
+        started_rx.await.unwrap();
+        let id = attempt.record.id.clone();
+        let finish = tokio::spawn(async move { attempt.finish("completed").await });
+        tokio::task::yield_now().await;
+        assert!(!finish.is_finished());
+        release_tx.send(()).unwrap();
+        finish.await.unwrap().unwrap();
+        let stored = meter.journal.get(&id).await.unwrap().unwrap();
+        assert_eq!(stored.revision, 2);
+        assert_eq!(stored.status, "completed");
     }
 
     #[tokio::test]

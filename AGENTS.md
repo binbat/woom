@@ -231,7 +231,7 @@ are not added twice, and replayed cumulative records replace rather than add.
 totals with BigInt formatting. Reports are bounded: at most 50,000 records and
 100 audit attempts, with truncation exposed instead of a silent partial total.
 WHIP/WHEP and caption-worker use the upstream ICE configuration directly.
-Realtime checkpoints coalesce to one detached write per attempt and count Opus
-samples incrementally;
+Realtime checkpoints coalesce to one detached write per attempt, drained before
+the final write, and count Opus samples incrementally;
 internal caption/submitted counters do not mark empty provider usage complete.
 Do not show estimated prices in the meeting UI. See [docs/usage.md](docs/usage.md).
