@@ -2,7 +2,7 @@
 use crate::api::{AppState, UserId};
 use axum::{
     extract::{Extension, Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -46,7 +46,18 @@ pub(crate) async fn remember_media_session(
 /// Ask liveman for TURN credentials scoped to a server-derived meeting context.
 /// liveman persists that attribution before the credentials leave the service,
 /// so subsequent per-allocation TURN records carry the meetingNo resource id.
-/// A failure keeps the upstream's unscoped ICE servers instead of breaking the call.
+/// A failure keeps the upstream's unscoped ICE servers and permanently marks
+/// this meeting's TURN totals as incomplete.
+pub(crate) async fn mark_turn_attribution_failed(
+    s: &AppState,
+    meeting: &str,
+) -> Result<(), String> {
+    s.usage
+        .set_state(&format!("turn-attribution:{meeting}"), "failed")
+        .await
+        .map_err(|error| error.to_string())
+}
+
 pub(crate) async fn scoped_turn_links(
     s: &AppState,
     meeting: &str,
@@ -54,28 +65,37 @@ pub(crate) async fn scoped_turn_links(
     purpose: &str,
 ) -> Option<Vec<String>> {
     let provider_id = s.cfg.turn_provider_id.as_deref()?;
-    let response = s
-        .http
-        .post(format!(
-            "{}/api/usage/turn/credentials",
-            s.cfg.live777_url.trim_end_matches('/')
-        ))
-        .bearer_auth(&s.cfg.live777_token)
-        .timeout(FETCH_TIMEOUT)
-        .json(&serde_json::json!({
-            "context": context(meeting, participant, purpose),
-            "providerId": provider_id,
-        }))
-        .send()
-        .await
-        .ok()?;
-    if !response.status().is_success() {
-        tracing::warn!(status = %response.status(), "scoped TURN credentials unavailable");
-        return None;
+    let result = async {
+        let response = s
+            .http
+            .post(format!(
+                "{}/api/usage/turn/credentials",
+                s.cfg.live777_url.trim_end_matches('/')
+            ))
+            .bearer_auth(&s.cfg.live777_token)
+            .timeout(FETCH_TIMEOUT)
+            .json(&serde_json::json!({
+                "context": context(meeting, participant, purpose),
+                "providerId": provider_id,
+            }))
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            tracing::warn!(status = %response.status(), "scoped TURN credentials unavailable");
+            return None;
+        }
+        let body: serde_json::Value = response.json().await.ok()?;
+        let links = woom_usage::ice_server_links(&body["iceServers"]);
+        (!links.is_empty()).then_some(links)
     }
-    let body: serde_json::Value = response.json().await.ok()?;
-    let links = woom_usage::ice_server_links(&body["iceServers"]);
-    (!links.is_empty()).then_some(links)
+    .await;
+    if result.is_none() {
+        if let Err(error) = mark_turn_attribution_failed(s, meeting).await {
+            tracing::warn!(%error, "could not persist TURN attribution failure");
+        }
+    }
+    result
 }
 
 fn media_session_id(path: &str) -> Option<&str> {
@@ -324,6 +344,7 @@ struct Report {
     sources: std::collections::BTreeMap<String, SourceStatus>,
     /// Bounded reads must never be presented as exact totals.
     records_truncated: bool,
+    turn_attribution_incomplete: bool,
 }
 /// Exact aggregation needs every record, but a single meeting's journal is
 /// one row per attempt rather than one row per checkpoint. Bound it anyway so
@@ -347,10 +368,18 @@ async fn report(s: &AppState, meeting: &str) -> Response {
             }
         }
     }
+    let attribution_key = format!("turn-attribution:{meeting}");
+    let turn_attribution_incomplete = match s.usage.states(&attribution_key).await {
+        Ok(states) => states
+            .into_iter()
+            .any(|(key, value)| key == attribution_key && value == "failed"),
+        Err(_) => true,
+    };
     Json(Report {
         usage: MeetingUsage::from_records(meeting.into(), records),
         sources,
         records_truncated,
+        turn_attribution_incomplete,
     })
     .into_response()
 }
@@ -384,6 +413,33 @@ pub async fn admin_usage(State(s): State<AppState>, Path(no): Path<String>) -> R
         return StatusCode::NOT_FOUND.into_response();
     }
     report(&s, &no).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnAttributionRequest {
+    meeting_no: String,
+}
+
+pub async fn caption_turn_attribution(
+    State(s): State<AppState>,
+    Path(room): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<TurnAttributionRequest>,
+) -> Response {
+    if let Some(response) = crate::api::caption_token_error(&s, &headers) {
+        return response;
+    }
+    let Some((meeting, _)) = s.store.keyword_context(&room).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if meeting.meeting_no != request.meeting_no {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match mark_turn_attribution_failed(&s, &meeting.meeting_no).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 #[cfg(test)]

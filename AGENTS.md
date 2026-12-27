@@ -232,5 +232,9 @@ groups and participant totals with BigInt formatting. Reports are bounded:
 at most 50,000 records and 100 audit attempts, with truncation exposed instead
 of a silent partial total. TURN traffic is attributed only when
 `liveman.turn_provider_id` is set, which makes WHIP/WHEP and caption-worker
-WHEP use scoped TURN credentials. Do not show estimated prices in the meeting
-UI. See [docs/usage.md](docs/usage.md).
+WHEP use scoped TURN credentials. Scoped-credential failures persist a
+meeting-level `turnAttributionIncomplete` warning, including caption-worker
+reports through the authenticated caption endpoint. Realtime checkpoints
+coalesce to one detached write per attempt and count Opus samples incrementally;
+internal caption/submitted counters do not mark empty provider usage complete.
+Do not show estimated prices in the meeting UI. See [docs/usage.md](docs/usage.md).

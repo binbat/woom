@@ -12,29 +12,125 @@ use woom_audio::{OpusHead, SAMPLE_RATE};
 
 const USAGE_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
+struct SubmittedAudio {
+    reader: ogg::reading::PacketReader<Cursor<Vec<u8>>>,
+    pending: Vec<u8>,
+    samples: u64,
+    skip: u64,
+    invalid: bool,
+}
+
+impl SubmittedAudio {
+    fn new() -> Self {
+        Self {
+            reader: ogg::reading::PacketReader::new(Cursor::new(Vec::new())),
+            pending: Vec::new(),
+            samples: 0,
+            skip: 0,
+            invalid: false,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if self.invalid {
+            return;
+        }
+        self.pending.extend_from_slice(bytes);
+        loop {
+            if self.pending.len() < 4 {
+                return;
+            }
+            if &self.pending[..4] != b"OggS" {
+                self.invalid = true;
+                return;
+            }
+            if self.pending.len() < 27 {
+                return;
+            }
+            let segments = self.pending[26] as usize;
+            let header_len = 27 + segments;
+            if self.pending.len() < header_len {
+                return;
+            }
+            let body_len: usize = self.pending[27..header_len]
+                .iter()
+                .map(|length| *length as usize)
+                .sum();
+            let page_len = header_len + body_len;
+            if self.pending.len() < page_len {
+                return;
+            }
+            let page: Vec<_> = self.pending.drain(..page_len).collect();
+            self.reader.get_mut().get_mut().extend_from_slice(&page);
+            self.read_packets();
+            if self.invalid {
+                return;
+            }
+        }
+    }
+
+    fn read_packets(&mut self) {
+        loop {
+            match self.reader.read_packet() {
+                Ok(Some(packet)) => {
+                    if packet.data.starts_with(b"OpusHead") {
+                        self.skip = packet
+                            .data
+                            .get(10..12)
+                            .and_then(|bytes| bytes.try_into().ok())
+                            .map(u16::from_le_bytes)
+                            .unwrap_or(0)
+                            .into();
+                    } else if !packet.data.starts_with(b"OpusTags") {
+                        self.samples +=
+                            woom_audio::packet_samples(&packet.data).unwrap_or(0) as u64;
+                    }
+                }
+                Ok(None) => {
+                    let position = self.reader.get_ref().position();
+                    if position == self.reader.get_ref().get_ref().len() as u64 {
+                        let cursor = self.reader.get_mut();
+                        cursor.set_position(0);
+                        cursor.get_mut().clear();
+                    }
+                    break;
+                }
+                Err(_) => {
+                    self.invalid = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    fn duration_ms(&self) -> u64 {
+        self.samples.saturating_sub(self.skip) * 1000 / 48000
+    }
+}
+
 fn update_live_usage(
     attempt: &mut woom_usage::Attempt,
     caption_started: &tokio::time::Instant,
-    audio: &[u8],
+    submitted_ms: u64,
 ) {
     let active_ms = u64::try_from(caption_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     attempt
         .record
         .measurements
         .insert("caption.active.ms".into(), active_ms);
-    attempt.record.measurements.insert(
-        "audio.submitted.ms".into(),
-        crate::providers::audio_ms(audio),
-    );
+    attempt
+        .record
+        .measurements
+        .insert("audio.submitted.ms".into(), submitted_ms);
 }
 
 fn checkpoint_live_usage(
     attempt: &mut Option<woom_usage::Attempt>,
     caption_started: &tokio::time::Instant,
-    audio: &[u8],
+    submitted_ms: u64,
 ) {
     if let Some(attempt) = attempt {
-        update_live_usage(attempt, caption_started, audio);
+        update_live_usage(attempt, caption_started, submitted_ms);
         // An active session cannot be "complete": provider usage events arrive
         // before the final checkpoint. Only `finish` may declare it complete.
         attempt.record.completeness = "pending".into();
@@ -405,7 +501,12 @@ pub(crate) async fn serve_asr_with_hints(
     if let Some(attempt) = &mut attempt {
         attempt.record.started_at_ms = woom_usage::now_ms();
     }
-    checkpoint_live_usage(&mut attempt, &caption_started, &client.audio);
+    let mut submitted_audio = SubmittedAudio::new();
+    checkpoint_live_usage(
+        &mut attempt,
+        &caption_started,
+        submitted_audio.duration_ms(),
+    );
     let mut usage_tick = tokio::time::interval_at(
         caption_started + USAGE_CHECKPOINT_INTERVAL,
         USAGE_CHECKPOINT_INTERVAL,
@@ -415,7 +516,7 @@ pub(crate) async fn serve_asr_with_hints(
     loop {
         tokio::select! {
             _ = usage_tick.tick() => {
-                checkpoint_live_usage(&mut attempt, &caption_started, &client.audio);
+                checkpoint_live_usage(&mut attempt, &caption_started, submitted_audio.duration_ms());
             }
             incoming = client.socket.recv() => {
                 match incoming {
@@ -425,6 +526,7 @@ pub(crate) async fn serve_asr_with_hints(
                             break;
                         }
                         client.audio.extend_from_slice(&bytes);
+                        submitted_audio.push(&bytes);
                         let frame = ProviderFrame::Binary(bytes);
                         if provider.send(frame).await.is_err() { break; }
                     }
@@ -528,9 +630,9 @@ pub(crate) async fn serve_asr_with_hints(
     }
     let _ = provider.close(None).await;
     if let Some(mut a) = attempt.take() {
-        update_live_usage(&mut a, &caption_started, &client.audio);
+        update_live_usage(&mut a, &caption_started, submitted_audio.duration_ms());
         if !qwen_mode && provider_completed {
-            let ms = crate::providers::audio_ms(&client.audio);
+            let ms = submitted_audio.duration_ms();
             a.record.measurements.insert("audio.input.ms".into(), ms);
             a.record.completeness = "complete".into();
         }
@@ -640,10 +742,30 @@ mod tests {
         let audio =
             woom_audio::mux_packets(&OpusHead::default(), packets.iter().map(Vec::as_slice))
                 .unwrap();
-        update_live_usage(&mut attempt, &started, &audio);
+        let mut submitted = SubmittedAudio::new();
+        submitted.push(&audio);
+        update_live_usage(&mut attempt, &started, submitted.duration_ms());
         assert!(attempt.record.measurements["caption.active.ms"] >= 1200);
         assert_eq!(attempt.record.measurements["audio.submitted.ms"], 400);
         attempt.finish("completed").await.unwrap();
+    }
+
+    #[test]
+    fn submitted_audio_matches_full_parse_with_fragmented_input() {
+        let packets: Vec<Vec<u8>> = (0..20).map(|_| vec![0xf8, 0xff, 0xfe]).collect();
+        let audio =
+            woom_audio::mux_packets(&OpusHead::default(), packets.iter().map(Vec::as_slice))
+                .unwrap();
+        let mut submitted = SubmittedAudio::new();
+        for byte in audio.chunks(1) {
+            submitted.push(byte);
+        }
+        assert_eq!(submitted.duration_ms(), crate::providers::audio_ms(&audio));
+        assert_eq!(submitted.duration_ms(), 400);
+        assert!(submitted.pending.is_empty());
+        assert!(submitted.reader.get_ref().get_ref().is_empty());
+        submitted.push(&[]);
+        assert_eq!(submitted.duration_ms(), 400);
     }
 
     #[test]

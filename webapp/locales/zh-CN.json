@@ -283,6 +283,7 @@
   "usage_audit": "用量记录明细",
   "usage_audit_limit": "仅展示前 {count} 条记录，合计包含全部记录。",
   "usage_records_truncated": "用量记录已截断，合计可能不完整。",
+  "usage_turn_attribution_incomplete": "TURN 凭据归属失败，中继流量可能未计入合计。",
   "ai_create_options": "AI 模型选项",
   "ai_record_options": "下次生成使用的模型",
   "ai_realtime_asr": "实时字幕",

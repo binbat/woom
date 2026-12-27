@@ -48,6 +48,9 @@ const incompleteText = computed(() => {
   if (report.value.recordsTruncated) {
     parts.push(t('usage_records_truncated'))
   }
+  if (report.value.turnAttributionIncomplete) {
+    parts.push(t('usage_turn_attribution_incomplete'))
+  }
   parts.push(...sourceIssues.value)
   return parts.join(' ')
 })

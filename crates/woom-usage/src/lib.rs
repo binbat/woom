@@ -414,6 +414,7 @@ impl Meter {
             rates: self.rates.clone(),
             healthy: self.healthy.clone(),
             finished: false,
+            detached_checkpoint: None,
         })
     }
 }
@@ -423,6 +424,7 @@ pub struct Attempt {
     rates: Arc<Vec<Rate>>,
     finished: bool,
     healthy: Arc<AtomicBool>,
+    detached_checkpoint: Option<tokio::task::JoinHandle<()>>,
 }
 impl Attempt {
     pub async fn checkpoint(&mut self) -> Result<()> {
@@ -435,25 +437,33 @@ impl Attempt {
             .inspect_err(|_| self.healthy.store(false, Ordering::Relaxed))
     }
     /// Persist a checkpoint without awaiting the journal write on the caller's
-    /// hot path. Revisions stay in sync with `checkpoint`, so a later
-    /// out-of-order detached write is ignored by the journal's revision guard.
+    /// hot path. At most one detached write runs per attempt. A busy write
+    /// coalesces intermediate checkpoints; the next checkpoint or `finish`
+    /// persists the latest state, and revision guards reject stale writes.
     pub fn checkpoint_detached(&mut self) {
+        if self
+            .detached_checkpoint
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        self.detached_checkpoint.take();
         self.record.revision += 1;
         self.record.observed_at_ms = now_ms();
         self.record.price();
         let record = self.record.clone();
         let journal = self.journal.clone();
         let healthy = self.healthy.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                if journal.import(vec![record], None).await.is_err() {
-                    healthy.store(false, Ordering::Relaxed);
-                    tracing::error!(
-                        "usage checkpoint persistence failed; attempt remains incomplete"
-                    );
-                }
-            });
-        }
+        self.detached_checkpoint = Some(runtime.spawn(async move {
+            if journal.import(vec![record], None).await.is_err() {
+                healthy.store(false, Ordering::Relaxed);
+                tracing::error!("usage checkpoint persistence failed; attempt remains incomplete");
+            }
+        }));
     }
     pub async fn finish(mut self, status: &str) -> Result<()> {
         self.record.status = status.into();
@@ -534,7 +544,19 @@ impl Attempt {
                 .and_modify(|previous| *previous = (*previous).max(ms))
                 .or_insert(ms);
         }
-        if !self.record.measurements.is_empty() {
+        if [
+            "input.tokens",
+            "input.cached.tokens",
+            "input.uncached.tokens",
+            "input.audio.tokens",
+            "input.text.tokens",
+            "output.tokens",
+            "output.reasoning.tokens",
+            "audio.input.ms",
+        ]
+        .iter()
+        .any(|metric| self.record.measurements.contains_key(*metric))
+        {
             self.record.completeness = "complete".into();
         }
     }
@@ -636,6 +658,54 @@ mod tests {
         let stored = meter.journal.get(&id).await.unwrap().unwrap();
         assert_eq!(stored.revision, 3);
         assert_eq!(stored.measurements["caption.active.ms"], 100);
+    }
+
+    #[tokio::test]
+    async fn busy_detached_checkpoint_coalesces_without_spawning_more_work() {
+        let meter = Meter::open(":memory:", None).unwrap();
+        let mut attempt = meter
+            .begin(Default::default(), "realtime_asr", "qwen", "m")
+            .await
+            .unwrap();
+        attempt.detached_checkpoint = Some(tokio::spawn(std::future::pending()));
+        attempt.checkpoint_detached();
+        assert_eq!(attempt.record.revision, 1);
+        attempt.detached_checkpoint.take().unwrap().abort();
+        let id = attempt.record.id.clone();
+        attempt.finish("completed").await.unwrap();
+        let stored = meter.journal.get(&id).await.unwrap().unwrap();
+        assert_eq!(stored.revision, 2);
+    }
+
+    #[tokio::test]
+    async fn internal_caption_metrics_do_not_complete_empty_provider_usage() {
+        let meter = Meter::open(":memory:", None).unwrap();
+        let mut attempt = meter
+            .begin(
+                Context {
+                    resource_id: "meeting".into(),
+                    ..Default::default()
+                },
+                "realtime_asr",
+                "qwen",
+                "m",
+            )
+            .await
+            .unwrap();
+        attempt
+            .record
+            .measurements
+            .insert("caption.active.ms".into(), 100);
+        attempt
+            .record
+            .measurements
+            .insert("audio.submitted.ms".into(), 100);
+        attempt.response(&serde_json::json!({"usage": {}}), None);
+        assert_eq!(attempt.record.completeness, "pending");
+        attempt.response(&serde_json::json!({"usage": {"seconds": 2.5}}), None);
+        assert_eq!(attempt.record.completeness, "complete");
+        assert_eq!(attempt.record.measurements["audio.input.ms"], 2500);
+        attempt.finish("completed").await.unwrap();
     }
 
     #[test]

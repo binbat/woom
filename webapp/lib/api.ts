@@ -854,6 +854,7 @@ export interface UsageReport extends UsageTotals {
   observedAtMs: number
   /** True when the bounded journal read dropped records; totals are partial. */
   recordsTruncated: boolean
+  turnAttributionIncomplete: boolean
   /** `reason` is absent only when the last collection succeeded. */
   sources: Record<
     string,

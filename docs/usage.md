@@ -39,11 +39,14 @@ provider durations in seconds are rounded to the nearest millisecond; Opus
 packet durations use the fixed 48 kHz sample timeline.
 
 Realtime ASR checkpoints persist active time and submitted audio every five
-seconds and once at session end, without awaiting the journal write on the
-caption-forwarding loop. An active session checkpoint is `pending`, never
-`complete`. A normal completed session therefore has its exact final
-millisecond value. An abrupt process failure can lose the tail since the last
-checkpoint; its record becomes `interrupted/incomplete` instead of being
+seconds and once at session end. Each attempt has at most one detached journal
+write; a busy write coalesces intermediate checkpoints until the next write or
+the final checkpoint. Opus samples are counted incrementally as complete pages
+arrive, without reparsing the session on the caption-forwarding loop. An active
+session checkpoint is `pending`, never `complete`; only actual provider
+measurements can complete it. A normal completed session therefore has its exact
+final millisecond value. An abrupt process failure can lose the tail since the
+last checkpoint; its record becomes `interrupted/incomplete` instead of being
 presented as a complete measurement.
 
 ## Attribution and collection
@@ -79,6 +82,12 @@ WHIP/WHEP clients then receive scoped credentials from
 context before the credentials leave liveman. `woom-caption-worker` requests
 its own scope for `ai-audio` pulls. Without this setting, TURN allocation
 records are unallocated at liveman and `turnClient*Bytes` stays zero.
+If scoped credential issuance fails, the existing unscoped ICE servers remain
+available for connectivity, and the meeting is permanently marked with
+`turnAttributionIncomplete`. Browsers mark this directly through WOOM; the
+caption-worker reports it through
+`POST /room/{roomId}/caption/turn-attribution` with its caption token and the
+active `meetingNo`. This makes potentially unallocated relay traffic explicit.
 Diagnostic `turn-scope:*` marker records are excluded from the report.
 See the upstream `docs/guide/usage.md` for those measurement boundaries and
 collector settings.
@@ -124,6 +133,7 @@ mandatory. Responses have this shape:
   "incompleteRecords": 0,
   "observedAtMs": 1760000000000,
   "recordsTruncated": false,
+  "turnAttributionIncomplete": false,
   "sources": {
     "media": { "available": true, "checkedAtMs": 1760000000000 },
     "ai": { "available": true, "checkedAtMs": 1760000000000 }
@@ -137,7 +147,8 @@ meeting-level tasks with no participant remain under an empty participant ID.
 status and completeness for auditing and provider-fallback verification; it is
 capped at 100 entries while `recordCount` is the number of latest journal
 records behind the report. `recordsTruncated` means the bounded journal read
-dropped records and the totals are partial.
+dropped records and the totals are partial. `turnAttributionIncomplete` means
+scoped TURN credential issuance failed and relay traffic may be unallocated.
 The WebApp displays exact byte/token values and millisecond-precision durations,
 with human-readable byte units as an additional label.
 

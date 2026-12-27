@@ -226,6 +226,12 @@ async fn scoped_turn_credentials_use_server_derived_context() {
     assert_eq!(body["context"]["participantId"], "user-1");
     assert_eq!(body["context"]["purpose"], "camera");
     assert_eq!(body["providerId"], "coturn");
+    assert!(state
+        .usage
+        .states("turn-attribution:")
+        .await
+        .unwrap()
+        .is_empty());
     // Without a configured provider the upstream is never contacted.
     let (_, unscoped) = spawn_app(&upstream.origin).await;
     assert!(
@@ -233,4 +239,104 @@ async fn scoped_turn_credentials_use_server_derived_context() {
             .await
             .is_none()
     );
+    assert!(unscoped
+        .usage
+        .states("turn-attribution:")
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn turn_attribution_failures_are_reported_by_browsers_and_caption_workers() {
+    let upstream = serve(Router::new().route(
+        "/api/usage/turn/credentials",
+        post(|| async { ReqwestStatus::SERVICE_UNAVAILABLE }),
+    ))
+    .await;
+    let cfg = Config {
+        turn_provider_id: Some("coturn".into()),
+        caption_token: Some(TEST_CAPTION_TOKEN.into()),
+        ..test_config(&upstream.origin)
+    };
+    let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
+    let server = serve(router(state.clone())).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room, &owner).await;
+    let first = state
+        .store
+        .room_state(&room)
+        .await
+        .unwrap()
+        .meeting
+        .unwrap()
+        .meeting_no;
+    assert!(
+        crate::usage::scoped_turn_links(&state, &first, &owner.stream_id, "camera")
+            .await
+            .is_none()
+    );
+    let usage_url =
+        |meeting: &str| format!("{}/room/{room}/meetings/{meeting}/usage", server.origin);
+    let report: Value = bearer(client.get(usage_url(&first)), &owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(report["turnAttributionIncomplete"], true);
+
+    state.store.end(&room, &owner.stream_id).await.unwrap();
+    join(&client, &server, &room, &owner).await;
+    let second = state
+        .store
+        .room_state(&room)
+        .await
+        .unwrap()
+        .meeting
+        .unwrap()
+        .meeting_no;
+    let report: Value = bearer(client.get(usage_url(&second)), &owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(report["turnAttributionIncomplete"], false);
+    let attribution_url = format!("{}/room/{room}/caption/turn-attribution", server.origin);
+    let denied = client
+        .post(&attribution_url)
+        .json(&json!({"meetingNo": &second}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), ReqwestStatus::UNAUTHORIZED);
+    let wrong_meeting = client
+        .post(&attribution_url)
+        .bearer_auth(TEST_CAPTION_TOKEN)
+        .json(&json!({"meetingNo": first}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_meeting.status(), ReqwestStatus::NOT_FOUND);
+    let reported = client
+        .post(&attribution_url)
+        .bearer_auth(TEST_CAPTION_TOKEN)
+        .json(&json!({"meetingNo": &second}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reported.status(), ReqwestStatus::NO_CONTENT);
+    let report: Value = bearer(client.get(usage_url(&second)), &owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(report["turnAttributionIncomplete"], true);
 }
