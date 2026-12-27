@@ -93,7 +93,7 @@ test('admin lists, inspects, replays and deletes meeting records', async ({
   await expect(page.getByTestId('admin-replay')).toBeVisible()
   await expect(page.getByTestId('replay-entry')).toHaveCount(2)
 
-  // no MINUTES_URL in the e2e environment: the action reports "not enabled"
+  // no text provider in the e2e environment: the action reports "not enabled"
   await page.getByTestId('admin-tab-minutes').click()
   await page.getByTestId('admin-record-minutes').click()
   await expect(page.getByTestId('admin-minutes-hint')).toContainText(

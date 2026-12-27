@@ -52,22 +52,17 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake
       - name: Check format, lints and tests
         run: npm run test:rust
       - name: Test optional local Qwen audio decoder
         run: |
           python3 -m venv /tmp/woom-adapter-tests
-          /tmp/woom-adapter-tests/bin/pip install -r woom-ai-gateway/scripts/requirements.txt
-          /tmp/woom-adapter-tests/bin/python -m unittest discover -s woom-ai-gateway/scripts -p 'test_*.py'
-      - name: Check woom-caption-worker format, lints and tests
-        env:
-          WOOM_TEST_DATABASE_URL: postgresql://woom:woom@localhost:5432/woom
-        run: |
-          sudo apt-get update && sudo apt-get install -y cmake
-          cd woom-caption-worker && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets -- --include-ignored --test-threads=1
-
-      - name: Check WOOM AI gateway and local models
-        run: cd woom-ai-gateway && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets && cargo test --locked --no-default-features --all-targets
+          /tmp/woom-adapter-tests/bin/pip install -r woom-ai/scripts/requirements.txt
+          /tmp/woom-adapter-tests/bin/python -m unittest discover -s woom-ai/scripts -p 'test_*.py'
+      - name: Check all-in-one targets
+        run: cargo check --locked --features all-in-one --bins
 
   e2e:
     name: Playwright e2e (${{ matrix.transport }})
@@ -137,10 +132,10 @@ jobs:
       - name: Run e2e tests
         run: npm run test:e2e
         env:
-          EVENTS_CABLE: ${{ matrix.transport == 'cable' && '1' || '' }}
+          E2E_EVENTS_CABLE: ${{ matrix.transport == 'cable' && 'true' || 'false' }}
       - name: Run OIDC e2e tests
         if: matrix.transport == 'sse'
-        run: cargo build --release --locked -p woom-dev-oidc && cargo build --release --locked --manifest-path woom-ai-gateway/Cargo.toml --no-default-features && npx playwright test -c playwright.oidc.config.ts
+        run: cargo build --release --locked -p woom-dev-oidc && npx playwright test -c playwright.oidc.config.ts
       - name: Upload Playwright report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -164,26 +159,24 @@ jobs:
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Build image
         run: docker build --build-arg WOOM_VERSION="${{ steps.version.outputs.version }}" --build-arg WOOM_COMMIT_HASH="${{ steps.version.outputs.commit }}" -t woom:ci .
-      - name: Check stamped version
+      - name: Check stamped versions
         run: |
-          docker run --rm woom:ci --version | grep -F "woom-api ${{ steps.version.outputs.version }}"
+          docker run --rm woom:ci --version | grep -F "woom ${{ steps.version.outputs.version }}"
           docker run --rm woom:ci --version | grep -F "commit: ${{ steps.version.outputs.commit }}"
+          docker run --rm --entrypoint /usr/bin/woom-api woom:ci --version | grep -F "woom-api ${{ steps.version.outputs.version }}"
+          docker run --rm --entrypoint /usr/bin/woom-worker woom:ci --version | grep -F "woom-worker ${{ steps.version.outputs.version }}"
+          docker run --rm --entrypoint /usr/bin/woom-ai woom:ci --version | grep -F "woom-ai ${{ steps.version.outputs.version }}"
+          docker run --rm --entrypoint /usr/bin/woom-caption-worker woom:ci --version | grep -F "woom-caption-worker ${{ steps.version.outputs.version }}"
       # Build the local speech binary without model layers; models are tested
       # separately with opt-in integration tests to avoid downloading weights.
       - name: Build woom-caption-worker image
         run: docker build -t woom-caption-worker:ci -f woom-caption-worker/Dockerfile .
-      - name: Build AI gateway and native speech runtime
-        run: docker build --target runtime -t woom-ai-gateway:ci -f woom-ai-gateway/Dockerfile .
+      - name: Build AI service and native speech runtime
+        run: docker build --target runtime -t woom-ai:ci -f woom-ai/Dockerfile .
       - name: Build dev/test OIDC provider image
         run: docker build -t woom-dev-oidc:ci -f crates/woom-dev-oidc/Dockerfile .
       - name: Check speech runtime dependencies
-        run: |
-          set +e
-          docker run --rm woom-ai-gateway:ci --help >/tmp/sherpa-smoke.log 2>&1
-          speech_status=$?
-          set -e
-          test "$speech_status" = 1
-          grep -F 'usage: woom-ai-gateway' /tmp/sherpa-smoke.log
+        run: docker run --rm woom-ai:ci --version | grep -F 'woom-ai '
       - name: Start container
         run: |
           docker network create woom-ci
@@ -197,9 +190,9 @@ jobs:
           docker run -d --name woom-ci \
             --network woom-ci \
             -p 4000:4000 \
-            -e DATABASE_URL=postgresql://woom:woom@woom-ci-postgres:5432/woom \
-            -e WOOM_AI_GATEWAY_TOKEN=ci-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a \
-            -e SECRET=ci-9f6c2a84d17b43e0a5c98f21e6d04b7a \
+            -e WOOM__DATABASE__URL=postgresql://woom:woom@woom-ci-postgres:5432/woom \
+            -e WOOM__AI__TOKEN=ci-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a \
+            -e WOOM__AUTH__SECRET=ci-9f6c2a84d17b43e0a5c98f21e6d04b7a \
             woom:ci
           for attempt in $(seq 1 30); do
             if curl -fsS http://localhost:4000/health/ready >/dev/null; then

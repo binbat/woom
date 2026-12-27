@@ -50,7 +50,7 @@ struct EventTicketClaims {
 }
 
 /// Signed playback tickets authorize media GETs (DASH manifest/segments) that
-/// cannot carry an Authorization header and survive restarts or replicas sharing SECRET.
+/// cannot carry an Authorization header and survive restarts or replicas sharing auth.secret.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PlaybackClaims {
@@ -102,6 +102,15 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(store: Arc<Store>, bus: EventBus, cfg: Config) -> Self {
+        Self::new_with_instance(store, bus, cfg, None)
+    }
+
+    pub fn new_with_instance(
+        store: Arc<Store>,
+        bus: EventBus,
+        cfg: Config,
+        instance_id: Option<String>,
+    ) -> Self {
         let http = reqwest::Client::new();
         let cluster = if store.is_shared() {
             crate::cluster::MediaCluster::new_shared(
@@ -132,14 +141,15 @@ impl AppState {
         );
         let usage = woom_usage::Journal::open(&cfg.usage_database).unwrap_or_else(|error| {
             panic!(
-                "could not open usage database {} (set WOOM_USAGE_DATABASE to a writable path): {error:#}",
+                "could not open usage database {}: {error:#}",
                 cfg.usage_database
             )
         });
         Self {
             usage,
-            instance_id: std::env::var("WOOM_INSTANCE_ID")
-                .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string()),
+            instance_id: instance_id
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             ai,
             store,
             bus,
@@ -315,8 +325,8 @@ fn media_routes() -> Router<AppState> {
         .route("/session/{*rest}", any(proxy::forward))
 }
 
-/// Admin console API. The whole surface only exists when ADMIN_USER and
-/// ADMIN_PASSWORD are configured; otherwise `/api/admin/*` paths fall through
+/// Admin console API. The whole surface only exists when admin.user and
+/// admin.password are configured; otherwise `/api/admin/*` paths fall through
 /// to the SPA handler, which answers 404 for the `api` prefix.
 /// `/api/admin/login` stays public; everything else requires an admin token.
 fn admin_routes(state: &AppState) -> Router<AppState> {
@@ -538,7 +548,7 @@ fn store_error(error: StoreError) -> Response {
 }
 
 /// Fan out a committed room event: SSE subscribers via the in-process bus
-/// and, when `EVENTS_CABLE` is enabled, the room's Live777 events stream.
+/// and, when `events.cable` is enabled, the room's Live777 events stream.
 /// Both sites run under the write gate, so cable injection order matches
 /// commit order.
 fn publish_event(state: &AppState, event: RoomEvent) {

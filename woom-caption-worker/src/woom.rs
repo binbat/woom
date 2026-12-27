@@ -1,13 +1,13 @@
 //! WOOM HTTP client for the caption contract.
 //!
 //! Both endpoints are guarded by a static bearer token (the WOOM server's
-//! `CAPTION_TOKEN`):
+//! `auth.caption_token`):
 //!
-//! - `GET {WOOM_URL}/caption/streams` lists rooms with ongoing meetings and
+//! - `GET {woom_url}/caption/streams` lists rooms with ongoing meetings and
 //!   the participant streams currently publishing audio. A speaker's
 //!   `streamId` is the Live777 stream id they publish WHIP under (falling back
 //!   to `userId` for older servers).
-//! - `POST {WOOM_URL}/room/{roomId}/caption` submits a caption segment
+//! - `POST {woom_url}/room/{roomId}/caption` submits a caption segment
 //!   (`201 Created`). Posts sharing an `id` revise the same segment
 //!   client-side: partials of one utterance share an id, the final commits it.
 

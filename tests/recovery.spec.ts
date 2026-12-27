@@ -8,10 +8,10 @@ import {
   joinRoom,
 } from './helper'
 
-// SSE-transport note: with EVENTS_CABLE the room events ride a live777
+// SSE-transport note: with E2E_EVENTS_CABLE the room events ride a live777
 // datachannel instead of SSE; tests stubbing the ticket/events endpoints or
 // counting EventSource connections are meaningless there and skip.
-const SKIP_ON_CABLE = 'SSE-transport-only test (EVENTS_CABLE is on)'
+const SKIP_ON_CABLE = 'SSE-transport-only test (cable transport is on)'
 
 async function patchRoom(
   page: Page,

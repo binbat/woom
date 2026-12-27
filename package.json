@@ -14,9 +14,9 @@
     "build": "npm run lint && vite build -c webapp/vite.config.ts",
     "build-refresh": "npm run lint && cross-env USE_REFRESH=true npm run build",
     "preview": "vite preview -c webapp/vite.config.ts",
-    "test:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --all-targets -- --include-ignored --test-threads=1",
-    "test:e2e": "npm run build && cargo build --release --locked && cargo build --release --locked --manifest-path woom-ai-gateway/Cargo.toml --no-default-features && playwright test",
-    "test:oidc": "npm run build && cargo build --release --locked -p woom -p woom-dev-oidc && cargo build --release --locked --manifest-path woom-ai-gateway/Cargo.toml --no-default-features && playwright test -c playwright.oidc.config.ts",
+    "test:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p woom -p woom-usage -p woom-caption-worker --all-targets -- --include-ignored --test-threads=1 && cargo test -p woom-audio -p woom-config -p woom-dev-oidc -p woom-ai --all-targets -- --test-threads=1 && cargo test -p woom-ai --no-default-features --all-targets",
+    "test:e2e": "npm run build && cargo build --release --locked --bin woom-api --bin woom-worker --bin woom-ai && playwright test",
+    "test:oidc": "npm run build && cargo build --release --locked -p woom --bin woom-api --bin woom-worker --bin woom-ai && cargo build --release --locked -p woom-dev-oidc && playwright test -c playwright.oidc.config.ts",
     "test:webrtc": "playwright test -c playwright.webrtc.config.ts",
     "test:online": "playwright test -c playwright.online.config.ts"
   },

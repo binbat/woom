@@ -3,14 +3,44 @@ name = "woom"
 version = "0.1.0"
 edition = "2021"
 
+default-run = "woom-api"
+
 [workspace]
-members = ["crates/woom-audio", "crates/woom-usage", "crates/woom-dev-oidc"]
-exclude = ["woom-caption-worker", "woom-ai-gateway"]
+members = [
+  ".",
+  "crates/woom-audio",
+  "crates/woom-config",
+  "crates/woom-usage",
+  "crates/woom-dev-oidc",
+  "woom-ai",
+  "woom-caption-worker",
+]
+default-members = ["."]
+
+[features]
+default = []
+local-speech = ["woom-ai/local-speech"]
+captions = ["dep:woom-caption-worker"]
+all-in-one = ["captions"]
+
+[[bin]]
+name = "woom"
+path = "src/bin/woom.rs"
+required-features = ["all-in-one"]
+
+[[bin]]
+name = "woom-caption-worker"
+path = "src/bin/woom-caption-worker.rs"
+required-features = ["captions"]
 
 [dependencies]
 woom-usage = { path = "crates/woom-usage" }
-woom-ai = { path = "woom-ai-gateway", default-features = false }
+woom-config = { path = "crates/woom-config" }
+woom-ai = { path = "woom-ai", default-features = false }
+woom-caption-worker = { path = "woom-caption-worker", optional = true }
 woom-audio = { path = "crates/woom-audio" }
+anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
 mp4-atom = "0.18"
 aws-lc-rs = "1"
 base64 = "0.22"
@@ -28,6 +58,7 @@ sqlx = { package = "sqlx-postgres", version = "0.8.6", default-features = false,
 sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "json"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = "0.7"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tower-http = { version = "0.7", features = ["trace"] }
 tracing = "0.1"

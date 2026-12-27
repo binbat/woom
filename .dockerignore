@@ -4,9 +4,9 @@
 /static/dist
 /data
 /woom-caption-worker/target
-/woom-ai-gateway/scripts/.venv
+/woom-ai/scripts/.venv
 /sherpa-onnx-*
-/woom-ai-gateway/scripts/sherpa-onnx-*
+/woom-ai/scripts/sherpa-onnx-*
 /.git
 /test-results
 /playwright-report
@@ -14,4 +14,4 @@
 .vscode
 node_modules
 
-/woom-ai-gateway/target
+/woom-ai/target

@@ -161,7 +161,7 @@ impl Emitter {
 }
 
 /// Reframe only the requested audio interval, retaining 80 ms of decoder
-/// preroll. No audio decoding or re-encoding occurs in the cloud gateway.
+/// preroll. No audio decoding or re-encoding occurs in the cloud AI service.
 fn utterance(bytes: &[u8], start: u64, end: Option<u64>) -> Option<(Vec<u8>, u64)> {
     let mut reader = ogg::reading::PacketReader::new(Cursor::new(bytes));
     let header = reader.read_packet().ok()??;
@@ -527,7 +527,7 @@ async fn open_qwen_stream(
         .cfg
         .qwen_api_key
         .as_deref()
-        .ok_or("QWEN_API_KEY is not configured")?;
+        .ok_or("ai.qwen_api_key is not configured")?;
     let url = state.cfg.realtime_asr_ws_url.clone().unwrap_or_else(|| {
         if let Some(base) = state.cfg.qwen_url.as_deref() {
             if let Ok(parsed) = reqwest::Url::parse(base) {

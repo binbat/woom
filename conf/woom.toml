@@ -1,0 +1,104 @@
+# WOOM unified configuration. Every binary accepts --config /path/to/woom.toml.
+# Environment overrides use WOOM__ with double underscores between fields, for
+# example WOOM__DATABASE__URL and WOOM__AI__QWEN_API_KEY. Environment wins.
+
+[log]
+level = "info"
+
+[api]
+listen = "0.0.0.0:4000"
+public_url = ""
+instance_id = ""
+
+[worker]
+listen = "0.0.0.0:4002"
+
+[database]
+url = "postgresql://woom:woom@localhost:5432/woom"
+
+[liveman]
+url = "http://localhost:7777"
+token = ""
+
+[auth]
+# Required for woom-api, woom-worker and woom. Generate with openssl rand -hex 32.
+secret = ""
+# Required only for caption ingestion and woom-caption-worker.
+caption_token = ""
+log_read_token = ""
+
+[admin]
+user = ""
+password = ""
+
+[oidc]
+issuer = ""
+client_id = ""
+client_secret = ""
+# Also set api.public_url to enable OIDC.
+
+[events]
+cable = false
+
+[ai]
+# Client URL used by WOOM workers; listen is the woom-ai server address.
+url = "http://127.0.0.1:6005"
+listen = "127.0.0.1:6005"
+# Required for woom-ai and its clients. Generate with openssl rand -hex 32.
+token = ""
+qwen_api_key = ""
+# Empty with qwen_api_key selects DashScope's compatible-mode endpoint.
+qwen_url = ""
+translation_model = "qwen-plus"
+realtime_asr_model = "fun-asr-realtime"
+realtime_asr_ws_url = ""
+asr_model = "qwen3-asr-flash"
+caption_stt_provider = "qwen"
+caption_stt_fallback_ws_url = ""
+caption_correction_model = "qwen3-asr-flash"
+corrector_url = "http://127.0.0.1:6007"
+corrector_fallback_url = ""
+deepseek_api_key = ""
+deepseek_url = "https://api.deepseek.com/v1"
+minutes_url = ""
+minutes_model = ""
+minutes_api_key = ""
+minutes_fallback_url = "https://api.deepseek.com/v1"
+minutes_fallback_model = "deepseek-chat"
+minutes_fallback_api_key = ""
+ollama_url = ""
+ollama_model = ""
+local_asr_model = "local-streaming-asr"
+local_correction_model = "paraformer-zh"
+usage_rates_file = ""
+
+[ai.streaming]
+listen = "127.0.0.1:6006"
+model_dir = "./sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20"
+int8 = true
+num_threads = 2
+max_connections = 8
+rule1_min_trailing_silence = 0.8
+rule2_min_trailing_silence = 0.25
+rule3_min_utterance_length = 20.0
+
+[ai.correction]
+listen = "127.0.0.1:6007"
+model_dir = "/opt/sherpa-onnx-paraformer-zh-2024-03-09"
+num_threads = 1
+max_concurrent = 1
+
+[caption]
+# Used by the woom all-in-one binary. The standalone caption binary always runs.
+enabled = false
+# Empty derives http://127.0.0.1:<api port>; set it for a remote API.
+woom_url = ""
+max_streams = 128
+poll_interval_secs = 3
+min_interval_ms = 300
+
+[caption.vad]
+enabled = true
+pre_roll_ms = 300
+silence_ms = 800
+min_speech_ms = 64

@@ -1,38 +1,20 @@
 use anyhow::{ensure, Context, Result};
 use sherpa_onnx::{OfflineRecognizerConfig, OnlineRecognizerConfig};
 use std::path::{Path, PathBuf};
+use woom_config::{CorrectionConfig, StreamingConfig};
 
-pub fn env(key: &str, default: &str) -> String {
-    std::env::var(key)
-        .ok()
-        .filter(|x| !x.is_empty())
-        .unwrap_or_else(|| default.to_string())
-}
-
-pub fn positive(key: &str, default: usize) -> Result<usize> {
-    let value = env(key, &default.to_string())
-        .parse::<usize>()
-        .with_context(|| format!("invalid {key}"))?;
+fn positive(value: usize, name: &str) -> Result<usize> {
     ensure!(
         value > 0 && value <= i32::MAX as usize,
-        "{key} must be a positive 32-bit integer"
+        "{name} must be a positive 32-bit integer"
     );
     Ok(value)
 }
 
-pub fn port(key: &str, default: u16) -> Result<u16> {
-    env(key, &default.to_string())
-        .parse()
-        .with_context(|| format!("invalid {key}"))
-}
-
-fn seconds(key: &str, default: f32) -> Result<f32> {
-    let value = env(key, &default.to_string())
-        .parse::<f32>()
-        .with_context(|| format!("invalid {key}"))?;
+fn seconds(value: f32, name: &str) -> Result<f32> {
     ensure!(
         value.is_finite() && value > 0.0,
-        "{key} must be finite and positive"
+        "{name} must be finite and positive"
     );
     Ok(value)
 }
@@ -67,35 +49,44 @@ fn find_model(directory: &Path, prefix: &str, prefer_int8: bool) -> Result<Optio
     paths.first().map(checked_file).transpose()
 }
 
-pub fn online_config() -> Result<OnlineRecognizerConfig> {
-    let directory = PathBuf::from(env(
-        "SHERPA_MODEL_DIR",
-        "./sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
-    ));
-    let prefer_int8 = env("SHERPA_INT8", "1") != "0";
+pub fn online_config(settings: &StreamingConfig) -> Result<OnlineRecognizerConfig> {
+    let directory = &settings.model_dir;
+    positive(settings.num_threads, "ai.streaming.num_threads")?;
+    positive(settings.max_connections, "ai.streaming.max_connections")?;
     let mut config = OnlineRecognizerConfig {
         enable_endpoint: true,
-        rule1_min_trailing_silence: seconds("SHERPA_RULE1_MIN_TRAILING_SILENCE", 0.8)?,
-        rule2_min_trailing_silence: seconds("SHERPA_RULE2_MIN_TRAILING_SILENCE", 0.25)?,
-        rule3_min_utterance_length: seconds("SHERPA_RULE3_MIN_UTTERANCE_LENGTH", 20.0)?,
+        rule1_min_trailing_silence: seconds(
+            settings.rule1_min_trailing_silence,
+            "ai.streaming.rule1_min_trailing_silence",
+        )?,
+        rule2_min_trailing_silence: seconds(
+            settings.rule2_min_trailing_silence,
+            "ai.streaming.rule2_min_trailing_silence",
+        )?,
+        rule3_min_utterance_length: seconds(
+            settings.rule3_min_utterance_length,
+            "ai.streaming.rule3_min_utterance_length",
+        )?,
         decoding_method: Some("greedy_search".into()),
         ..Default::default()
     };
-    config.model_config.tokens = Some(checked_file(env(
-        "SHERPA_TOKENS",
-        &directory.join("tokens.txt").to_string_lossy(),
-    ))?);
-    config.model_config.num_threads = positive("SHERPA_NUM_THREADS", 2)? as i32;
+    let tokens = settings
+        .tokens
+        .clone()
+        .unwrap_or_else(|| directory.join("tokens.txt"));
+    config.model_config.tokens = Some(checked_file(tokens)?);
+    config.model_config.num_threads = settings.num_threads as i32;
     config.model_config.provider = Some("cpu".into());
-    let paths = ["SHERPA_ENCODER", "SHERPA_DECODER", "SHERPA_JOINER"]
-        .into_iter()
-        .map(|key| std::env::var(key).ok().filter(|x| !x.is_empty()))
-        .collect::<Vec<_>>();
+    let paths = [
+        settings.encoder.clone(),
+        settings.decoder.clone(),
+        settings.joiner.clone(),
+    ];
     let explicit = paths.iter().any(Option::is_some);
     let component = |index: usize, prefix: &str| -> Result<Option<String>> {
         match &paths[index] {
             Some(path) => Ok(Some(checked_file(path)?)),
-            None => find_model(&directory, prefix, prefer_int8),
+            None => find_model(directory, prefix, settings.int8),
         }
     };
     let encoder = component(0, "encoder")?;
@@ -119,24 +110,25 @@ pub fn online_config() -> Result<OnlineRecognizerConfig> {
     Ok(config)
 }
 
-pub fn offline_config() -> Result<OfflineRecognizerConfig> {
-    let directory = PathBuf::from(env(
-        "PARAFORMER_MODEL_DIR",
-        "/opt/sherpa-onnx-paraformer-zh-2024-03-09",
-    ));
+pub fn offline_config(settings: &CorrectionConfig) -> Result<OfflineRecognizerConfig> {
+    let directory: &PathBuf = &settings.model_dir;
+    positive(settings.num_threads, "ai.correction.num_threads")?;
+    positive(settings.max_concurrent, "ai.correction.max_concurrent")?;
     let mut config = OfflineRecognizerConfig {
         decoding_method: Some("greedy_search".into()),
         ..Default::default()
     };
-    config.model_config.paraformer.model = Some(checked_file(env(
-        "PARAFORMER_MODEL_PATH",
-        &directory.join("model.int8.onnx").to_string_lossy(),
-    ))?);
-    config.model_config.tokens = Some(checked_file(env(
-        "PARAFORMER_TOKENS_PATH",
-        &directory.join("tokens.txt").to_string_lossy(),
-    ))?);
-    config.model_config.num_threads = positive("PARAFORMER_NUM_THREADS", 1)? as i32;
+    let model = settings
+        .model_path
+        .clone()
+        .unwrap_or_else(|| directory.join("model.int8.onnx"));
+    let tokens = settings
+        .tokens_path
+        .clone()
+        .unwrap_or_else(|| directory.join("tokens.txt"));
+    config.model_config.paraformer.model = Some(checked_file(model)?);
+    config.model_config.tokens = Some(checked_file(tokens)?);
+    config.model_config.num_threads = settings.num_threads as i32;
     config.model_config.provider = Some("cpu".into());
     tracing::info!(model_dir = %directory.display(), "loading offline Paraformer");
     Ok(config)

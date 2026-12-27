@@ -7,8 +7,10 @@ pub use keywords::{normalize as normalize_keywords, SpeechHints};
 pub mod local;
 mod providers;
 mod selection;
+mod server;
 mod service;
 pub use selection::{Catalog, ModelOption, Selection};
+pub use server::{serve, serve_router};
 mod stream;
 
 pub use client::Client;

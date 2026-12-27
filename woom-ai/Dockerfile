@@ -1,13 +1,18 @@
+FROM node:26-alpine AS builder-node
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
 FROM rust:1.99-bookworm AS builder
 ENV CARGO_HTTP_MULTIPLEXING=false CARGO_HTTP_TIMEOUT=120 CARGO_NET_RETRY=10
-WORKDIR /app/woom-ai-gateway
+WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends cmake \
     && rm -rf /var/lib/apt/lists/*
-COPY woom-ai-gateway/Cargo.toml woom-ai-gateway/Cargo.lock ./
-COPY woom-ai-gateway/src ./src
-COPY crates/woom-audio /app/crates/woom-audio
-COPY crates/woom-usage /app/crates/woom-usage
-RUN cargo build --release --locked
+COPY . .
+COPY --from=builder-node /app/static/dist /app/static/dist
+RUN cargo build --release --locked --bin woom-ai --features local-speech
 
 FROM debian:bookworm-slim AS models
 RUN apt-get update \
@@ -32,27 +37,27 @@ RUN curl -fsSL "$MODEL_URL" -o /tmp/model.tar.bz2 \
     && find /model -name '*.onnx' ! -name '*.int8.onnx' -delete \
     && rm -rf /model/test_wavs /tmp/model.tar.bz2
 
-# Native sherpa/ONNX Runtime libraries are linked statically. glibc and the
-# platform C++/OpenMP runtimes remain system dependencies; no Python or FFmpeg.
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libstdc++6 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /app/woom-ai-gateway/target/release/woom-ai-gateway /usr/local/bin/woom-ai-gateway
-ENV WOOM_AI_HOST=0.0.0.0 WOOM_AI_PORT=6005
+COPY --from=builder /app/target/release/woom-ai /usr/local/bin/woom-ai
+ENV WOOM__AI__LISTEN=0.0.0.0:6005
 EXPOSE 6005
-ENTRYPOINT ["woom-ai-gateway"]
-CMD ["serve"]
+ENTRYPOINT ["woom-ai"]
+CMD ["--config", "/etc/woom/woom.toml", "serve"]
 
 FROM runtime AS stt
 COPY --from=streaming-model /model /opt/model
-ENV SHERPA_MODEL_DIR=/opt/model STT_WS_HOST=0.0.0.0 STT_WS_PORT=6006
+ENV WOOM__AI__STREAMING__MODEL_DIR=/opt/model \
+    WOOM__AI__STREAMING__LISTEN=0.0.0.0:6006
 EXPOSE 6006
-CMD ["streaming"]
+CMD ["--config", "/etc/woom/woom.toml", "streaming"]
 
 FROM runtime AS paraformer
 COPY --from=correction-model /model /opt/model
-ENV PARAFORMER_MODEL_DIR=/opt/model PARAFORMER_HOST=0.0.0.0 \
-    PARAFORMER_PORT=6007 PARAFORMER_NUM_THREADS=1
+ENV WOOM__AI__CORRECTION__MODEL_DIR=/opt/model \
+    WOOM__AI__CORRECTION__LISTEN=0.0.0.0:6007 \
+    WOOM__AI__CORRECTION__NUM_THREADS=1
 EXPOSE 6007
-CMD ["corrector"]
+CMD ["--config", "/etc/woom/woom.toml", "corrector"]

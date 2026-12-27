@@ -29,7 +29,9 @@ impl Store {
         self.postgres.as_ref()
     }
 
-    pub(crate) async fn ensure_execution_schema(pool: &PgPool) -> Result<(), StoreError> {
+    pub(crate) async fn ensure_execution_schema(
+        connection: &mut sqlx::PgConnection,
+    ) -> Result<(), StoreError> {
         query(
             "CREATE TABLE IF NOT EXISTS woom_leases (
                 resource TEXT PRIMARY KEY,
@@ -40,7 +42,7 @@ impl Store {
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )",
         )
-        .execute(pool)
+        .execute(&mut *connection)
         .await?;
         query(
             "CREATE TABLE IF NOT EXISTS woom_jobs (
@@ -61,18 +63,18 @@ impl Store {
                 UNIQUE (kind, resource)
             )",
         )
-        .execute(pool)
+        .execute(&mut *connection)
         .await?;
         query(
             "ALTER TABLE woom_jobs ADD COLUMN IF NOT EXISTS queue TEXT NOT NULL DEFAULT 'default'",
         )
-        .execute(pool)
+        .execute(&mut *connection)
         .await?;
         query(
             "CREATE INDEX IF NOT EXISTS woom_jobs_queue_claim_idx
              ON woom_jobs (kind, queue, status, available_at, lease_expires_at, created_at)",
         )
-        .execute(pool)
+        .execute(&mut *connection)
         .await?;
         query(
             "CREATE TABLE IF NOT EXISTS woom_job_chunks (
@@ -83,7 +85,7 @@ impl Store {
                 PRIMARY KEY (job_id, chunk_key)
             )",
         )
-        .execute(pool)
+        .execute(&mut *connection)
         .await?;
         Ok(())
     }

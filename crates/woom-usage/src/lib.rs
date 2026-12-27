@@ -283,7 +283,7 @@ impl Meter {
         let journal =
             Journal::open(path).with_context(|| format!("opening usage journal {path}"))?;
         let rates = load_rates(rates_file).with_context(|| match rates_file {
-            Some(file) => format!("loading usage rates from WOOM_AI_RATES_FILE={file}"),
+            Some(file) => format!("loading usage rates from ai.usage_rates_file={file}"),
             None => "loading usage rates".to_string(),
         })?;
         let meter = Self {

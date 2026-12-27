@@ -48,29 +48,39 @@ struct CorrectionState {
     capacity: Arc<Semaphore>,
 }
 
-pub fn streaming_from_env() -> Result<(Router, String, u16)> {
-    let model =
-        OnlineRecognizer::create(&config::online_config()?).context("load streaming model")?;
+pub fn streaming(
+    settings: &woom_config::StreamingConfig,
+    model_name: String,
+) -> Result<(Router, std::net::SocketAddr)> {
+    let model = OnlineRecognizer::create(&config::online_config(settings)?)
+        .context("load streaming model")?;
     Ok((
         streaming_router(
-            Arc::new(SherpaStreaming(Arc::new(model))),
-            config::positive("SHERPA_MAX_CONNECTIONS", 8)?,
+            Arc::new(SherpaStreaming {
+                recognizer: Arc::new(model),
+                model_name,
+            }),
+            settings.max_connections,
         ),
-        config::env("STT_WS_HOST", "127.0.0.1"),
-        config::port("STT_WS_PORT", 6006)?,
+        settings.listen,
     ))
 }
 
-pub fn corrector_from_env() -> Result<(Router, String, u16)> {
-    let model =
-        OfflineRecognizer::create(&config::offline_config()?).context("load Paraformer model")?;
+pub fn corrector(
+    settings: &woom_config::CorrectionConfig,
+    model_name: String,
+) -> Result<(Router, std::net::SocketAddr)> {
+    let model = OfflineRecognizer::create(&config::offline_config(settings)?)
+        .context("load Paraformer model")?;
     Ok((
         correction_router(
-            Arc::new(SherpaCorrection(model)),
-            config::positive("PARAFORMER_MAX_CONCURRENT", 1)?,
+            Arc::new(SherpaCorrection {
+                recognizer: model,
+                model_name,
+            }),
+            settings.max_concurrent,
         ),
-        config::env("PARAFORMER_HOST", "127.0.0.1"),
-        config::port("PARAFORMER_PORT", 6007)?,
+        settings.listen,
     ))
 }
 
@@ -491,7 +501,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires SHERPA_MODEL_DIR and SHERPA_TEST_AUDIO with real speech"]
     async fn real_streaming_model_recognizes_speech_over_websocket() {
-        let (app, _, _) = streaming_from_env().unwrap();
+        let settings = woom_config::StreamingConfig {
+            model_dir: std::env::var("SHERPA_MODEL_DIR").unwrap().into(),
+            ..Default::default()
+        };
+        let (app, _) = streaming(&settings, "test-streaming".into()).unwrap();
         let server = serve(app).await;
         let audio = std::fs::read(std::env::var("SHERPA_TEST_AUDIO").unwrap()).unwrap();
         let (mut ws, _) = connect_async(server.origin.replace("http://", "ws://"))
@@ -530,7 +544,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires PARAFORMER_MODEL_DIR and SHERPA_TEST_AUDIO with real speech"]
     async fn real_paraformer_model_recognizes_speech_over_http() {
-        let (app, _, _) = corrector_from_env().unwrap();
+        let settings = woom_config::CorrectionConfig {
+            model_dir: std::env::var("PARAFORMER_MODEL_DIR").unwrap().into(),
+            ..Default::default()
+        };
+        let (app, _) = corrector(&settings, "test-corrector".into()).unwrap();
         let server = serve(app).await;
         let audio = std::fs::read(std::env::var("SHERPA_TEST_AUDIO").unwrap()).unwrap();
         let body = [0u32.to_le_bytes().as_slice(), &audio].concat();

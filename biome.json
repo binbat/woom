@@ -10,7 +10,7 @@
       "!static",
       "!target",
       "!woom-caption-worker",
-      "!woom-ai-gateway",
+      "!woom-ai",
       "!**/target",
       "!**/compiler_depend.ts",
       "!test-results",

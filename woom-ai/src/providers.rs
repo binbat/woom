@@ -28,8 +28,8 @@ impl Engine {
                 woom_usage::Meter::open(path, cfg.usage_rates_file.as_deref()).unwrap_or_else(
                     |error| {
                         panic!(
-                            "invalid usage configuration (WOOM_AI_USAGE_DATABASE={path}, \
-                             WOOM_AI_RATES_FILE={:?}): {error:#}",
+                            "invalid usage configuration (usage_database={path}, \
+                             ai.usage_rates_file={:?}): {error:#}",
                             cfg.usage_rates_file
                         )
                     },
