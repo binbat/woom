@@ -276,45 +276,6 @@ pub fn sanitize(context: &mut Context) {
     }
 }
 
-/// Format liveman's scoped TURN credentials as WHIP/WHEP `Link` headers.
-/// Mirrors live777's `iceserver::link_header` wire format, including JSON
-/// escaping of the username and credential.
-pub fn ice_server_links(ice_servers: &serde_json::Value) -> Vec<String> {
-    let Some(servers) = ice_servers.as_array() else {
-        return Vec::new();
-    };
-    let quote = |value: &str| {
-        let encoded = serde_json::to_string(value).unwrap_or_default();
-        encoded
-            .get(1..encoded.len().saturating_sub(1))
-            .unwrap_or_default()
-            .to_string()
-    };
-    servers
-        .iter()
-        .flat_map(|server| {
-            let username = server["username"].as_str().unwrap_or_default();
-            let credential = server["credential"].as_str().unwrap_or_default();
-            let credentials = if username.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "; username=\"{}\"; credential=\"{}\"",
-                    quote(username),
-                    quote(credential)
-                )
-            };
-            server["urls"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|url| url.as_str())
-                .map(move |url| format!("<{url}>; rel=\"ice-server\"{credentials}"))
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
 #[derive(Clone)]
 pub struct Meter {
     pub journal: Journal,
@@ -706,24 +667,6 @@ mod tests {
         assert_eq!(attempt.record.completeness, "complete");
         assert_eq!(attempt.record.measurements["audio.input.ms"], 2500);
         attempt.finish("completed").await.unwrap();
-    }
-
-    #[test]
-    fn scoped_turn_credentials_use_the_live777_link_wire_format() {
-        let links = ice_server_links(&serde_json::json!([
-            {"urls": ["stun:stun.example.com:19302"]},
-            {"urls": ["turn:turn.example.com"], "username": "u,1", "credential": "p\"q"},
-            {"urls": [], "username": "unused", "credential": "unused"}
-        ]));
-        assert_eq!(
-            links,
-            [
-                "<stun:stun.example.com:19302>; rel=\"ice-server\"".to_string(),
-                "<turn:turn.example.com>; rel=\"ice-server\"; username=\"u,1\"; credential=\"p\\\"q\""
-                    .to_string()
-            ]
-        );
-        assert!(ice_server_links(&serde_json::json!({})).is_empty());
     }
 
     #[test]

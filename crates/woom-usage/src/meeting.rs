@@ -15,18 +15,11 @@ pub struct TrafficUsage {
     pub egress_bytes: u128,
     #[serde(serialize_with = "decimal")]
     pub total_bytes: u128,
-    #[serde(serialize_with = "decimal")]
-    pub turn_client_ingress_bytes: u128,
-    #[serde(serialize_with = "decimal")]
-    pub turn_client_egress_bytes: u128,
 }
 
 impl TrafficUsage {
     fn is_zero(&self) -> bool {
-        self.ingress_bytes == 0
-            && self.egress_bytes == 0
-            && self.turn_client_ingress_bytes == 0
-            && self.turn_client_egress_bytes == 0
+        self.ingress_bytes == 0 && self.egress_bytes == 0
     }
 }
 
@@ -110,14 +103,6 @@ impl UsageTotals {
                 self.traffic.total_bytes += value;
             }
         }
-        if record.feature == "turn" {
-            if let Some(value) = measurement("turn.client.ingress.bytes") {
-                self.traffic.turn_client_ingress_bytes += value;
-            }
-            if let Some(value) = measurement("turn.client.egress.bytes") {
-                self.traffic.turn_client_egress_bytes += value;
-            }
-        }
         if record.category == "ai" {
             if let Some(value) = measurement("input.tokens") {
                 self.tokens.input += value;
@@ -197,12 +182,10 @@ impl MeetingUsage {
             ..Default::default()
         };
         let mut latest = BTreeMap::<&str, &Record>::new();
-        for record in records.iter().filter(|record| {
-            record.context.resource_id == meeting_no
-                    // liveman's scope marker is diagnostic only; the allocation
-                    // records carry the TURN usage.
-                    && !record.id.starts_with("turn-scope:")
-        }) {
+        for record in records
+            .iter()
+            .filter(|record| record.context.resource_id == meeting_no)
+        {
             if latest
                 .get(record.id.as_str())
                 .is_none_or(|old| old.revision < record.revision)
@@ -277,13 +260,6 @@ mod tests {
         media
             .measurements
             .insert("sfu.rtp.egress.payload_bytes".into(), 999);
-        let mut turn = record("turn", "turn", "turn");
-        turn.measurements
-            .insert("turn.client.ingress.bytes".into(), 40);
-        turn.measurements
-            .insert("turn.client.egress.bytes".into(), 60);
-        turn.measurements
-            .insert("turn.peer.ingress.bytes".into(), 999);
         let mut text = record("text", "ai", "minutes");
         text.measurements.insert("input.tokens".into(), 100);
         text.measurements.insert("output.tokens".into(), 30);
@@ -314,13 +290,11 @@ mod tests {
 
         let report = MeetingUsage::from_records(
             "meeting-1".into(),
-            vec![media, turn, text, captions, correction, translation],
+            vec![media, text, captions, correction, translation],
         );
         assert_eq!(report.totals.traffic.ingress_bytes, 100);
         assert_eq!(report.totals.traffic.egress_bytes, 250);
         assert_eq!(report.totals.traffic.total_bytes, 350);
-        assert_eq!(report.totals.traffic.turn_client_ingress_bytes, 40);
-        assert_eq!(report.totals.traffic.turn_client_egress_bytes, 60);
         assert_eq!(report.totals.tokens.input, 100);
         assert_eq!(report.totals.tokens.output, 30);
         assert_eq!(report.totals.tokens.total, 130);
@@ -373,20 +347,18 @@ mod tests {
     }
 
     #[test]
-    fn audit_attempts_are_bounded_and_scope_markers_are_diagnostic_only() {
-        let mut records: Vec<Record> = (0..MAX_ATTEMPTS + 5)
+    fn audit_attempts_are_bounded() {
+        let records: Vec<Record> = (0..MAX_ATTEMPTS + 5)
             .map(|index| record(&format!("attempt-{index}"), "ai", "minutes"))
             .collect();
-        let mut marker = record("turn-scope:scope-1", "turn", "turn");
-        marker.completeness = "pending".into();
-        records.push(marker);
         let report = MeetingUsage::from_records("meeting-1".into(), records);
         assert_eq!(report.attempts.len(), MAX_ATTEMPTS);
         assert_eq!(report.record_count, (MAX_ATTEMPTS + 5) as u64);
         assert_eq!(report.incomplete_records, 0);
-        assert!(report.attempts.iter().all(|attempt| {
-            attempt.feature == "minutes" && !attempt.id.starts_with("turn-scope:")
-        }));
+        assert!(report
+            .attempts
+            .iter()
+            .all(|attempt| attempt.feature == "minutes"));
     }
 
     #[test]

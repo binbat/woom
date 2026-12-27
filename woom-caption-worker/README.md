@@ -32,7 +32,6 @@ The worker reads the shared `woom.toml` and `WOOM__...` overrides:
 | `caption.woom_url` | local API address | API discovery and caption writes |
 | `auth.caption_token` | required | Matches the API caption token; at least 32 bytes |
 | `liveman.url` / `liveman.token` | `http://localhost:7777` / empty | Media endpoint and bearer token |
-| `liveman.turn_provider_id` | empty | Optional liveman TURN provider for meeting-scoped credentials |
 | `ai.url` / `ai.token` | `http://127.0.0.1:6005` / required | Realtime ASR endpoint and token |
 | `database.url` | required | Caption stream lease database |
 | `api.instance_id` | random UUID | Explicit worker identity |

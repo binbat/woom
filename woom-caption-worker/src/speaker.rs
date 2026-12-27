@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::speech::{self, InputEvent};
 use crate::stt::{ServerMessage, SttConnector};
-use crate::whep::{scoped_turn_ice_servers, WhepSubscriber};
+use crate::whep::WhepSubscriber;
 use crate::woom::{CaptionSegment, WoomClient};
 use crate::{CaptionStreamKey, Config};
 
@@ -57,7 +57,7 @@ async fn run_inner(
     stt: Arc<dyn SttConnector>,
     cancel: CancellationToken,
 ) {
-    let Some(mut subscriber) = connect_whep_loop(&cfg, &key, &woom, &cancel).await else {
+    let Some(mut subscriber) = connect_whep_loop(&cfg, &key, &cancel).await else {
         return;
     };
     info!("caption pipeline started");
@@ -153,7 +153,6 @@ async fn poll_sleep(sleep_opt: &mut SleepOpt) {
 async fn connect_whep_loop(
     cfg: &Config,
     key: &CaptionStreamKey,
-    woom: &WoomClient,
     cancel: &CancellationToken,
 ) -> Option<WhepSubscriber> {
     let stream_id = &key.stream_id;
@@ -163,21 +162,11 @@ async fn connect_whep_loop(
         if cancel.is_cancelled() {
             return None;
         }
-        let scoped_ice_servers = scoped_turn_ice_servers(cfg, key).await;
-        if cfg.turn_provider_id.is_some() && scoped_ice_servers.is_none() {
-            if let Err(error) = woom
-                .report_turn_attribution_failure(&key.room_id, &key.meeting_no)
-                .await
-            {
-                warn!("could not report TURN attribution failure: {error:#}");
-            }
-        }
         match WhepSubscriber::connect(
             &cfg.live777_url,
             stream_id,
             cfg.live777_token.as_deref(),
             Some(&context),
-            scoped_ice_servers,
         )
         .await
         {

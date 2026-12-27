@@ -35,8 +35,6 @@ pub struct Config {
     pub caption_token: String,
     pub live777_url: String,
     pub live777_token: Option<String>,
-    /// Id from liveman's `[usage.turns]`; enables meeting-scoped TURN credentials.
-    pub turn_provider_id: Option<String>,
     pub ai_url: String,
     pub ai_token: String,
     pub database_url: String,
@@ -81,11 +79,6 @@ impl Config {
             caption_token: caption_token.clone(),
             live777_url: value.liveman.url.clone(),
             live777_token: non_empty(&value.liveman.token),
-            turn_provider_id: value
-                .liveman
-                .turn_provider_id
-                .as_deref()
-                .and_then(non_empty),
             ai_url: value.ai.url.clone(),
             ai_token: value.ai.token.clone(),
             database_url: value.database.url.clone(),

@@ -48,9 +48,6 @@ const incompleteText = computed(() => {
   if (report.value.recordsTruncated) {
     parts.push(t('usage_records_truncated'))
   }
-  if (report.value.turnAttributionIncomplete) {
-    parts.push(t('usage_turn_attribution_incomplete'))
-  }
   parts.push(...sourceIssues.value)
   return parts.join(' ')
 })
@@ -154,11 +151,6 @@ onUnmounted(() => {
           <div class="mt-2 flex flex-col text-xs">
             <span>{{ t('usage_ingress') }} · {{ formatExactBytes(report.traffic.ingressBytes) }}</span>
             <span>{{ t('usage_egress') }} · {{ formatExactBytes(report.traffic.egressBytes) }}</span>
-            <template v-if="report.traffic.turnClientIngressBytes !== '0' || report.traffic.turnClientEgressBytes !== '0'">
-              <span class="mt-1 text-muted">{{ t('usage_turn_client') }}</span>
-              <span>{{ t('usage_ingress') }} · {{ formatExactBytes(report.traffic.turnClientIngressBytes) }}</span>
-              <span>{{ t('usage_egress') }} · {{ formatExactBytes(report.traffic.turnClientEgressBytes) }}</span>
-            </template>
           </div>
         </section>
         <section class="rounded-lg border border-line p-3" data-testid="usage-tokens">

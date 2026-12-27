@@ -81,26 +81,6 @@ fn stripped(name: &HeaderName, connection: &[HeaderName], request: bool) -> bool
         || connection.contains(name)
 }
 
-/// Link headers advertising ICE servers, as emitted by live777/liveman.
-fn is_ice_server_link(value: &HeaderValue) -> bool {
-    let Ok(text) = value.to_str() else {
-        return false;
-    };
-    let lower = text.to_ascii_lowercase();
-    lower.contains("rel=\"ice-server\"") || lower.contains("rel=ice-server")
-}
-
-fn is_turn_ice_server_link(value: &HeaderValue) -> bool {
-    if !is_ice_server_link(value) {
-        return false;
-    }
-    let Ok(text) = value.to_str() else {
-        return false;
-    };
-    let target = text.trim_start().to_ascii_lowercase();
-    target.starts_with("<turn:") || target.starts_with("<turns:")
-}
-
 fn canonical_media_path(path: &str) -> Option<&str> {
     ["/whip/", "/whep/", "/session/"]
         .into_iter()
@@ -568,20 +548,6 @@ pub async fn forward(
         StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let upstream_url = response.url().clone();
     let connection = connection_headers(response.headers());
-    let purpose = if crate::cable::events_room_id(&stream_id).is_some() {
-        "events"
-    } else if stream_id.ends_with("-screen") {
-        "screen"
-    } else {
-        "camera"
-    };
-    // Replace TURN links with scoped credentials while retaining STUN and
-    // other non-TURN gathering paths from the upstream response.
-    let scoped_links = if is_initial && status.is_success() {
-        crate::usage::scoped_turn_links(&state, &grant.meeting_no, &user.0, purpose).await
-    } else {
-        None
-    };
     let mut session_mapping = None;
     let mut builder = Response::builder().status(status);
     for (name, value) in response.headers() {
@@ -610,17 +576,8 @@ pub async fn forward(
                 }
                 builder = builder.header(name, location.value);
             }
-        } else if name == header::LINK && scoped_links.is_some() && is_turn_ice_server_link(value) {
-            continue;
         } else {
             builder = builder.header(name, value);
-        }
-    }
-    if let Some(links) = scoped_links {
-        for link in links {
-            if let Ok(value) = HeaderValue::from_str(&link) {
-                builder = builder.header(header::LINK, value);
-            }
         }
     }
     match response.bytes().await {
@@ -666,6 +623,14 @@ pub async fn forward(
             if let Some((path, session)) = session_mapping {
                 match register_media_session(&state, path, session.clone()).await {
                     Ok(replaced) => {
+                        let purpose = if crate::cable::events_room_id(&session.stream_id).is_some()
+                        {
+                            "events"
+                        } else if session.stream_id.ends_with("-screen") {
+                            "screen"
+                        } else {
+                            "camera"
+                        };
                         if let Err(error) = crate::usage::remember_media_session(
                             &state.usage,
                             &session.resource,
@@ -711,25 +676,6 @@ pub async fn forward(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn scoped_credentials_replace_only_turn_links() {
-        assert!(is_turn_ice_server_link(&HeaderValue::from_static(
-            "<turn:turn.example.com>; rel=\"ice-server\"; username=\"u\"; credential=\"p\""
-        )));
-        assert!(is_turn_ice_server_link(&HeaderValue::from_static(
-            "<turns:turn.example.com?transport=tcp>; rel=ice-server"
-        )));
-        assert!(!is_turn_ice_server_link(&HeaderValue::from_static(
-            "<stun:stun.example.com>; rel=ice-server"
-        )));
-        assert!(!is_turn_ice_server_link(&HeaderValue::from_static(
-            "<stuns:stun.example.com>; rel=ice-server"
-        )));
-        assert!(!is_turn_ice_server_link(&HeaderValue::from_static(
-            "<https://example.com/next>; rel=\"next\""
-        )));
-    }
 
     #[test]
     fn connection_and_credentials_are_not_forwarded() {

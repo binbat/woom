@@ -10,8 +10,6 @@
 //! - `POST {woom_url}/room/{roomId}/caption` submits a caption segment
 //!   (`201 Created`). Posts sharing an `id` revise the same segment
 //!   client-side: partials of one utterance share an id, the final commits it.
-//! - `POST {woom_url}/room/{roomId}/caption/turn-attribution` reports TURN
-//!   attribution failure for the active meeting (`204 No Content`).
 
 use std::time::Duration;
 
@@ -131,29 +129,6 @@ impl WoomClient {
             .await
             .with_context(|| format!("POST {url}"))?;
         if response.status() != StatusCode::CREATED {
-            return Err(response_error("POST", &url, response).await);
-        }
-        Ok(())
-    }
-
-    pub async fn report_turn_attribution_failure(
-        &self,
-        room_id: &str,
-        meeting_no: &str,
-    ) -> Result<()> {
-        let url = format!(
-            "{}/room/{}/caption/turn-attribution",
-            self.base_url, room_id
-        );
-        let response = self
-            .http
-            .post(&url)
-            .bearer_auth(&self.caption_token)
-            .json(&serde_json::json!({"meetingNo": meeting_no}))
-            .send()
-            .await
-            .with_context(|| format!("POST {url}"))?;
-        if response.status() != StatusCode::NO_CONTENT {
             return Err(response_error("POST", &url, response).await);
         }
         Ok(())

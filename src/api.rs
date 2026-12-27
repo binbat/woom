@@ -258,10 +258,6 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_CLIENT_LOG_BODY)),
         )
         .route("/room/{roomId}/caption", post(create_caption))
-        .route(
-            "/room/{roomId}/caption/turn-attribution",
-            post(crate::usage::caption_turn_attribution),
-        )
         .route("/caption/streams", get(caption_streams))
         .route(
             "/caption/ai/correct",

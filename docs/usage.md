@@ -23,7 +23,6 @@ counter as a decimal string to avoid JavaScript's
 | --- | --- |
 | `traffic.ingressBytes`, `traffic.egressBytes` | Sum of `sfu.transport.{ingress,egress}.bytes` for attributed participant media sessions. |
 | `traffic.totalBytes` | SFU transport ingress plus egress. |
-| `traffic.turnClient{Ingress,Egress}Bytes` | TURN client-side totals, reported separately from SFU transport. |
 | `tokens.input`, `tokens.output` | Provider-reported parent input/output token counts from actual AI attempts. |
 | `tokens.total` | Input plus output tokens. |
 | `tokens.cachedInput`, `tokens.uncachedInput` | Cached-input breakdown; these subsets are not added to `tokens.total` again. |
@@ -33,8 +32,8 @@ counter as a decimal string to avoid JavaScript's
 | `asr.submittedAudioMs` | Duration of the validated Opus packet timeline submitted to those tasks, including submitted silence, preroll and overlap. |
 
 SFU transport bytes include STUN, DTLS, SRTP/SRTCP and retransmissions, but not
-IP/UDP/TCP headers. RTP payload, datachannel payload and TURN peer-side counters
-are different views and are not added to SFU transport totals. Fractional
+IP/UDP/TCP headers. RTP and datachannel payload counters are different views
+and are not added to SFU transport totals. Fractional
 provider durations in seconds are rounded to the nearest millisecond; Opus
 packet durations use the fixed 48 kHz sample timeline.
 
@@ -74,23 +73,10 @@ rather than a silent partial total.
 
 Use Live777/liveman with the usage API and journal fixes pinned by
 `crates/woom-usage`, Compose and CI. `docker/Dockerfile.live777` builds Liveion
-with its `usage` feature. Configure node IDs and usage storage upstream, plus
-TURN provider collection when required. Set `liveman.turn_provider_id` to the
-id from liveman's `[usage.turns]` to enable per-meeting TURN attribution:
-WHIP/WHEP clients then receive scoped credentials from
-`POST /api/usage/turn/credentials`, which persists the meeting/participant
-context before the credentials leave liveman. `woom-caption-worker` requests
-its own scope for `ai-audio` pulls. Without this setting, TURN allocation
-records are unallocated at liveman and `turnClient*Bytes` stays zero.
-If scoped credential issuance fails, the existing unscoped ICE servers remain
-available for connectivity, and the meeting is permanently marked with
-`turnAttributionIncomplete`. Browsers mark this directly through WOOM; the
-caption-worker reports it through
-`POST /room/{roomId}/caption/turn-attribution` with its caption token and the
-active `meetingNo`. This makes potentially unallocated relay traffic explicit.
-Diagnostic `turn-scope:*` marker records are excluded from the report.
-See the upstream `docs/guide/usage.md` for those measurement boundaries and
-collector settings.
+with its `usage` feature. Configure node IDs and usage storage upstream. WOOM
+uses the upstream ICE configuration directly and measures media at the SFU
+transport boundary. See the upstream `docs/guide/usage.md` for measurement
+boundaries and collector settings.
 
 ## API
 
@@ -107,9 +93,7 @@ mandatory. Responses have this shape:
   "traffic": {
     "ingressBytes": "1024",
     "egressBytes": "2500",
-    "totalBytes": "3524",
-    "turnClientIngressBytes": "40",
-    "turnClientEgressBytes": "60"
+    "totalBytes": "3524"
   },
   "tokens": {
     "input": "120",
@@ -133,7 +117,6 @@ mandatory. Responses have this shape:
   "incompleteRecords": 0,
   "observedAtMs": 1760000000000,
   "recordsTruncated": false,
-  "turnAttributionIncomplete": false,
   "sources": {
     "media": { "available": true, "checkedAtMs": 1760000000000 },
     "ai": { "available": true, "checkedAtMs": 1760000000000 }
@@ -147,8 +130,7 @@ meeting-level tasks with no participant remain under an empty participant ID.
 status and completeness for auditing and provider-fallback verification; it is
 capped at 100 entries while `recordCount` is the number of latest journal
 records behind the report. `recordsTruncated` means the bounded journal read
-dropped records and the totals are partial. `turnAttributionIncomplete` means
-scoped TURN credential issuance failed and relay traffic may be unallocated.
+dropped records and the totals are partial.
 The WebApp displays exact byte/token values and millisecond-precision durations,
 with human-readable byte units as an additional label.
 
@@ -158,7 +140,6 @@ with human-readable byte units as an additional label.
 | --- | --- |
 | `database.url` | Shared production PostgreSQL database for usage and application state |
 | `liveman.url`, `liveman.token` | Upstream cluster control and usage endpoint |
-| `liveman.turn_provider_id` | liveman `[usage.turns]` id; enables scoped TURN credentials for per-meeting attribution |
 | `ai.local_asr_model` | Fallback identity for a compatible local streaming provider |
 | `ai.local_correction_model` | Fallback correction identity, default `paraformer-zh` |
 | `ai.usage_rates_file` | Optional rates retained in raw internal audit records; not used by meeting totals |

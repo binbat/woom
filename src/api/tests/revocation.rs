@@ -396,7 +396,6 @@ async fn lag_after_kick_and_new_meeting_returns_only_safe_end_snapshot() {
         port: "0".to_string(),
         live777_url: "http://127.0.0.1:9".to_string(),
         live777_token: String::new(),
-        turn_provider_id: None,
         log_read_token: None,
         caption_token: None,
         ai: woom_ai::Config {

@@ -22,8 +22,6 @@ test('meeting owner sees exact traffic, token, caption and ASR totals in history
           ingressBytes: '1024',
           egressBytes: '2500',
           totalBytes: '3524',
-          turnClientIngressBytes: '40',
-          turnClientEgressBytes: '60',
         },
         tokens: {
           input: '120',
@@ -48,8 +46,6 @@ test('meeting owner sees exact traffic, token, caption and ASR totals in history
               ingressBytes: '1024',
               egressBytes: '2500',
               totalBytes: '3524',
-              turnClientIngressBytes: '40',
-              turnClientEgressBytes: '60',
             },
             tokens: {
               input: '0',
@@ -83,7 +79,6 @@ test('meeting owner sees exact traffic, token, caption and ASR totals in history
         incompleteRecords: 0,
         observedAtMs: 1,
         recordsTruncated: false,
-        turnAttributionIncomplete: false,
         sources: {
           media: { available: true, checkedAtMs: 1 },
           ai: { available: true, checkedAtMs: 1 },
@@ -95,7 +90,6 @@ test('meeting owner sees exact traffic, token, caption and ASR totals in history
   await expect(page.getByTestId('usage-traffic')).toContainText('3,524 B')
   await expect(page.getByTestId('usage-traffic')).toContainText('1,024 B')
   await expect(page.getByTestId('usage-traffic')).toContainText('2,500 B')
-  await expect(page.getByTestId('usage-traffic')).toContainText('TURN')
   await expect(page.getByTestId('usage-tokens')).toContainText('200 tokens')
   await expect(page.getByTestId('usage-tokens')).toContainText('120 tokens')
   await expect(page.getByTestId('usage-tokens')).toContainText('80 tokens')
@@ -120,18 +114,5 @@ test('meeting owner sees exact traffic, token, caption and ASR totals in history
   await expect(page.getByTestId('usage-attempt')).toContainText('qwen-plus')
   await expect(page.getByTestId('usage-audit-limit')).toContainText(
     'first 1 attempts'
-  )
-
-  await page.unroute(`**/room/${roomId}/meetings/*/usage`)
-  await page.route(`**/room/${roomId}/meetings/*/usage`, async route => {
-    const response = await route.fetch()
-    const report = await response.json()
-    await route.fulfill({
-      json: { ...report, turnAttributionIncomplete: true },
-    })
-  })
-  await page.getByTestId('usage-refresh').click()
-  await expect(page.getByTestId('usage-incomplete')).toContainText(
-    'TURN credential attribution failed'
   )
 })

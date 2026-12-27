@@ -236,7 +236,6 @@ async fn spawn_recording_app_with_store(
         port: "0".to_string(),
         live777_url: upstream_url.to_string(),
         live777_token: "upstream-token".to_string(),
-        turn_provider_id: None,
         log_read_token: None,
         caption_token: None,
         ai: woom_ai::Config {

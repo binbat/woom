@@ -99,7 +99,6 @@ async fn spawn_app_with_providers_and_store(
         port: "0".to_string(),
         live777_url: "http://127.0.0.1:9".to_string(),
         live777_token: "upstream-token".to_string(),
-        turn_provider_id: None,
         log_read_token: None,
         caption_token: Some(TEST_CAPTION_TOKEN.to_string()),
         ai: woom_ai::Config {

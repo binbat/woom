@@ -815,8 +815,6 @@ export interface UsageTotals {
     ingressBytes: string
     egressBytes: string
     totalBytes: string
-    turnClientIngressBytes: string
-    turnClientEgressBytes: string
   }
   tokens: {
     input: string
@@ -854,7 +852,6 @@ export interface UsageReport extends UsageTotals {
   observedAtMs: number
   /** True when the bounded journal read dropped records; totals are partial. */
   recordsTruncated: boolean
-  turnAttributionIncomplete: boolean
   /** `reason` is absent only when the last collection succeeded. */
   sources: Record<
     string,

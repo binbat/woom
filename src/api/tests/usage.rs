@@ -33,19 +33,6 @@ async fn meeting_usage_is_owner_scoped_exact_and_isolated_by_meeting() {
     media
         .measurements
         .insert("sfu.transport.egress.bytes".into(), 1_000);
-    let mut turn = woom_usage::Record {
-        id: "usage-turn".into(),
-        revision: 1,
-        context: crate::usage::context(&no, &member.stream_id, "camera"),
-        category: "turn".into(),
-        feature: "turn".into(),
-        completeness: "complete".into(),
-        ..Default::default()
-    };
-    turn.measurements
-        .insert("turn.client.ingress.bytes".into(), 40);
-    turn.measurements
-        .insert("turn.client.egress.bytes".into(), 60);
     let mut text = woom_usage::Record {
         id: "usage-text".into(),
         revision: 1,
@@ -92,7 +79,7 @@ async fn meeting_usage_is_owner_scoped_exact_and_isolated_by_meeting() {
     correction
         .measurements
         .insert("audio.submitted.ms".into(), 2_300);
-    let records = vec![media.clone(), turn, text, captions, correction];
+    let records = vec![media.clone(), text, captions, correction];
     state.usage.import(records.clone(), None).await.unwrap();
     state.usage.import(records, None).await.unwrap();
     let url = format!("{}/room/{room}/meetings/{no}/usage", server.origin);
@@ -116,12 +103,10 @@ async fn meeting_usage_is_owner_scoped_exact_and_isolated_by_meeting() {
         .await
         .unwrap();
     assert_eq!(report["meetingNo"], no);
-    assert_eq!(report["recordCount"], 5);
+    assert_eq!(report["recordCount"], 4);
     assert_eq!(report["traffic"]["ingressBytes"], "500");
     assert_eq!(report["traffic"]["egressBytes"], "1000");
     assert_eq!(report["traffic"]["totalBytes"], "1500");
-    assert_eq!(report["traffic"]["turnClientIngressBytes"], "40");
-    assert_eq!(report["traffic"]["turnClientEgressBytes"], "60");
     assert_eq!(report["tokens"]["input"], "120");
     assert_eq!(report["tokens"]["output"], "80");
     assert_eq!(report["tokens"]["total"], "200");
@@ -146,7 +131,7 @@ async fn meeting_usage_is_owner_scoped_exact_and_isolated_by_meeting() {
         .json()
         .await
         .unwrap();
-    assert_eq!(report["recordCount"], 5);
+    assert_eq!(report["recordCount"], 4);
     assert_eq!(report["traffic"]["totalBytes"], "1750");
 
     state.store.end(&room, &owner.stream_id).await.unwrap();
@@ -184,159 +169,4 @@ async fn meeting_usage_is_owner_scoped_exact_and_isolated_by_meeting() {
     assert_eq!(report["recordCount"], 0);
     assert_eq!(report["traffic"]["totalBytes"], "0");
     assert_eq!(report["tokens"]["total"], "0");
-}
-
-#[tokio::test]
-async fn scoped_turn_credentials_use_server_derived_context() {
-    use std::sync::{Arc, Mutex};
-    let seen = Arc::new(Mutex::new(Value::Null));
-    let captured = seen.clone();
-    let upstream = serve(Router::new().route(
-        "/api/usage/turn/credentials",
-        post(move |Json(body): Json<Value>| {
-            let captured = captured.clone();
-            async move {
-                *captured.lock().unwrap() = body;
-                Json(json!({
-                    "scopeId": "scope-1",
-                    "iceServers": [{
-                        "urls": ["turn:turn.example.com"],
-                        "username": "u",
-                        "credential": "p"
-                    }]
-                }))
-            }
-        }),
-    ))
-    .await;
-    let cfg = Config {
-        turn_provider_id: Some("coturn".into()),
-        ..test_config(&upstream.origin)
-    };
-    let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
-    let links = crate::usage::scoped_turn_links(&state, "meeting-1", "user-1", "camera")
-        .await
-        .expect("scoped credentials");
-    assert_eq!(
-        links,
-        ["<turn:turn.example.com>; rel=\"ice-server\"; username=\"u\"; credential=\"p\""]
-    );
-    let body = seen.lock().unwrap().clone();
-    assert_eq!(body["context"]["resourceId"], "meeting-1");
-    assert_eq!(body["context"]["participantId"], "user-1");
-    assert_eq!(body["context"]["purpose"], "camera");
-    assert_eq!(body["providerId"], "coturn");
-    assert!(state
-        .usage
-        .states("turn-attribution:")
-        .await
-        .unwrap()
-        .is_empty());
-    // Without a configured provider the upstream is never contacted.
-    let (_, unscoped) = spawn_app(&upstream.origin).await;
-    assert!(
-        crate::usage::scoped_turn_links(&unscoped, "meeting-1", "user-1", "camera")
-            .await
-            .is_none()
-    );
-    assert!(unscoped
-        .usage
-        .states("turn-attribution:")
-        .await
-        .unwrap()
-        .is_empty());
-}
-
-#[tokio::test]
-async fn turn_attribution_failures_are_reported_by_browsers_and_caption_workers() {
-    let upstream = serve(Router::new().route(
-        "/api/usage/turn/credentials",
-        post(|| async { ReqwestStatus::SERVICE_UNAVAILABLE }),
-    ))
-    .await;
-    let cfg = Config {
-        turn_provider_id: Some("coturn".into()),
-        caption_token: Some(TEST_CAPTION_TOKEN.into()),
-        ..test_config(&upstream.origin)
-    };
-    let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
-    let server = serve(router(state.clone())).await;
-    let client = reqwest::Client::new();
-    let owner = new_user(&client, &server).await;
-    let room = new_room(&client, &server, &owner).await;
-    join(&client, &server, &room, &owner).await;
-    let first = state
-        .store
-        .room_state(&room)
-        .await
-        .unwrap()
-        .meeting
-        .unwrap()
-        .meeting_no;
-    assert!(
-        crate::usage::scoped_turn_links(&state, &first, &owner.stream_id, "camera")
-            .await
-            .is_none()
-    );
-    let usage_url =
-        |meeting: &str| format!("{}/room/{room}/meetings/{meeting}/usage", server.origin);
-    let report: Value = bearer(client.get(usage_url(&first)), &owner)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(report["turnAttributionIncomplete"], true);
-
-    state.store.end(&room, &owner.stream_id).await.unwrap();
-    join(&client, &server, &room, &owner).await;
-    let second = state
-        .store
-        .room_state(&room)
-        .await
-        .unwrap()
-        .meeting
-        .unwrap()
-        .meeting_no;
-    let report: Value = bearer(client.get(usage_url(&second)), &owner)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(report["turnAttributionIncomplete"], false);
-    let attribution_url = format!("{}/room/{room}/caption/turn-attribution", server.origin);
-    let denied = client
-        .post(&attribution_url)
-        .json(&json!({"meetingNo": &second}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), ReqwestStatus::UNAUTHORIZED);
-    let wrong_meeting = client
-        .post(&attribution_url)
-        .bearer_auth(TEST_CAPTION_TOKEN)
-        .json(&json!({"meetingNo": first}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(wrong_meeting.status(), ReqwestStatus::NOT_FOUND);
-    let reported = client
-        .post(&attribution_url)
-        .bearer_auth(TEST_CAPTION_TOKEN)
-        .json(&json!({"meetingNo": &second}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(reported.status(), ReqwestStatus::NO_CONTENT);
-    let report: Value = bearer(client.get(usage_url(&second)), &owner)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(report["turnAttributionIncomplete"], true);
 }

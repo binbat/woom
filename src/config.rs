@@ -56,7 +56,6 @@ pub struct Config {
     pub port: String,
     pub live777_url: String,
     pub live777_token: String,
-    pub turn_provider_id: Option<String>,
     pub log_read_token: Option<String>,
     pub caption_token: Option<String>,
     pub ai: woom_ai::Config,
@@ -128,7 +127,6 @@ impl fmt::Debug for Config {
             .field("port", &self.port)
             .field("live777_url", &self.live777_url)
             .field("live777_token", &"[REDACTED]")
-            .field("turn_provider_id", &self.turn_provider_id)
             .field(
                 "log_read_token",
                 &self.log_read_token.as_ref().map(|_| "[REDACTED]"),
@@ -241,7 +239,6 @@ impl Config {
             port: value.api.listen.port().to_string(),
             live777_url: value.liveman.url,
             live777_token: value.liveman.token,
-            turn_provider_id: non_empty(value.liveman.turn_provider_id.unwrap_or_default()),
             log_read_token,
             caption_token,
             ai,
