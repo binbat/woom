@@ -230,6 +230,16 @@ async fn admin_lists_views_and_deletes_records() {
         .await
         .unwrap();
     assert_eq!(detail.status(), ReqwestStatus::NOT_FOUND);
+    let usage = client
+        .get(format!(
+            "{}/api/admin/records/{}/usage",
+            server.origin, meeting.meeting_no
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(usage.status(), ReqwestStatus::NOT_FOUND);
     let deleted_again = client
         .delete(format!(
             "{}/api/admin/records/{}",

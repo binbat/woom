@@ -218,9 +218,10 @@ async fn negotiate(
         .context("WHEP Location header is not valid ASCII")?
         .to_string();
     let session_url = resolve_location(&whep_url, &location)?;
-    let ice_servers = usage
-        .scoped_servers
-        .unwrap_or_else(|| parse_ice_server_links(response.headers()));
+    let ice_servers = merge_scoped_ice_servers(
+        parse_ice_server_links(response.headers()),
+        usage.scoped_servers,
+    );
     let answer_sdp = response.text().await.context("read WHEP answer body")?;
 
     if !ice_servers.is_empty() {
@@ -238,6 +239,28 @@ async fn negotiate(
         .await
         .context("set remote description")?;
     Ok(session_url)
+}
+
+fn is_turn_url(url: &str) -> bool {
+    let url = url.trim_start().to_ascii_lowercase();
+    url.starts_with("turn:") || url.starts_with("turns:")
+}
+
+fn merge_scoped_ice_servers(
+    advertised: Vec<RTCIceServer>,
+    scoped: Option<Vec<RTCIceServer>>,
+) -> Vec<RTCIceServer> {
+    let Some(scoped) = scoped else {
+        return advertised;
+    };
+    advertised
+        .into_iter()
+        .filter_map(|mut server| {
+            server.urls.retain(|url| !is_turn_url(url));
+            (!server.urls.is_empty()).then_some(server)
+        })
+        .chain(scoped)
+        .collect()
 }
 
 /// Ask liveman for TURN credentials scoped to this caption stream's meeting.
@@ -615,5 +638,39 @@ mod tests {
         assert_eq!(servers[0].username, "u");
         assert_eq!(servers[0].credential, "p");
         assert!(ice_servers_from_credentials(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn scoped_credentials_preserve_non_turn_servers() {
+        let server = |url: &str| RTCIceServer {
+            urls: vec![url.into()],
+            username: "old-user".into(),
+            credential: "old-password".into(),
+        };
+        let advertised = vec![
+            server("stun:stun.example.com"),
+            server("turn:unscoped.example.com"),
+            server("stuns:stun.example.com"),
+        ];
+        let scoped = vec![RTCIceServer {
+            urls: vec!["turn:scoped.example.com".into()],
+            username: "scoped-user".into(),
+            credential: "scoped-password".into(),
+        }];
+        let merged = merge_scoped_ice_servers(advertised.clone(), Some(scoped));
+        let urls: Vec<_> = merged
+            .iter()
+            .flat_map(|server| server.urls.clone())
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "stun:stun.example.com",
+                "stuns:stun.example.com",
+                "turn:scoped.example.com"
+            ]
+        );
+        assert_eq!(merged[2].username, "scoped-user");
+        assert_eq!(merge_scoped_ice_servers(advertised, None).len(), 3);
     }
 }

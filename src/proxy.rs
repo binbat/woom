@@ -90,6 +90,17 @@ fn is_ice_server_link(value: &HeaderValue) -> bool {
     lower.contains("rel=\"ice-server\"") || lower.contains("rel=ice-server")
 }
 
+fn is_turn_ice_server_link(value: &HeaderValue) -> bool {
+    if !is_ice_server_link(value) {
+        return false;
+    }
+    let Ok(text) = value.to_str() else {
+        return false;
+    };
+    let target = text.trim_start().to_ascii_lowercase();
+    target.starts_with("<turn:") || target.starts_with("<turns:")
+}
+
 fn canonical_media_path(path: &str) -> Option<&str> {
     ["/whip/", "/whep/", "/session/"]
         .into_iter()
@@ -564,8 +575,8 @@ pub async fn forward(
     } else {
         "camera"
     };
-    // Only the initial WHIP/WHEP response carries the Link ICE-server headers
-    // that the client uses to gather candidates, so replace them once here.
+    // Replace TURN links with scoped credentials while retaining STUN and
+    // other non-TURN gathering paths from the upstream response.
     let scoped_links = if is_initial && status.is_success() {
         crate::usage::scoped_turn_links(&state, &grant.meeting_no, &user.0, purpose).await
     } else {
@@ -599,7 +610,7 @@ pub async fn forward(
                 }
                 builder = builder.header(name, location.value);
             }
-        } else if name == header::LINK && scoped_links.is_some() && is_ice_server_link(value) {
+        } else if name == header::LINK && scoped_links.is_some() && is_turn_ice_server_link(value) {
             continue;
         } else {
             builder = builder.header(name, value);
@@ -702,14 +713,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_ice_server_links_are_replaced() {
-        assert!(is_ice_server_link(&HeaderValue::from_static(
+    fn scoped_credentials_replace_only_turn_links() {
+        assert!(is_turn_ice_server_link(&HeaderValue::from_static(
             "<turn:turn.example.com>; rel=\"ice-server\"; username=\"u\"; credential=\"p\""
         )));
-        assert!(is_ice_server_link(&HeaderValue::from_static(
+        assert!(is_turn_ice_server_link(&HeaderValue::from_static(
+            "<turns:turn.example.com?transport=tcp>; rel=ice-server"
+        )));
+        assert!(!is_turn_ice_server_link(&HeaderValue::from_static(
             "<stun:stun.example.com>; rel=ice-server"
         )));
-        assert!(!is_ice_server_link(&HeaderValue::from_static(
+        assert!(!is_turn_ice_server_link(&HeaderValue::from_static(
+            "<stuns:stun.example.com>; rel=ice-server"
+        )));
+        assert!(!is_turn_ice_server_link(&HeaderValue::from_static(
             "<https://example.com/next>; rel=\"next\""
         )));
     }

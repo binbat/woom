@@ -151,7 +151,8 @@ impl PostgresJournal {
                     revision = EXCLUDED.revision,
                     sequence = EXCLUDED.sequence,
                     resource = EXCLUDED.resource,
-                    body = EXCLUDED.body",
+                    body = EXCLUDED.body
+                 WHERE woom_usage_records.revision < EXCLUDED.revision",
             )
             .bind(&record.id)
             .bind(revision)
@@ -283,5 +284,95 @@ mod tests {
         let (records, truncated) = journal.records("meeting".into(), 1000).await.unwrap();
         assert!(!truncated);
         assert_eq!(records.iter().filter(|record| record.id == id).count(), 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires WOOM_TEST_DATABASE_URL"]
+    async fn postgres_out_of_order_revisions_cannot_overwrite_newer_records() {
+        async fn wait_for_blocked_writes(pool: &PgPool, expected: usize) {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let row = query(
+                        "SELECT count(*) AS count FROM pg_stat_activity
+                         WHERE datname = current_database()
+                           AND wait_event_type = 'Lock'
+                           AND query LIKE 'UPDATE woom_usage_meta%'",
+                    )
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                    if row.get::<i64, _>("count") as usize >= expected {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+
+        let url = std::env::var("WOOM_TEST_DATABASE_URL").unwrap();
+        let journal = PostgresJournal::connect(&url).await.unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let base = Record {
+            id: id.clone(),
+            revision: 1,
+            context: crate::Context {
+                resource_id: "meeting".into(),
+                ..Default::default()
+            },
+            category: "ai".into(),
+            feature: "realtime_asr".into(),
+            status: "active".into(),
+            completeness: "pending".into(),
+            ..Default::default()
+        };
+        journal
+            .import_with_state(vec![base.clone()], None, Vec::new())
+            .await
+            .unwrap();
+
+        let mut blocker = journal.pool.begin().await.unwrap();
+        query("SELECT id FROM woom_usage_meta WHERE id = 1 FOR UPDATE")
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+
+        let mut final_record = base.clone();
+        final_record.revision = 3;
+        final_record.status = "completed".into();
+        final_record.completeness = "complete".into();
+        final_record
+            .measurements
+            .insert("caption.active.ms".into(), 300);
+        let writer = journal.clone();
+        let final_write = tokio::spawn(async move {
+            writer
+                .import_with_state(vec![final_record], None, Vec::new())
+                .await
+        });
+        wait_for_blocked_writes(&journal.pool, 1).await;
+
+        let mut old_record = base;
+        old_record.revision = 2;
+        old_record
+            .measurements
+            .insert("caption.active.ms".into(), 200);
+        let writer = journal.clone();
+        let old_write = tokio::spawn(async move {
+            writer
+                .import_with_state(vec![old_record], None, Vec::new())
+                .await
+        });
+        wait_for_blocked_writes(&journal.pool, 2).await;
+        blocker.commit().await.unwrap();
+        final_write.await.unwrap().unwrap();
+        old_write.await.unwrap().unwrap();
+
+        let stored = journal.get(&id).await.unwrap().unwrap();
+        assert_eq!(stored.revision, 3);
+        assert_eq!(stored.status, "completed");
+        assert_eq!(stored.completeness, "complete");
+        assert_eq!(stored.measurements["caption.active.ms"], 300);
     }
 }
