@@ -5,18 +5,18 @@ Realtime caption media worker for WOOM v2.
 For every `CaptionStreamKey` (`roomId + meetingNo + userId + streamId`), the
 worker opens an independent WHEP subscription to Liveman/Liveion. It decodes a
 side copy for VAD, retains pre-roll, detects utterance boundaries and packages
-the original Opus packets as Ogg without re-encoding. Audio goes directly to
-`woom-ai-gateway /v1/asr`; captions return through `woom-api`.
+the original Opus packets as Ogg without re-encoding. Audio goes to
+`woom-ai /v1/asr`; captions return through `woom-api`.
 
-This is a realtime media processing worker, not a transcoder, recorder or
-speaker-diarization service. Stream-to-participant identity comes from WOOM.
+Stream-to-participant identity comes from WOOM. The worker does not mix audio,
+record meetings or perform speaker diarization.
 
 ## Ownership and recovery
 
 Each caption stream has a PostgreSQL lease in `woom_leases`. Only one active
 owner may run its WHEP/ASR pipeline. The owner renews the lease during
 reconciliation, stops if ownership is lost and releases it after the pipeline
-ends. `CAPTION_MAX_STREAMS` bounds each process so another replica can claim
+ends. `caption.max_streams` bounds each process so another replica can claim
 additional streams.
 
 On shutdown, running pipelines are cancelled, allowed a bounded finalization
@@ -25,34 +25,38 @@ expired lease and reconnect with a bounded caption gap.
 
 ## Configuration
 
-| Variable | Default | Description |
+The worker reads the shared `woom.toml` and `WOOM__...` overrides:
+
+| TOML field | Default | Description |
 | --- | --- | --- |
-| `WOOM_URL` | `http://localhost:4000` | `woom-api` discovery and caption writes |
-| `CAPTION_TOKEN` | required | Matches the API caption token |
-| `LIVEMAN_URL` | `http://localhost:7777` | Liveman/Liveion WHEP endpoint |
-| `LIVEMAN_TOKEN` | empty | Media bearer token |
-| `WOOM_AI_GATEWAY_URL` | `http://localhost:6005` | Direct realtime ASR endpoint |
-| `WOOM_AI_GATEWAY_TOKEN` | required | At least 32 bytes |
-| `DATABASE_URL` | required | Caption stream lease database |
-| `WOOM_INSTANCE_ID` | random UUID | Explicit worker identity |
-| `CAPTION_MAX_STREAMS` | `128` | Maximum owned pipelines per process |
-| `POLL_INTERVAL_SECS` | `3` | Discovery and ownership reconciliation |
-| `CAPTION_MIN_INTERVAL_MS` | `300` | Partial-caption throttle |
-| `CAPTION_VAD_ENABLED` | `true` | Enable local VAD |
-| `CAPTION_VAD_PRE_ROLL_MS` | `300` | Audio retained before speech onset |
-| `CAPTION_VAD_MIN_SPEECH_MS` | `64` | Onset confirmation |
-| `CAPTION_VAD_SILENCE_MS` | `800` | Trailing silence before finalization |
+| `caption.woom_url` | local API address | API discovery and caption writes |
+| `auth.caption_token` | required | Matches the API caption token; at least 32 bytes |
+| `liveman.url` / `liveman.token` | `http://localhost:7777` / empty | Media endpoint and bearer token |
+| `ai.url` / `ai.token` | `http://127.0.0.1:6005` / required | Realtime ASR endpoint and token |
+| `database.url` | required | Caption stream lease database |
+| `api.instance_id` | random UUID | Explicit worker identity |
+| `caption.max_streams` | `128` | Maximum owned pipelines per process |
+| `caption.poll_interval_secs` | `3` | Discovery and ownership reconciliation |
+| `caption.min_interval_ms` | `300` | Partial-caption throttle |
+| `caption.vad.enabled` | `true` | Enable local VAD |
+| `caption.vad.pre_roll_ms` | `300` | Audio retained before speech onset |
+| `caption.vad.min_speech_ms` | `64` | Onset confirmation |
+| `caption.vad.silence_ms` | `800` | Trailing silence before finalization |
+
+For example, `WOOM__CAPTION__MAX_STREAMS=64` overrides `caption.max_streams`.
 
 ## Build and test
 
+From the repository root:
+
 ```bash
-cargo run --release --locked
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets -- --include-ignored
+cargo run --features captions --bin woom-caption-worker -- --config woom.toml
+cargo test -p woom-caption-worker --all-targets -- --include-ignored
 ```
 
-Rust and CMake are required; Opus is vendored and linked statically. No
-Python or FFmpeg is required. Logs use `RUST_LOG=woom_caption_worker=debug`.
-Secrets are not logged. Build the container with
+Rust and CMake are required; Opus is vendored and linked statically. No Python
+or FFmpeg is required. Logs use `RUST_LOG=woom_caption_worker=debug`. Secrets
+are not logged. Build the container with
 `docker build -f woom-caption-worker/Dockerfile .`.
+
+The all-in-one `woom` binary starts this worker when `caption.enabled = true`.

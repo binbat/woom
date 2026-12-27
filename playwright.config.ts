@@ -7,6 +7,27 @@ const baseURL = process.env.E2E_BASE_URL || 'http://localhost:4000'
 const e2ePort =
   new URL(baseURL).port ||
   (new URL(baseURL).protocol === 'https:' ? '443' : '80')
+const databaseUrl =
+  process.env.E2E_DATABASE_URL || 'postgresql://woom:woom@localhost:5432/woom'
+const livemanUrl =
+  process.env.E2E_LIVE777_URL ||
+  process.env.E2E_LIVEMAN_URL ||
+  'http://localhost:7777'
+const aiUrl = process.env.E2E_AI_URL || 'http://localhost:6005'
+const aiToken = 'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a'
+const secret = 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a'
+const captionToken = 'e2e-caption-9f6c2a84d17b43e0a5c98f21e6d04b7a'
+const commonEnv = {
+  WOOM__DATABASE__URL: databaseUrl,
+  WOOM__LIVEMAN__URL: livemanUrl,
+  WOOM__AI__URL: aiUrl,
+  WOOM__AI__TOKEN: aiToken,
+  WOOM__AUTH__SECRET: secret,
+  WOOM__AUTH__CAPTION_TOKEN: captionToken,
+  WOOM__ADMIN__USER: 'admin',
+  WOOM__ADMIN__PASSWORD: 'e2e-admin-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+  WOOM__EVENTS__CABLE: process.env.E2E_EVENTS_CABLE ?? 'false',
+}
 
 // WebRTC flags learned from https://github.com/binbat/live777 browser tests:
 // fake media devices + auto-accept permission + autoplay without gesture.
@@ -27,7 +48,6 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 15_000 },
   forbidOnly: true,
-  // WebRTC tests are timing sensitive; run serially for stability.
   workers: 1,
   retries: 0,
   reporter: process.env.CI ? [['github'], ['html']] : [['list']],
@@ -66,45 +86,26 @@ export default defineConfig({
   ],
   webServer: [
     {
-      // Release binaries serve webapp + API and meeting workers on one database.
       command: './target/release/woom-api',
       url: baseURL,
       reuseExistingServer: process.env.E2E_REUSE_SERVER === 'true',
       timeout: 30_000,
       env: {
-        PORT: e2ePort,
-        DATABASE_URL:
-          process.env.E2E_DATABASE_URL ||
-          'postgresql://woom:woom@localhost:5432/woom',
-        LIVEMAN_URL:
-          process.env.E2E_LIVE777_URL ||
-          process.env.LIVEMAN_URL ||
-          'http://localhost:7777',
-        WOOM_AI_GATEWAY_URL:
-          process.env.E2E_AI_GATEWAY_URL || 'http://localhost:6005',
-        WOOM_AI_GATEWAY_TOKEN:
-          'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-        SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-        LOG_READ_TOKEN: 'e2e-log-reader-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-        CAPTION_TOKEN: 'e2e-caption-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-        ADMIN_USER: 'admin',
-        ADMIN_PASSWORD: 'e2e-admin-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-        EVENTS_CABLE: process.env.EVENTS_CABLE ?? '',
+        ...commonEnv,
+        WOOM__API__LISTEN: `0.0.0.0:${e2ePort}`,
+        WOOM__AUTH__LOG_READ_TOKEN:
+          'e2e-log-reader-9f6c2a84d17b43e0a5c98f21e6d04b7a',
       },
     },
     {
-      command: './woom-ai-gateway/target/release/woom-ai-gateway',
+      command: './target/release/woom-ai',
       url: 'http://localhost:6005/health',
       reuseExistingServer: process.env.E2E_REUSE_SERVER === 'true',
       timeout: 30_000,
       env: {
-        WOOM_AI_HOST: '127.0.0.1',
-        WOOM_AI_PORT: '6005',
-        DATABASE_URL:
-          process.env.E2E_DATABASE_URL ||
-          'postgresql://woom:woom@localhost:5432/woom',
-        WOOM_AI_GATEWAY_TOKEN:
-          'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+        WOOM__AI__LISTEN: '127.0.0.1:6005',
+        WOOM__DATABASE__URL: databaseUrl,
+        WOOM__AI__TOKEN: aiToken,
       },
     },
     {
@@ -113,23 +114,8 @@ export default defineConfig({
       reuseExistingServer: process.env.E2E_REUSE_SERVER === 'true',
       timeout: 30_000,
       env: {
-        WOOM_WORKER_PORT: '4002',
-        DATABASE_URL:
-          process.env.E2E_DATABASE_URL ||
-          'postgresql://woom:woom@localhost:5432/woom',
-        LIVEMAN_URL:
-          process.env.E2E_LIVE777_URL ||
-          process.env.LIVEMAN_URL ||
-          'http://localhost:7777',
-        WOOM_AI_GATEWAY_URL:
-          process.env.E2E_AI_GATEWAY_URL || 'http://localhost:6005',
-        WOOM_AI_GATEWAY_TOKEN:
-          'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-        SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-        CAPTION_TOKEN: 'e2e-caption-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-        ADMIN_USER: 'admin',
-        ADMIN_PASSWORD: 'e2e-admin-9f6c2a84d17b43e0a5c98f21e6d04b7a',
-        EVENTS_CABLE: process.env.EVENTS_CABLE ?? '',
+        ...commonEnv,
+        WOOM__WORKER__LISTEN: '0.0.0.0:4002',
       },
     },
   ],

@@ -19,7 +19,7 @@ use crate::stt::{ServerMessage, SttConnector, SttReceiver, SttSender};
 use crate::vad::{GateEvent, SpeechGate, VadConfig, VoiceDetector};
 
 const MAX_PENDING_SAMPLES: u64 = 48_000 * 10;
-// Allow the gateway to drain the provider and finish its bounded revision.
+// Allow the AI service to drain the provider and finish its bounded revision.
 const FINAL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_DRAINING: usize = 16;
 type Connection = (Box<dyn SttSender>, Box<dyn SttReceiver>);

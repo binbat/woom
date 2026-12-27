@@ -14,102 +14,86 @@ mod whep;
 mod woom;
 
 use std::collections::{HashMap, HashSet};
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use sqlx::PgPool;
 use sqlx_core::{query::query, row::Row};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info, warn};
-use tracing_subscriber::EnvFilter;
+use tracing::{info, warn};
 
 use crate::stt::{SttConnector, WsSttConnector};
 use crate::woom::{RoomSpeakers, SpeakerInfo, WoomClient};
 
 /// Grace period for a stopped pipeline before its task is aborted.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(18);
-/// Minimum accepted length for the shared caption bearer token.
-const MIN_CAPTION_TOKEN_LEN: usize = 16;
 
-/// Bot configuration from environment variables. Secrets are never logged.
 pub struct Config {
-    /// WOOM base URL, e.g. `http://localhost:4000`.
     pub woom_url: String,
-    /// Bearer token for WOOM's caption endpoints (required).
     pub caption_token: String,
-    /// Live777 base URL, e.g. `http://localhost:7777`.
     pub live777_url: String,
-    /// Optional static bearer token for Live777's WHIP/WHEP endpoints.
     pub live777_token: Option<String>,
-    pub ai_gateway_url: String,
-    pub ai_gateway_token: String,
+    pub ai_url: String,
+    pub ai_token: String,
     pub database_url: String,
+    pub instance_id: String,
     pub max_streams: usize,
-    /// How often to poll `GET /caption/streams`.
     pub poll_interval: Duration,
-    /// Minimum interval between partial-caption posts per speaker.
     pub caption_min_interval: Duration,
-    /// Local speech detection and idle-session suppression.
     pub vad: vad::VadConfig,
 }
 
 impl Config {
-    fn from_env() -> Result<Self> {
-        let caption_token = std::env::var("CAPTION_TOKEN")
-            .context("CAPTION_TOKEN is required: it must match the WOOM server's CAPTION_TOKEN")?;
+    pub fn from_unified(value: &woom_config::Config) -> Result<Self> {
+        let caption_token = &value.auth.caption_token;
         anyhow::ensure!(
-            caption_token.len() >= MIN_CAPTION_TOKEN_LEN,
-            "CAPTION_TOKEN is too short ({} bytes; need at least {MIN_CAPTION_TOKEN_LEN})",
-            caption_token.len()
+            caption_token.len() >= 32,
+            "auth.caption_token must contain at least 32 bytes"
         );
-        let ai_gateway_token =
-            std::env::var("WOOM_AI_GATEWAY_TOKEN").context("WOOM_AI_GATEWAY_TOKEN is required")?;
         anyhow::ensure!(
-            ai_gateway_token.len() >= 32,
-            "WOOM_AI_GATEWAY_TOKEN is too short"
+            value.ai.token.len() >= 32,
+            "ai.token must contain at least 32 bytes"
         );
-        let database_url = std::env::var("DATABASE_URL")
-            .context("DATABASE_URL is required for caption stream ownership")?;
+        anyhow::ensure!(
+            !value.database.url.trim().is_empty(),
+            "database.url is required for caption stream ownership"
+        );
+        anyhow::ensure!(
+            value.caption.poll_interval_secs > 0,
+            "caption.poll_interval_secs must be greater than zero"
+        );
+        let woom_url = if value.caption.woom_url.is_empty() {
+            let host = if value.api.listen.ip().is_unspecified() {
+                "127.0.0.1".to_string()
+            } else {
+                value.api.listen.ip().to_string()
+            };
+            format!("http://{host}:{}", value.api.listen.port())
+        } else {
+            value.caption.woom_url.clone()
+        };
         Ok(Self {
-            woom_url: env_or("WOOM_URL", "http://localhost:4000"),
-            caption_token,
-            live777_url: std::env::var("LIVEMAN_URL")
-                .unwrap_or_else(|_| env_or("LIVE777_URL", "http://localhost:7777")),
-            live777_token: std::env::var("LIVEMAN_TOKEN")
-                .or_else(|_| std::env::var("LIVE777_TOKEN"))
-                .ok()
-                .filter(|token| !token.is_empty()),
-            ai_gateway_url: env_or("WOOM_AI_GATEWAY_URL", "http://localhost:6005"),
-            ai_gateway_token,
-            database_url,
-            max_streams: parse_env_u64("CAPTION_MAX_STREAMS", 128)? as usize,
-            poll_interval: Duration::from_secs(parse_env_u64("POLL_INTERVAL_SECS", 3)?),
-            caption_min_interval: Duration::from_millis(parse_env_u64(
-                "CAPTION_MIN_INTERVAL_MS",
-                300,
-            )?),
-            vad: vad::VadConfig::from_env()?,
+            woom_url,
+            caption_token: caption_token.clone(),
+            live777_url: value.liveman.url.clone(),
+            live777_token: non_empty(&value.liveman.token),
+            ai_url: value.ai.url.clone(),
+            ai_token: value.ai.token.clone(),
+            database_url: value.database.url.clone(),
+            instance_id: non_empty(&value.api.instance_id)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            max_streams: value.caption.max_streams,
+            poll_interval: Duration::from_secs(value.caption.poll_interval_secs),
+            caption_min_interval: Duration::from_millis(value.caption.min_interval_ms),
+            vad: vad::VadConfig::from_unified(&value.caption.vad)?,
         })
     }
 }
 
-fn env_or(key: &str, default: &str) -> String {
-    std::env::var(key)
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| default.to_string())
-}
-
-fn parse_env_u64(key: &str, default: u64) -> Result<u64> {
-    match std::env::var(key) {
-        Ok(value) => value
-            .parse::<u64>()
-            .with_context(|| format!("{key} must be a non-negative integer, got {value:?}")),
-        Err(_) => Ok(default),
-    }
+fn non_empty(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 /// Identifies one speaker pipeline: one publishing stream in one room.
@@ -134,39 +118,19 @@ struct CaptionTask {
     lease: CaptionLease,
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("woom_caption_worker=info")),
-        )
-        .init();
-
-    let cfg = match Config::from_env() {
-        Ok(cfg) => cfg,
-        Err(error) => {
-            error!("invalid configuration: {error:#}");
-            return ExitCode::from(2);
-        }
-    };
+pub async fn serve(unified: woom_config::Config, shutdown: CancellationToken) -> Result<()> {
+    let cfg = Config::from_unified(&unified)?;
     info!(
         woom_url = %cfg.woom_url,
         live777_url = %cfg.live777_url,
-        ai_gateway_url = %cfg.ai_gateway_url,
+        ai_url = %cfg.ai_url,
         poll_interval = ?cfg.poll_interval,
         caption_min_interval = ?cfg.caption_min_interval,
         vad_enabled = cfg.vad.enabled,
         vad_silence_ms = cfg.vad.silence.as_millis(),
         "woom-caption-worker starting"
     );
-    match supervise(Arc::new(cfg)).await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            error!("fatal error: {error:#}");
-            ExitCode::FAILURE
-        }
-    }
+    supervise(Arc::new(cfg), shutdown).await
 }
 
 fn lease_resource(key: &CaptionStreamKey) -> String {
@@ -226,6 +190,10 @@ async fn connect_caption_pool(database_url: &str) -> Result<PgPool> {
         .max_connections(8)
         .connect(database_url)
         .await?;
+    let mut transaction = pool.begin().await?;
+    query("SELECT pg_advisory_xact_lock(hashtext('woom-schema-v2'))")
+        .execute(&mut *transaction)
+        .await?;
     query(
         "CREATE TABLE IF NOT EXISTS woom_leases (
             resource TEXT PRIMARY KEY,
@@ -236,19 +204,19 @@ async fn connect_caption_pool(database_url: &str) -> Result<PgPool> {
             updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )",
     )
-    .execute(&pool)
+    .execute(&mut *transaction)
     .await?;
+    transaction.commit().await?;
     Ok(pool)
 }
 
-async fn supervise(cfg: Arc<Config>) -> Result<()> {
+async fn supervise(cfg: Arc<Config>, shutdown: CancellationToken) -> Result<()> {
     let pool = connect_caption_pool(&cfg.database_url).await?;
-    let owner =
-        std::env::var("WOOM_INSTANCE_ID").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
+    let owner = cfg.instance_id.clone();
     let woom = WoomClient::new(&cfg.woom_url, &cfg.caption_token)?;
     let stt_url = format!(
         "{}/v1/asr",
-        cfg.ai_gateway_url
+        cfg.ai_url
             .trim_end_matches('/')
             .replace("http://", "ws://")
             .replace("https://", "wss://")
@@ -257,13 +225,10 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
     let mut running: HashMap<CaptionStreamKey, CaptionTask> = HashMap::new();
     let mut poll = tokio::time::interval(cfg.poll_interval);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let shutdown = shutdown_signal();
-    tokio::pin!(shutdown);
-
     loop {
         tokio::select! {
             _ = poll.tick() => {}
-            _ = &mut shutdown => {
+            _ = shutdown.cancelled() => {
                 info!("shutdown signal received");
                 break;
             }
@@ -342,7 +307,7 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
                 .append_pair("meetingNo", &info.meeting_no)
                 .append_pair("userId", &key.user_id);
             let stt: Arc<dyn SttConnector> =
-                Arc::new(WsSttConnector::new(url.as_str(), &cfg.ai_gateway_token));
+                Arc::new(WsSttConnector::new(url.as_str(), &cfg.ai_token));
             let join = tokio::spawn(speaker::run(
                 cfg.clone(),
                 key.clone(),
@@ -458,36 +423,19 @@ pub fn diff_speakers(
     Diff { spawn, stop }
 }
 
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                tokio::select! {
-                    result = tokio::signal::ctrl_c() => {
-                        if let Err(error) = result {
-                            warn!("failed to listen for SIGINT: {error}");
-                        }
-                    }
-                    _ = term.recv() => {}
-                }
-            }
-            Err(error) => {
-                warn!("failed to listen for SIGTERM, falling back to SIGINT only: {error}");
-                let _ = tokio::signal::ctrl_c().await;
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configuration_rejects_zero_poll_interval() {
+        let mut unified = woom_config::Config::default();
+        unified.auth.caption_token = "caption-token-0123456789abcdef0123456789".into();
+        unified.ai.token = "ai-token-0123456789abcdef0123456789abcdef".into();
+        unified.database.url = "postgresql://localhost/woom-test".into();
+        unified.caption.poll_interval_secs = 0;
+        assert!(Config::from_unified(&unified).is_err());
+    }
 
     fn key(room: &str, user: &str) -> CaptionStreamKey {
         CaptionStreamKey {

@@ -25,32 +25,24 @@ impl Default for VadConfig {
 }
 
 impl VadConfig {
-    pub fn from_env() -> Result<Self> {
-        let enabled = match std::env::var("CAPTION_VAD_ENABLED").as_deref() {
-            Err(_) | Ok("1" | "true" | "") => true,
-            Ok("0" | "false") => false,
-            _ => anyhow::bail!("CAPTION_VAD_ENABLED must be true, false, 1 or 0"),
-        };
-        let pre_roll = super::parse_env_u64("CAPTION_VAD_PRE_ROLL_MS", 300)?;
-        let silence = super::parse_env_u64("CAPTION_VAD_SILENCE_MS", 800)?;
-        let min_speech = super::parse_env_u64("CAPTION_VAD_MIN_SPEECH_MS", 64)?;
+    pub fn from_unified(settings: &woom_config::VadConfig) -> Result<Self> {
         ensure!(
-            (80..=1000).contains(&pre_roll),
-            "CAPTION_VAD_PRE_ROLL_MS must be 80..=1000"
+            (80..=1000).contains(&settings.pre_roll_ms),
+            "caption.vad.pre_roll_ms must be 80..=1000"
         );
         ensure!(
-            (200..=5000).contains(&silence),
-            "CAPTION_VAD_SILENCE_MS must be 200..=5000"
+            (200..=5000).contains(&settings.silence_ms),
+            "caption.vad.silence_ms must be 200..=5000"
         );
         ensure!(
-            (16..=300).contains(&min_speech),
-            "CAPTION_VAD_MIN_SPEECH_MS must be 16..=300"
+            (16..=300).contains(&settings.min_speech_ms),
+            "caption.vad.min_speech_ms must be 16..=300"
         );
         Ok(Self {
-            enabled,
-            pre_roll: Duration::from_millis(pre_roll),
-            silence: Duration::from_millis(silence),
-            min_speech: Duration::from_millis(min_speech),
+            enabled: settings.enabled,
+            pre_roll: Duration::from_millis(settings.pre_roll_ms),
+            silence: Duration::from_millis(settings.silence_ms),
+            min_speech: Duration::from_millis(settings.min_speech_ms),
         })
     }
 }

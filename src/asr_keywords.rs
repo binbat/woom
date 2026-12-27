@@ -45,7 +45,7 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
                 .map(|r| r.meeting_no.clone())
                 .collect::<Vec<_>>();
             seen.retain(|id, _| active.contains(id));
-            // The gateway persists its registry, so this also reaps tables left
+            // The AI service persists its registry, so this also reaps tables left
             // by a WOOM/AI restart or a meeting ending between worker ticks.
             if state.store.is_shared() {
                 if let Ok(Some(lease)) = state
@@ -168,14 +168,15 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let cfg = crate::config::Config::from_lookup(|key| match key {
-            "SECRET" => Some("test-secret-0123456789abcdef0123456789".into()),
-            "DATABASE_URL" => Some("postgresql://localhost/woom-test".into()),
-            "QWEN_API_KEY" => Some("test-key".into()),
-            "QWEN_API_BASE_URL" => Some(url.clone()),
-            _ => None,
-        })
-        .unwrap();
+        let mut unified = woom_config::Config::default();
+        unified.auth.secret = "test-secret-0123456789abcdef0123456789".into();
+        unified.database.url = "postgresql://localhost/woom-test".into();
+        unified.ai.token = "test-ai-token-0123456789abcdef0123456789".into();
+        unified.ai.qwen_api_key = Some("test-key".into());
+        unified.ai.qwen_url = Some(url.clone());
+        let mut cfg = crate::config::Config::from_unified(unified).unwrap();
+        cfg.ai_url = None;
+        cfg.ai_token = None;
         let state = AppState::new(
             Arc::new(crate::store::Store::memory()),
             crate::events::new_bus(),

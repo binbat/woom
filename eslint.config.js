@@ -11,7 +11,7 @@ export default defineConfigWithVueTs(
       'static/',
       'target/',
       'woom-caption-worker/',
-      'woom-ai-gateway/',
+      'woom-ai/',
       'test-results/',
       'playwright-report/',
       'blob-report/',

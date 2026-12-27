@@ -59,6 +59,14 @@ impl Engine {
             .connect(database_url)
             .await
             .map_err(|_| "could not connect AI vocabulary database")?;
+        let mut transaction = pool
+            .begin()
+            .await
+            .map_err(|_| "could not initialize AI vocabulary database")?;
+        query("SELECT pg_advisory_xact_lock(hashtext('woom-schema-v2'))")
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| "could not lock AI vocabulary database")?;
         query(
             "CREATE TABLE IF NOT EXISTS woom_ai_vocabularies (
                 meeting_id TEXT PRIMARY KEY,
@@ -66,9 +74,13 @@ impl Engine {
                 words JSONB NOT NULL
             )",
         )
-        .execute(&pool)
+        .execute(&mut *transaction)
         .await
         .map_err(|_| "could not initialize AI vocabulary database")?;
+        transaction
+            .commit()
+            .await
+            .map_err(|_| "could not initialize AI vocabulary database")?;
         let rows = query("SELECT meeting_id, id, words FROM woom_ai_vocabularies")
             .fetch_all(&pool)
             .await

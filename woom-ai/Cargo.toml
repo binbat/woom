@@ -3,19 +3,15 @@ name = "woom-ai"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Meeting AI gateway with cloud providers and optional local speech inference"
-
-[workspace]
-
-[[bin]]
-name = "woom-ai-gateway"
-path = "src/main.rs"
+description = "Meeting AI service with cloud providers and optional local speech inference"
+autobins = false
 
 [features]
 default = ["local-speech"]
 local-speech = ["dep:opus", "dep:sherpa-onnx"]
 
 [dependencies]
+woom-config = { path = "../crates/woom-config" }
 woom-usage = { path = "../crates/woom-usage" }
 base64 = "0.22"
 ogg = "0.9"
@@ -32,6 +28,6 @@ sherpa-onnx = { version = "=2.0.3", optional = true }
 sqlx = { package = "sqlx-postgres", version = "0.8.6", default-features = false, features = ["json"] }
 sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "json"] }
 tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 woom-audio = { path = "../crates/woom-audio" }

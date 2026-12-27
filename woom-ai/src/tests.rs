@@ -251,30 +251,31 @@ async fn public_audio_api_uses_multipart_and_rejects_invalid_audio() {
 }
 #[test]
 fn secrets_are_redacted_and_ollama_config_is_validated() {
-    let cfg = Config::from_lookup(|k| match k {
-        "QWEN_API_KEY" => Some("secret-key".into()),
-        _ => None,
-    })
-    .unwrap();
+    let settings = woom_config::AiConfig {
+        qwen_api_key: Some("secret-key".into()),
+        ..Default::default()
+    };
+    let cfg = Config::from_unified(settings).unwrap();
     assert!(!format!("{cfg:?}").contains("secret-key"));
-    assert!(
-        Config::from_lookup(|k| (k == "OLLAMA_URL").then(|| "http://localhost:11434".into()))
-            .is_err()
-    );
+    let settings = woom_config::AiConfig {
+        ollama_url: Some("http://localhost:11434".into()),
+        ..Default::default()
+    };
+    assert!(Config::from_unified(settings).is_err());
 }
 
 #[test]
-fn legacy_text_overrides_do_not_change_speech_credentials() {
-    let cfg = Config::from_lookup(|key| match key {
-        "MINUTES_URL" => Some("https://text.example/v1".into()),
-        "MINUTES_MODEL" => Some("text-model".into()),
-        "MINUTES_API_KEY" => Some("text-secret".into()),
-        "QWEN_API_KEY" => Some("speech-secret".into()),
-        "DEEPSEEK_API_KEY" => Some("speech-fallback-secret".into()),
-        "MINUTES_FALLBACK_API_KEY" => Some("text-fallback-secret".into()),
-        _ => None,
-    })
-    .unwrap();
+fn text_overrides_do_not_change_speech_credentials() {
+    let settings = woom_config::AiConfig {
+        minutes_url: Some("https://text.example/v1".into()),
+        minutes_model: Some("text-model".into()),
+        minutes_api_key: Some("text-secret".into()),
+        qwen_api_key: Some("speech-secret".into()),
+        deepseek_api_key: Some("speech-fallback-secret".into()),
+        minutes_fallback_api_key: Some("text-fallback-secret".into()),
+        ..Default::default()
+    };
+    let cfg = Config::from_unified(settings).unwrap();
     assert_eq!(cfg.minutes_api_key.as_deref(), Some("text-secret"));
     assert_eq!(cfg.qwen_api_key.as_deref(), Some("speech-secret"));
     assert_eq!(

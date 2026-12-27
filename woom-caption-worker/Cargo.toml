@@ -5,11 +5,10 @@ edition = "2021"
 description = "WOOM realtime caption worker: WHEP audio, VAD and ASR transport"
 license = "MIT"
 
-# Standalone workspace: this crate is not part of the parent repository's
-# Rust package and must not join its (implicit) workspace.
-[workspace]
+autobins = false
 
 [dependencies]
+woom-config = { path = "../crates/woom-config" }
 anyhow = "1"
 async-trait = "0.1"
 futures-util = "0.3"
@@ -29,7 +28,6 @@ tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.30"
 tokio-util = "0.7"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 webrtc = { version = "0.21.5", features = ["runtime-tokio"] }
 

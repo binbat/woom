@@ -13,7 +13,7 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, Message as Frame},
 };
 
-/// Production clients always use the independent AI gateway. Tests may use a
+/// Production clients always use the independent AI service. Tests may use a
 /// bundled in-memory Engine to exercise domain behavior without a network.
 #[derive(Clone)]
 pub struct Client {
@@ -128,7 +128,7 @@ impl Client {
             http: self.http.clone(),
         }
     }
-    /// Correlation headers for every gateway call: the service rejects unknown
+    /// Correlation headers for every AI call: the service rejects unknown
     /// selections and attributes the attempt to this meeting/model version.
     fn context_headers(&self) -> [(&'static str, String); 4] {
         [

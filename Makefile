@@ -8,6 +8,14 @@ default: build
 build: webapp
 	cargo build --release --locked
 
+.PHONY: all-in-one
+all-in-one: webapp
+	cargo build --release --locked --features all-in-one --bin woom
+
+.PHONY: bins
+bins: webapp
+	cargo build --release --locked --features all-in-one --bins
+
 .PHONY: webapp
 webapp:
 	npm run build

@@ -1,5 +1,5 @@
 //! Optional second room-events transport over a Live777 cable (WebRTC
-//! datachannel pipe). When `EVENTS_CABLE` is enabled, every event published
+//! datachannel pipe). When `events.cable` is enabled, every event published
 //! on the in-process bus is also injected into a per-room Live777 stream
 //! (`{room_id}-events`) through the Live777 cable message API, so browsers
 //! can receive the identical event stream over WHEP instead of SSE. SSE

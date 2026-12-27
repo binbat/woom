@@ -16,17 +16,16 @@ adapter there; WOOM needs no TURN provider keys or provider-specific queries.
 See the upstream `docs/guide/usage.md` for full configuration, a Coturn collector,
 measurement boundaries and the operator API.
 
-Set `LIVEMAN_URL` and `LIVEMAN_TOKEN` on WOOM and woom-caption-worker. These take priority
-over the compatible `LIVE777_URL`/`LIVE777_TOKEN` variables. Use an address
-reachable from each process/container (host localhost is not container
-localhost). All cluster signaling/control/recording requests go to liveman;
+Set `liveman.url` and `liveman.token` in `woom.toml`, or use
+`WOOM__LIVEMAN__URL` and `WOOM__LIVEMAN__TOKEN`. Use an address reachable from
+each process/container (host localhost is not container localhost). All cluster signaling/control/recording requests go to liveman;
 WebRTC media still connects directly to the selected SFU or TURN.
 
 Existing standalone Live777 deployments remain supported; the service can
 consume node usage directly, but TURN and unified network pricing require
 liveman. The default development Compose does not enable metering or embed an
 operator credential. Enable authenticated upstream usage explicitly.
-`EVENTS_CABLE` currently requires a direct single-node connection; keep it off
+`events.cable` currently requires a direct single-node connection; keep it off
 when using liveman. This feature does not add cross-node cable routing.
 
 WOOM persists a server-authorized mapping from each Live777 session ID to its
@@ -56,7 +55,7 @@ reconciliation or automatic record retention deletion.
 
 `woom-ai` records each actual provider attempt at the adapter boundary, including
 failed/timeout attempts and local fallbacks. Context crosses HTTP, multipart
-and WebSocket gateway calls; bundled and independent modes share the same code.
+and WebSocket calls; separate and all-in-one processes share the same code.
 The authenticated `/v1/usage?cursor=...` feed persists independently of caption
 and HTTP response delivery, so a disconnected caller does not discard costs.
 Interrupted calls survive restart as incomplete records.
@@ -94,23 +93,22 @@ Raw audio, prompts, transcript content, API keys and full provider errors are
 not stored in accounting records. Only the accounting usage object and request
 identity are retained. Missing provider usage after timeout remains unknown.
 Local services report model identity; compatible third-party adapters without
-identity can be labeled using `LOCAL_ASR_MODEL`/`LOCAL_CORRECTION_MODEL`.
+identity can be labeled using `ai.local_asr_model`/`ai.local_correction_model`.
 Local model usage is reported in processed audio units; CPU/GPU rental is not
 estimated.
 
 ## Storage and configuration
 
-| Variable | Default / purpose |
+| TOML field | Default / purpose |
 | --- | --- |
-| `DATABASE_URL` | Shared production PostgreSQL database for media and AI usage journals |
-| `WOOM_USAGE_DATABASE` / `WOOM_AI_USAGE_DATABASE` | Test-only local journal paths; production uses `DATABASE_URL` |
-| `WOOM_AI_RATES_FILE` | Optional JSON model cost rates; absent means unpriced |
-| `LIVEMAN_URL`, `LIVEMAN_TOKEN` | Preferred upstream cluster control and usage endpoint |
-| `LOCAL_ASR_MODEL` | Fallback label for compatible local streaming providers |
-| `LOCAL_CORRECTION_MODEL` | Fallback correction label, defaults to `paraformer-zh` |
+| `database.url` | Shared production PostgreSQL database for media and AI usage journals |
+| `ai.usage_rates_file` | Optional JSON model cost rates; absent means unpriced |
+| `liveman.url`, `liveman.token` | Upstream cluster control and usage endpoint |
+| `ai.local_asr_model` | Fallback label for compatible local streaming providers |
+| `ai.local_correction_model` | Fallback correction label, defaults to `paraformer-zh` |
 
-Persist the independent AI `/data` volume. In Compose, a nonempty rates-file path
-must refer to a mounted file inside the AI container. No paid API is called by
+Each field has a matching `WOOM__...` environment override. In Compose, a
+nonempty rates-file path must refer to a mounted file inside the AI container. No paid API is called by
 usage polling itself. Do not run several AI processes sharing one journal and
 recovering each other's active attempts; give each instance its own journal.
 

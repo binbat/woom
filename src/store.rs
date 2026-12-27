@@ -637,6 +637,10 @@ impl Store {
             .max_connections(16)
             .connect(database_url)
             .await?;
+        let mut transaction = pool.begin().await?;
+        query("SELECT pg_advisory_xact_lock(hashtext('woom-schema-v2'))")
+            .execute(&mut *transaction)
+            .await?;
         query(
             "CREATE TABLE IF NOT EXISTS woom_state (
                 id SMALLINT PRIMARY KEY CHECK (id = 1),
@@ -644,7 +648,7 @@ impl Store {
                 payload JSONB NOT NULL
             )",
         )
-        .execute(&pool)
+        .execute(&mut *transaction)
         .await?;
         query(
             "CREATE TABLE IF NOT EXISTS woom_outbox (
@@ -656,17 +660,18 @@ impl Store {
                 UNIQUE (room_id, revision)
             )",
         )
-        .execute(&pool)
+        .execute(&mut *transaction)
         .await?;
         query("CREATE INDEX IF NOT EXISTS woom_outbox_room_idx ON woom_outbox (room_id, revision)")
-            .execute(&pool)
+            .execute(&mut *transaction)
             .await?;
-        Self::ensure_execution_schema(&pool).await?;
+        Self::ensure_execution_schema(&mut transaction).await?;
         let initial = serde_json::to_value(StoredInner::default())?;
         query("INSERT INTO woom_state (id, version, payload) VALUES (1, 1, $1) ON CONFLICT (id) DO NOTHING")
             .bind(initial)
-            .execute(&pool)
+            .execute(&mut *transaction)
             .await?;
+        transaction.commit().await?;
         let store = Self {
             inner: RwLock::new(Inner::default()),
             #[cfg(test)]

@@ -7,20 +7,21 @@ x-live777-image: &live777-image
       live777: https://github.com/binbat/live777.git#44b0fe5d2bc75828cb7f5b758fb48a8565613ff6
 
 x-woom-environment: &woom-environment
-  DATABASE_URL: postgresql://woom:woom@postgres:5432/woom
-  LIVEMAN_URL: http://nginx:8888
-  LIVEMAN_TOKEN: live777-ha-token
-  WOOM_AI_GATEWAY_URL: http://nginx:6005
-  WOOM_AI_GATEWAY_TOKEN: ${WOOM_AI_GATEWAY_TOKEN:?set WOOM_AI_GATEWAY_TOKEN}
-  SECRET: ${SECRET:?set SECRET}
-  CAPTION_TOKEN: ${CAPTION_TOKEN:?set CAPTION_TOKEN}
+  WOOM__DATABASE__URL: postgresql://woom:woom@postgres:5432/woom
+  WOOM__LIVEMAN__URL: http://nginx:8888
+  WOOM__LIVEMAN__TOKEN: live777-ha-token
+  WOOM__AI__URL: http://nginx:6005
+  WOOM__AI__TOKEN: ${WOOM__AI__TOKEN:?set WOOM__AI__TOKEN}
+  WOOM__AUTH__SECRET: ${WOOM__AUTH__SECRET:?set WOOM__AUTH__SECRET}
+  WOOM__AUTH__CAPTION_TOKEN: ${WOOM__AUTH__CAPTION_TOKEN:?set WOOM__AUTH__CAPTION_TOKEN}
+  WOOM__AI__LISTEN: 0.0.0.0:6005
 
 x-ai-environment: &ai-environment
   <<: *woom-environment
-  QWEN_API_KEY: ${QWEN_API_KEY:-}
-  QWEN_API_BASE_URL: ${QWEN_API_BASE_URL:-}
-  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-  DEEPSEEK_API_BASE_URL: ${DEEPSEEK_API_BASE_URL:-}
+  WOOM__AI__QWEN_API_KEY: ${WOOM__AI__QWEN_API_KEY:-}
+  WOOM__AI__QWEN_URL: ${WOOM__AI__QWEN_URL:-}
+  WOOM__AI__DEEPSEEK_API_KEY: ${WOOM__AI__DEEPSEEK_API_KEY:-}
+  WOOM__AI__DEEPSEEK_URL: ${WOOM__AI__DEEPSEEK_URL:-}
 
 x-liveman-environment: &liveman-environment
   LIVEMAN__DATABASE__URL: postgresql://woom:woom@postgres:5432/woom
@@ -162,22 +163,22 @@ services:
       postgres:
         condition: service_healthy
 
-  woom-ai-gateway-1:
-    image: woom-ai-gateway-ha:local
+  woom-ai-1:
+    image: woom-ai-ha:local
     build:
       context: .
-      dockerfile: woom-ai-gateway/Dockerfile
+      dockerfile: woom-ai/Dockerfile
       target: runtime
     environment: *ai-environment
     depends_on:
       postgres:
         condition: service_healthy
 
-  woom-ai-gateway-2:
-    image: woom-ai-gateway-ha:local
+  woom-ai-2:
+    image: woom-ai-ha:local
     build:
       context: .
-      dockerfile: woom-ai-gateway/Dockerfile
+      dockerfile: woom-ai/Dockerfile
       target: runtime
     environment: *ai-environment
     depends_on:
@@ -191,7 +192,7 @@ services:
       dockerfile: woom-caption-worker/Dockerfile
     environment:
       <<: *woom-environment
-      WOOM_URL: http://nginx:4000
+      WOOM__CAPTION__WOOM_URL: http://nginx:4000
     depends_on:
       woom-api-1:
         condition: service_started
@@ -205,7 +206,7 @@ services:
       dockerfile: woom-caption-worker/Dockerfile
     environment:
       <<: *woom-environment
-      WOOM_URL: http://nginx:4000
+      WOOM__CAPTION__WOOM_URL: http://nginx:4000
     depends_on:
       woom-api-1:
         condition: service_started
@@ -227,8 +228,8 @@ services:
       - woom-api-2
       - liveman-1
       - liveman-2
-      - woom-ai-gateway-1
-      - woom-ai-gateway-2
+      - woom-ai-1
+      - woom-ai-2
 
 volumes:
   ha-postgres:

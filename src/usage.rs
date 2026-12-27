@@ -229,7 +229,7 @@ async fn media_page(s: &AppState, cursor: u64) -> Result<Page, SourceReason> {
         .await
         .map_err(|_| SourceReason::Failed)
 }
-/// The AI gateway answers `disabled` when its journal is off and `unauthorized`
+/// The AI service answers `disabled` when its journal is off and `unauthorized`
 /// when the shared token is wrong; keep both distinct from a real failure.
 async fn ai_page(ai: &woom_ai::Client, cursor: u64) -> Result<Page, SourceReason> {
     ai.usage_page(cursor)

@@ -15,15 +15,19 @@ impl PostgresJournal {
             .max_connections(8)
             .connect(database_url)
             .await?;
+        let mut transaction = pool.begin().await?;
+        query("SELECT pg_advisory_xact_lock(hashtext('woom-schema-v2'))")
+            .execute(&mut *transaction)
+            .await?;
         query(
             "CREATE TABLE IF NOT EXISTS woom_usage_meta (
                 id SMALLINT PRIMARY KEY CHECK (id = 1), sequence BIGINT NOT NULL
             )",
         )
-        .execute(&pool)
+        .execute(&mut *transaction)
         .await?;
         query("INSERT INTO woom_usage_meta VALUES (1, 0) ON CONFLICT (id) DO NOTHING")
-            .execute(&pool)
+            .execute(&mut *transaction)
             .await?;
         query(
             "CREATE TABLE IF NOT EXISTS woom_usage_records (
@@ -34,27 +38,28 @@ impl PostgresJournal {
                 body TEXT NOT NULL
             )",
         )
-        .execute(&pool)
+        .execute(&mut *transaction)
         .await?;
         query("CREATE INDEX IF NOT EXISTS woom_usage_sequence ON woom_usage_records (sequence)")
-            .execute(&pool)
+            .execute(&mut *transaction)
             .await?;
         query("CREATE INDEX IF NOT EXISTS woom_usage_resource ON woom_usage_records (resource)")
-            .execute(&pool)
+            .execute(&mut *transaction)
             .await?;
         query("CREATE TABLE IF NOT EXISTS woom_usage_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-            .execute(&pool)
+            .execute(&mut *transaction)
             .await?;
         query("CREATE TABLE IF NOT EXISTS woom_usage_cursors (source TEXT PRIMARY KEY, cursor BIGINT NOT NULL)")
-            .execute(&pool)
+            .execute(&mut *transaction)
             .await?;
         query(
             "INSERT INTO woom_usage_state (key, value)
              VALUES ('journal-id', md5(random()::text || clock_timestamp()::text))
              ON CONFLICT (key) DO NOTHING",
         )
-        .execute(&pool)
+        .execute(&mut *transaction)
         .await?;
+        transaction.commit().await?;
         let row = query("SELECT value FROM woom_usage_state WHERE key = 'journal-id'")
             .fetch_one(&pool)
             .await?;

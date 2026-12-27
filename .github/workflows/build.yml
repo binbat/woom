@@ -34,3 +34,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Build Woom
         run: cargo build --release --locked
+      - name: Build all-in-one and caption binaries
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo build --release --locked --features all-in-one --bins

@@ -343,7 +343,7 @@ async fn admin_generates_minutes_for_any_record() {
         .unwrap();
     assert_eq!(missing.status(), ReqwestStatus::NOT_FOUND);
 
-    // Without MINUTES_URL the admin minutes endpoint is disabled as well.
+    // Without a text provider the admin minutes endpoint is disabled as well.
     let (disabled, _state) = spawn_admin_app(None).await;
     let meeting = archived_meeting(&client, &disabled, true).await;
     let token = admin_login_token(&client, &disabled).await;

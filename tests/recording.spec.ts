@@ -219,32 +219,35 @@ test.describe('AI minutes audio', () => {
     const gatewayUrl = 'http://127.0.0.1:6105'
     const sharedEnv = {
       ...process.env,
-      DATABASE_URL: databaseUrl,
-      LIVEMAN_URL: process.env.E2E_LIVE777_URL || 'http://localhost:7777',
-      WOOM_AI_GATEWAY_URL: gatewayUrl,
-      WOOM_AI_GATEWAY_TOKEN: gatewayToken,
-      SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
+      WOOM__DATABASE__URL: databaseUrl,
+      WOOM__LIVEMAN__URL:
+        process.env.E2E_LIVE777_URL || 'http://localhost:7777',
+      WOOM__AI__URL: gatewayUrl,
+      WOOM__AI__TOKEN: gatewayToken,
+      WOOM__AUTH__SECRET: 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a',
     }
     processes = [
-      spawn('./woom-ai-gateway/target/release/woom-ai-gateway', {
+      spawn('./target/release/woom-ai', {
         env: {
           ...sharedEnv,
-          WOOM_AI_PORT: '6105',
-          QWEN_API_KEY: 'e2e-test-key',
-          QWEN_API_BASE_URL: aiUrl,
-          QWEN_TEXT_MODEL: 'e2e-minutes',
-          POST_MEETING_ASR_MODEL: 'e2e-transcription',
-          MINUTES_URL: aiUrl,
-          MINUTES_MODEL: 'e2e-minutes',
+          WOOM__AI__LISTEN: '127.0.0.1:6105',
+          WOOM__AI__QWEN_API_KEY: 'e2e-test-key',
+          WOOM__AI__QWEN_URL: aiUrl,
+          WOOM__AI__ASR_MODEL: 'e2e-transcription',
+          WOOM__AI__MINUTES_URL: aiUrl,
+          WOOM__AI__MINUTES_MODEL: 'e2e-minutes',
         },
         stdio: ['ignore', 'inherit', 'inherit'],
       }),
       spawn('./target/release/woom-api', {
-        env: { ...sharedEnv, PORT: String(MINUTES_PORT) },
+        env: {
+          ...sharedEnv,
+          WOOM__API__LISTEN: `0.0.0.0:${MINUTES_PORT}`,
+        },
         stdio: ['ignore', 'inherit', 'inherit'],
       }),
       spawn('./target/release/woom-worker', {
-        env: { ...sharedEnv, WOOM_WORKER_PORT: '4102' },
+        env: { ...sharedEnv, WOOM__WORKER__LISTEN: '0.0.0.0:4102' },
         stdio: ['ignore', 'inherit', 'inherit'],
       }),
     ]
