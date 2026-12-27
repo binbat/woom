@@ -218,5 +218,5 @@ jobs:
       - name: Clean up
         if: ${{ !cancelled() }}
         run: |
-          docker rm -f woom-ci woom-ci-postgres
-          docker network rm woom-ci
+          docker rm -f woom-ci woom-ci-postgres || true
+          docker network rm woom-ci || true
