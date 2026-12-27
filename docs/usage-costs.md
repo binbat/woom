@@ -9,14 +9,14 @@ persistence fails.
 ## Media infrastructure
 
 Use Live777/liveman with the usage API introduced in
-https://github.com/binbat/live777/pull/539 and the journal fixes in https://github.com/binbat/live777/pull/540. Compose, CI, and `crates/woom-usage` all pin the same `live777` `main` commit (including #538, #539, #540, and #541); `docker/Dockerfile.live777` builds `live777` with the `usage` Cargo feature enabled, while `crates/woom-usage` consumes upstream `live777-usage` wire types and owns WOOM's SQLite `Journal` and standard-cost `Rate` accounting.
+https://github.com/binbat/live777/pull/539 and the journal fixes in https://github.com/binbat/live777/pull/540. Compose, CI, and `crates/woom-usage` all pin the same `live777` `main` commit (including #538, #539, #540, and #541); `docker/Dockerfile.live777` builds `live777` with the `usage` Cargo feature enabled, while `crates/woom-usage` consumes upstream `live777-usage` wire types and owns WOOM's durable `Journal` and standard-cost `Rate` accounting.
 Configure each node's `[usage]` database and stable node ID, then liveman's
 usage database and network cost rates. Configure its Coturn/Cloudflare provider
 adapter there; WOOM needs no TURN provider keys or provider-specific queries.
 See the upstream `docs/guide/usage.md` for full configuration, a Coturn collector,
 measurement boundaries and the operator API.
 
-Set `LIVEMAN_URL` and `LIVEMAN_TOKEN` on WOOM and woom-media. These take priority
+Set `LIVEMAN_URL` and `LIVEMAN_TOKEN` on WOOM and woom-caption-worker. These take priority
 over the compatible `LIVE777_URL`/`LIVE777_TOKEN` variables. Use an address
 reachable from each process/container (host localhost is not container
 localhost). All cluster signaling/control/recording requests go to liveman;
@@ -33,7 +33,7 @@ WOOM persists a server-authorized mapping from each Live777 session ID to its
 meeting number, participant and purpose when the WHIP/WHEP response registers
 the session. Media usage sync joins records by session ID before import, so the
 owner view can aggregate media and AI resource measurements by participant.
-Browser-supplied attribution is never trusted. woom-media separately attributes
+Browser-supplied attribution is never trusted. woom-caption-worker separately attributes
 its internal WHEP audio pulls as `ai-audio`, not a participant's viewing traffic.
 Resource IDs use `meetingNo`, never the reusable room ID. Participant WHEP usage
 belongs to the viewer; the record also retains its subscribed stream ID.
@@ -43,7 +43,7 @@ correlation remain explicitly unattributed. WOOM does not yet request scoped
 TURN credentials from liveman, so #538's per-meeting TURN attribution is not
 active in the browser media path yet.
 
-The collector polls every five seconds into a separate SQLite journal, retaining
+The collector polls every five seconds into the shared PostgreSQL journal, retaining
 source identities and committing cursor advances atomically with measurements.
 Replayed or out-of-order cumulative records never add the same bytes twice.
 Media and AI source failures are displayed explicitly; a missing record/price
@@ -102,8 +102,8 @@ estimated.
 
 | Variable | Default / purpose |
 | --- | --- |
-| `WOOM_USAGE_DATABASE` | Next to `DATA_FILE`, with `.usage.sqlite` suffix; `:memory:` in tests |
-| `WOOM_AI_USAGE_DATABASE` | Bundled: WOOM usage DB; independent `serve`: `./data/ai-usage.sqlite` |
+| `DATABASE_URL` | Shared production PostgreSQL database for media and AI usage journals |
+| `WOOM_USAGE_DATABASE` / `WOOM_AI_USAGE_DATABASE` | Test-only local journal paths; production uses `DATABASE_URL` |
 | `WOOM_AI_RATES_FILE` | Optional JSON model cost rates; absent means unpriced |
 | `LIVEMAN_URL`, `LIVEMAN_TOKEN` | Preferred upstream cluster control and usage endpoint |
 | `LOCAL_ASR_MODEL` | Fallback label for compatible local streaming providers |

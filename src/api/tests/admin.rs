@@ -38,8 +38,8 @@ async fn spawn_admin_app(minutes_url: Option<&str>) -> (TestServer, AppState) {
         admin_password: Some(TEST_ADMIN_PASSWORD.to_string()),
         oidc: None,
         events_cable: false,
+        database_url: "postgresql://localhost/woom-test".into(),
         usage_database: ":memory:".into(),
-        data_file: PathBuf::from(":memory:"),
     };
     let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
     let server = serve(router(state.clone())).await;

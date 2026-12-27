@@ -1,4 +1,20 @@
 services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: woom
+      POSTGRES_PASSWORD: woom
+      POSTGRES_DB: woom
+    ports:
+      - "5432:5432/tcp"
+    volumes:
+      - woom-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U woom -d woom"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
   live777:
     # Pinned live777 main merge commit after v0.10.2. Includes the cable messages
     # API, usage metering (#538/#539/#540), and independent audio/video
@@ -27,7 +43,7 @@ services:
   stt:
     build:
       context: .
-      dockerfile: woom-ai/Dockerfile
+      dockerfile: woom-ai-gateway/Dockerfile
       target: stt
     profiles: ["captions"]
     hostname: stt
@@ -42,7 +58,7 @@ services:
   paraformer:
     build:
       context: .
-      dockerfile: woom-ai/Dockerfile
+      dockerfile: woom-ai-gateway/Dockerfile
       target: paraformer
     profiles: ["captions"]
     hostname: paraformer
@@ -51,29 +67,27 @@ services:
     expose:
       - "6007"
 
-  ai:
+  woom-ai-gateway:
     build:
       context: .
-      dockerfile: woom-ai/Dockerfile
+      dockerfile: woom-ai-gateway/Dockerfile
       target: runtime
     profiles: ["captions"]
-    hostname: ai
+    hostname: woom-ai-gateway
     command: ["serve"]
-    volumes:
-      - woom-ai-data:/data
     depends_on:
+      - postgres
       - stt
       - paraformer
     ports:
       - "127.0.0.1:6005:6005"
     environment:
-      WOOM_AI_TOKEN: ${WOOM_AI_TOKEN:-${CAPTION_TOKEN:?set CAPTION_TOKEN}}
+      WOOM_AI_GATEWAY_TOKEN: ${WOOM_AI_GATEWAY_TOKEN:?set WOOM_AI_GATEWAY_TOKEN}
+      DATABASE_URL: postgresql://woom:woom@postgres:5432/woom
       QWEN_API_KEY: ${QWEN_API_KEY:-}
       QWEN_API_BASE_URL: ${QWEN_API_BASE_URL:-}
       QWEN_TEXT_MODEL: ${QWEN_TEXT_MODEL:-qwen-plus}
       QWEN_TRANSLATION_MODEL: ${QWEN_TRANSLATION_MODEL:-qwen-plus}
-      WOOM_AI_VOCABULARY_FILE: /data/asr-vocabularies.json
-      WOOM_AI_USAGE_DATABASE: /data/ai-usage.sqlite
       WOOM_AI_RATES_FILE: ${WOOM_AI_RATES_FILE:-}
       QWEN_REALTIME_MODEL: ${QWEN_REALTIME_MODEL:-fun-asr-realtime}
       QWEN_REALTIME_WS_URL: ${QWEN_REALTIME_WS_URL:-}
@@ -96,19 +110,23 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
-  woom-media:
+  woom-caption-worker:
     build:
       context: .
-      dockerfile: woom-media/Dockerfile
+      dockerfile: woom-caption-worker/Dockerfile
     profiles: ["captions"]
     depends_on:
-      - ai
+      - postgres
+      - woom-ai-gateway
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       WOOM_URL: http://host.docker.internal:4000
+      WOOM_AI_GATEWAY_URL: http://woom-ai-gateway:6005
+      WOOM_AI_GATEWAY_TOKEN: ${WOOM_AI_GATEWAY_TOKEN:?set WOOM_AI_GATEWAY_TOKEN}
+      DATABASE_URL: postgresql://woom:woom@postgres:5432/woom
       LIVE777_URL: http://live777:7777
-      LIVEMAN_URL: ${WOOM_MEDIA_LIVEMAN_URL:-http://live777:7777}
+      LIVEMAN_URL: ${WOOM_CAPTION_LIVEMAN_URL:-http://live777:7777}
       CAPTION_VAD_ENABLED: ${CAPTION_VAD_ENABLED:-true}
       CAPTION_VAD_PRE_ROLL_MS: ${CAPTION_VAD_PRE_ROLL_MS:-300}
       CAPTION_VAD_MIN_SPEECH_MS: ${CAPTION_VAD_MIN_SPEECH_MS:-64}
@@ -137,5 +155,5 @@ networks:
     name: woom
 
 volumes:
-  woom-ai-data:
+  woom-postgres:
   live777-storage:

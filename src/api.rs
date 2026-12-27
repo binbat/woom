@@ -89,20 +89,30 @@ pub struct AppState {
     pub(crate) pending_media_revocations: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
     pub ai: woom_ai::Client,
     pub usage: woom_usage::Journal,
+    pub instance_id: String,
     pub(crate) cable: Option<CableEvents>,
     pub(crate) oidc: Option<Arc<crate::auth::OidcClient>>,
     pub(crate) cluster: crate::cluster::MediaCluster,
     pub(crate) logs: ClientLogStore,
     pub(crate) media_sessions: Arc<Mutex<HashMap<String, proxy::MediaSession>>>,
     pub(crate) write_gate: Arc<Mutex<()>>,
+    pub(crate) draining: tokio::sync::watch::Sender<bool>,
     transcription_tasks: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl AppState {
     pub fn new(store: Arc<Store>, bus: EventBus, cfg: Config) -> Self {
         let http = reqwest::Client::new();
-        let cluster =
-            crate::cluster::MediaCluster::new(http.clone(), &cfg.live777_url, &cfg.live777_token);
+        let cluster = if store.is_shared() {
+            crate::cluster::MediaCluster::new_shared(
+                http.clone(),
+                &cfg.live777_url,
+                &cfg.live777_token,
+                store.clone(),
+            )
+        } else {
+            crate::cluster::MediaCluster::new(http.clone(), &cfg.live777_url, &cfg.live777_token)
+        };
         let oidc = cfg
             .oidc
             .clone()
@@ -128,6 +138,8 @@ impl AppState {
         });
         Self {
             usage,
+            instance_id: std::env::var("WOOM_INSTANCE_ID")
+                .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string()),
             ai,
             store,
             bus,
@@ -140,8 +152,25 @@ impl AppState {
             logs: ClientLogStore::new(),
             media_sessions: Arc::new(Mutex::new(HashMap::new())),
             write_gate: Arc::new(Mutex::new(())),
+            draining: tokio::sync::watch::channel(false).0,
             transcription_tasks: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
+    }
+
+    pub fn begin_drain(&self) {
+        self.draining.send_replace(true);
+    }
+
+    pub fn is_draining(&self) -> bool {
+        *self.draining.borrow()
+    }
+
+    pub(crate) fn job_queue(&self) -> &str {
+        self.cfg.ai_url.as_deref().unwrap_or("bundled")
+    }
+
+    pub fn drain_watch(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.draining.subscribe()
     }
 }
 
@@ -207,6 +236,8 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::auth::routes())
         .route("/user/", post(create_user))
         .route("/api/version", get(app_version))
+        .route("/health/live", get(|| async { StatusCode::OK }))
+        .route("/health/ready", get(health_ready))
         .route(
             "/log",
             post(client_log)
@@ -230,6 +261,7 @@ pub fn router(state: AppState) -> Router {
             get(record_playback),
         )
         .fallback(spa::handler)
+        .layer(middleware::from_fn_with_state(state.clone(), refresh_store))
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<Body>| {
                 tracing::info_span!(
@@ -240,6 +272,38 @@ pub fn router(state: AppState) -> Router {
             }),
         )
         .with_state(state)
+}
+
+async fn health_ready(State(state): State<AppState>) -> StatusCode {
+    match state.store.refresh().await {
+        Ok(()) => StatusCode::OK,
+        Err(error) => {
+            tracing::warn!("API readiness check failed: {error}");
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    }
+}
+
+async fn refresh_store(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let shared_read = [
+        "/room/",
+        "/user/",
+        "/whip/",
+        "/whep/",
+        "/session/",
+        "/caption",
+        "/api/admin",
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix));
+    if shared_read {
+        if let Err(error) = state.store.refresh().await {
+            tracing::error!("could not refresh shared room state: {error}");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
+    next.run(request).await
 }
 
 fn media_routes() -> Router<AppState> {
@@ -309,12 +373,16 @@ pub async fn sweep(state: &AppState) {
 }
 
 async fn room_has_activity(state: &AppState, room_id: &str) -> bool {
-    let has_sessions = state
-        .media_sessions
-        .lock()
-        .await
-        .values()
-        .any(|session| session.room_id == room_id);
+    let has_sessions = if state.store.is_shared() {
+        state.store.room_has_media_sessions(room_id).await
+    } else {
+        state
+            .media_sessions
+            .lock()
+            .await
+            .values()
+            .any(|session| session.room_id == room_id)
+    };
     if has_sessions {
         return true;
     }
@@ -325,7 +393,7 @@ async fn room_has_activity(state: &AppState, room_id: &str) -> bool {
 
 async fn release_inactive_room_node(state: &AppState, room_id: &str) {
     if !room_has_activity(state, room_id).await {
-        state.cluster.release_room(room_id);
+        state.cluster.release_room(room_id).await;
     }
 }
 
@@ -348,14 +416,14 @@ async fn sweep_at(state: &AppState, now: i64, presence_ttl: u64, participant_ttl
     recorder::reconcile(state).await;
     {
         let _guard = state.write_gate.lock().await;
-        for room_id in state.cluster.assigned_rooms() {
+        for room_id in state.cluster.assigned_rooms().await {
             release_inactive_room_node(state, &room_id).await;
         }
     }
 }
 
 #[derive(Clone)]
-pub(crate) struct UserId(pub String);
+pub struct UserId(pub String);
 
 #[derive(Serialize, Deserialize)]
 struct Claims {
@@ -460,6 +528,7 @@ fn store_error(error: StoreError) -> Response {
         StoreError::InvalidData(_)
         | StoreError::Io(_)
         | StoreError::Json(_)
+        | StoreError::Database(_)
         | StoreError::Task(_) => {
             tracing::error!("store command failed: {error}");
             return self::error(StatusCode::INTERNAL_SERVER_ERROR, "storage error");
@@ -473,6 +542,9 @@ fn store_error(error: StoreError) -> Response {
 /// Both sites run under the write gate, so cable injection order matches
 /// commit order.
 fn publish_event(state: &AppState, event: RoomEvent) {
+    if state.store.is_shared() {
+        return;
+    }
     if let Some(cable) = &state.cable {
         cable.enqueue(&event);
     }
@@ -824,7 +896,7 @@ async fn end_meeting(
     match state.store.end(&room_id, &user.0).await {
         Ok(command) => {
             let sessions = proxy::take_media_sessions(&state, &room_id, None, None).await;
-            state.cluster.release_room(&room_id);
+            state.cluster.release_room(&room_id).await;
             publish(&state, &command).await;
             drop(guard);
             recorder::stop_for_sessions(&state, &sessions).await;
@@ -896,12 +968,26 @@ const CLEANUP_SYSTEM_PROMPT: &str = "You are cleaning up an automatically transc
      not summarize or omit content, and respond in the language(s) of the transcript.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ArtifactKind {
+pub enum ArtifactKind {
     Minutes,
     Cleanup,
 }
 
 impl ArtifactKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minutes => "minutes",
+            Self::Cleanup => "cleanup",
+        }
+    }
+
+    pub fn transcript_limit(self) -> usize {
+        match self {
+            Self::Minutes => MINUTES_TRANSCRIPT_LIMIT,
+            Self::Cleanup => CLEANUP_CHUNK_LIMIT,
+        }
+    }
+
     fn system_prompt(self) -> &'static str {
         match self {
             Self::Minutes => MINUTES_SYSTEM_PROMPT,
@@ -998,21 +1084,23 @@ async fn call_minutes_upstream(
     system: &str,
     user: &str,
 ) -> Result<String, Box<Response>> {
-    state
-        .ai
-        .complete(system, user)
-        .await
-        .map_err(|_| Box::new(error(StatusCode::BAD_GATEWAY, "minutes upstream error")))
+    state.ai.complete(system, user).await.map_err(|message| {
+        tracing::warn!(error = %message, "minutes upstream request failed");
+        Box::new(error(StatusCode::BAD_GATEWAY, "minutes upstream error"))
+    })
 }
-fn minutes_config(state: &AppState) -> Option<()> {
-    (state.cfg.ai_url.is_some() || state.cfg.ai.text_enabled()).then_some(())
+async fn minutes_config(state: &AppState) -> bool {
+    if state.cfg.ai_url.is_some() {
+        return state.ai.text_enabled().await;
+    }
+    state.cfg.ai.text_enabled()
 }
 
 /// Resolve a task model after the caller has authorized the archived record.
 /// `model_id` is a catalog slot id (`primary`, `secondary`, `ollama`, `qwen`,
 /// `deepseek`, `off`, …), never a free-form model name, so the meeting owner
 /// can only choose among models the operator configured.
-async fn record_ai(
+pub async fn record_ai(
     state: &AppState,
     record: &Record,
     stage: &str,
@@ -1051,13 +1139,9 @@ async fn generate_artifact(
     size: usize,
     model_id: Option<&str>,
 ) -> Response {
-    let Some(()) = minutes_config(state) else {
+    if !minutes_config(state).await {
         return StatusCode::NOT_FOUND.into_response();
-    };
-    let feature = match kind {
-        ArtifactKind::Minutes => "minutes",
-        ArtifactKind::Cleanup => "cleanup",
-    };
+    }
     let transcript = transcript_for_record(record);
     if transcript.trim().is_empty() {
         return error(StatusCode::BAD_REQUEST, "no transcript");
@@ -1069,10 +1153,56 @@ async fn generate_artifact(
     if model_id.is_none() && !force && !cached.is_empty() {
         return Json(json!({ kind.response_key(): cached, "cached": true })).into_response();
     }
-    let selected = match record_ai(state, record, feature, model_id).await {
-        Ok(ai) => ai,
-        Err(e) => return *e,
-    };
+    if state.store.is_shared() {
+        let resource = format!("{}:{}:{}", record.room_id, record.meeting_no, kind.as_str());
+        let enqueued = state
+            .store
+            .enqueue_job_on_queue(
+                state.job_queue(),
+                "artifact",
+                &resource,
+                json!({
+                    "roomId": record.room_id,
+                    "meetingNo": record.meeting_no,
+                    "kind": kind.as_str(),
+                    "modelId": model_id,
+                    "force": force,
+                }),
+                force,
+            )
+            .await;
+        match enqueued {
+            Err(error) => return store_error(error),
+            // A pending/running job already exists and was not reset (force was
+            // not requested). Surface the conflict instead of a misleading 202.
+            Ok(false) => {
+                return error(
+                    StatusCode::CONFLICT,
+                    "artifact generation already in progress",
+                );
+            }
+            Ok(true) => {}
+        }
+        return (StatusCode::ACCEPTED, Json(json!({"status": "processing"}))).into_response();
+    }
+    match generate_artifact_content(state, record, kind, size, model_id).await {
+        Ok(content) => {
+            Json(json!({ kind.response_key(): content, "cached": false })).into_response()
+        }
+        Err(response) => *response,
+    }
+}
+
+pub async fn generate_artifact_content(
+    state: &AppState,
+    record: &Record,
+    kind: ArtifactKind,
+    size: usize,
+    model_id: Option<&str>,
+) -> Result<String, Box<Response>> {
+    let feature = kind.as_str();
+    let transcript = transcript_for_record(record);
+    let selected = record_ai(state, record, feature, model_id).await?;
     let mut attributed = state.clone();
     attributed.ai = selected.scoped(
         crate::usage::context(&record.meeting_no, "", feature),
@@ -1093,17 +1223,14 @@ async fn generate_artifact(
             for chunk in transcript_chunks(&transcript, size) {
                 match call_minutes_upstream(state, kind.system_prompt(), chunk).await {
                     Ok(part) => parts.push(part),
-                    Err(response) => return *response,
+                    Err(response) => return Err(response),
                 }
             }
             Ok(parts.join("\n\n"))
         }
     };
-    let content = match generated {
-        Ok(content) => content,
-        Err(response) => return *response,
-    };
-    if let Err(error) = state
+    let content = generated?;
+    state
         .store
         .save_record_artifact(
             &record.room_id,
@@ -1113,10 +1240,8 @@ async fn generate_artifact(
             record.transcript_revision,
         )
         .await
-    {
-        return store_error(error);
-    }
-    Json(json!({ kind.response_key(): content, "cached": false })).into_response()
+        .map_err(|error| Box::new(store_error(error)))?;
+    Ok(content)
 }
 
 #[derive(Deserialize)]
@@ -1132,7 +1257,7 @@ async fn meeting_minutes(
     Query(query): Query<ArtifactQuery>,
     axum::Extension(user): axum::Extension<UserId>,
 ) -> Response {
-    if minutes_config(&state).is_none() {
+    if !minutes_config(&state).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     let record = match state
@@ -1160,7 +1285,7 @@ async fn cleanup_transcript(
     Query(query): Query<ArtifactQuery>,
     axum::Extension(user): axum::Extension<UserId>,
 ) -> Response {
-    if minutes_config(&state).is_none() {
+    if !minutes_config(&state).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     let record = match state
@@ -1193,7 +1318,7 @@ fn audio_transcription_enabled(state: &AppState) -> bool {
     state.cfg.ai_url.is_some() || state.cfg.ai.transcription_enabled()
 }
 
-async fn cleanup_transcription_audio(state: &AppState, meeting_no: &str) {
+pub async fn cleanup_transcription_audio(state: &AppState, meeting_no: &str) {
     let Ok(record) = state.store.record_by_meeting_no(meeting_no).await else {
         return;
     };
@@ -1246,6 +1371,25 @@ async fn queue_audio_transcription(
         .await
     {
         return Err(Box::new(store_error(error)));
+    }
+    if state.store.is_shared() {
+        drop(tasks);
+        state
+            .store
+            .enqueue_job_on_queue(
+                state.job_queue(),
+                "audio_transcription",
+                &task_key,
+                json!({
+                    "roomId": room_id,
+                    "meetingNo": meeting_no,
+                    "modelId": model_id,
+                }),
+                false,
+            )
+            .await
+            .map_err(|error| Box::new(store_error(error)))?;
+        return Ok(());
     }
     tasks.insert(task_key.clone());
     drop(tasks);
@@ -1300,7 +1444,7 @@ async fn queue_audio_transcription(
     Ok(())
 }
 
-async fn transcribe_minutes_recordings(state: &AppState, room_id: &str, meeting_no: &str) {
+pub async fn transcribe_minutes_recordings(state: &AppState, room_id: &str, meeting_no: &str) {
     if !audio_transcription_enabled(state) {
         return;
     }
@@ -1327,6 +1471,9 @@ async fn transcribe_minutes_recordings(state: &AppState, room_id: &str, meeting_
 }
 
 async fn transcribe_minutes_sessions(state: &AppState, sessions: &[proxy::MediaSession]) {
+    if state.store.is_shared() {
+        return;
+    }
     let meetings = sessions
         .iter()
         .map(|session| (session.room_id.clone(), session.meeting_no.clone()))
@@ -2182,7 +2329,7 @@ async fn admin_generate_artifact(
     size: usize,
     model_id: Option<&str>,
 ) -> Response {
-    if minutes_config(state).is_none() {
+    if !minutes_config(state).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     let record = match state.store.record_by_meeting_no(meeting_no).await {

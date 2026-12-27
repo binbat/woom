@@ -6,7 +6,7 @@ RUN apk add --no-cache musl-dev
 
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY crates ./crates
-COPY woom-ai ./woom-ai
+COPY woom-ai-gateway ./woom-ai-gateway
 COPY src ./src
 
 RUN cargo build --release --locked -p woom-dev-oidc

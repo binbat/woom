@@ -88,7 +88,11 @@ const generate = async (kind: 'minutes' | 'cleanup', record: MeetingRecord) => {
         force,
         recordModels.value[record.meetingNo]?.[kind]
       )
-      record.minutes = res.minutes
+      if (res.status === 'processing') {
+        await waitForArtifact(kind, record, record.minutes, force)
+      } else if (res.minutes !== undefined) {
+        record.minutes = res.minutes
+      }
     } else {
       const res = await createCleanup(
         props.roomId,
@@ -96,7 +100,11 @@ const generate = async (kind: 'minutes' | 'cleanup', record: MeetingRecord) => {
         force,
         recordModels.value[record.meetingNo]?.[kind]
       )
-      record.polishedTranscript = res.polishedTranscript
+      if (res.status === 'processing') {
+        await waitForArtifact(kind, record, record.polishedTranscript, force)
+      } else if (res.polishedTranscript !== undefined) {
+        record.polishedTranscript = res.polishedTranscript
+      }
     }
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) {
@@ -109,6 +117,28 @@ const generate = async (kind: 'minutes' | 'cleanup', record: MeetingRecord) => {
   } finally {
     state.loading = false
   }
+}
+
+const waitForArtifact = async (
+  kind: 'minutes' | 'cleanup',
+  record: MeetingRecord,
+  previous: string,
+  force: boolean
+) => {
+  for (let attempt = 0; attempt < 40 && !disposed.value; attempt += 1) {
+    await new Promise(resolve => window.setTimeout(resolve, 750))
+    const latest = await getRoomRecords(props.roomId)
+    const current = latest.find(item => item.meetingNo === record.meetingNo)
+    if (!current) return
+    const value =
+      kind === 'minutes' ? current.minutes : current.polishedTranscript
+    if (value && (!force || value !== previous)) {
+      if (kind === 'minutes') record.minutes = value
+      else record.polishedTranscript = value
+      return
+    }
+  }
+  throw new Error('artifact generation timed out')
 }
 
 const generateMinutes = (record: MeetingRecord) => generate('minutes', record)

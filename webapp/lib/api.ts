@@ -470,7 +470,7 @@ async function createMinutes(
   meetingNo: string,
   force = false,
   model?: string
-): Promise<{ minutes: string; cached: boolean }> {
+): Promise<{ minutes?: string; cached?: boolean; status?: string }> {
   return postArtifact(
     `/room/${id}/records/${meetingNo}/minutes`,
     authHeaders(),
@@ -484,7 +484,7 @@ async function createCleanup(
   meetingNo: string,
   force = false,
   model?: string
-): Promise<{ polishedTranscript: string; cached: boolean }> {
+): Promise<{ polishedTranscript?: string; cached?: boolean; status?: string }> {
   return postArtifact(
     `/room/${id}/records/${meetingNo}/cleanup`,
     authHeaders(),
@@ -611,7 +611,7 @@ async function createAdminMinutes(
   meetingNo: string,
   force = false,
   model?: string
-): Promise<{ minutes: string; cached: boolean }> {
+): Promise<{ minutes?: string; cached?: boolean; status?: string }> {
   return postArtifact(
     `/api/admin/records/${meetingNo}/minutes`,
     adminHeaders(),
@@ -624,7 +624,7 @@ async function createAdminCleanup(
   meetingNo: string,
   force = false,
   model?: string
-): Promise<{ polishedTranscript: string; cached: boolean }> {
+): Promise<{ polishedTranscript?: string; cached?: boolean; status?: string }> {
   return postArtifact(
     `/api/admin/records/${meetingNo}/cleanup`,
     adminHeaders(),

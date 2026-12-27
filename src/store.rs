@@ -1,9 +1,13 @@
 use std::collections::HashMap;
 use std::fmt;
+#[cfg(test)]
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use sqlx_core::{query::query, row::Row};
 use tokio::sync::RwLock;
 
 use crate::events::{RoomEvent, Snapshot, SNAPSHOT_MESSAGE_LIMIT};
@@ -11,8 +15,8 @@ use crate::helper;
 #[cfg(test)]
 use crate::model::RecordingKind;
 use crate::model::{
-    Caption, CaptionRoom, CaptionSpeaker, Meeting, Message, Participant, Presence, Record,
-    RecordingInfo, RecordingMode, Role, Room,
+    Caption, CaptionRoom, CaptionSpeaker, MediaSession, Meeting, Message, Participant, Presence,
+    Record, RecordingInfo, RecordingMode, Role, Room,
 };
 
 pub const PRESENCE_TTL_SECS: u64 = 45;
@@ -48,6 +52,7 @@ pub enum StoreError {
     RoomIdExhausted,
     Io(std::io::Error),
     Json(serde_json::Error),
+    Database(sqlx_core::Error),
     Task(tokio::task::JoinError),
 }
 
@@ -64,6 +69,7 @@ impl fmt::Display for StoreError {
             Self::RoomIdExhausted => write!(f, "could not allocate a unique room id"),
             Self::Io(error) => write!(f, "storage I/O error: {error}"),
             Self::Json(error) => write!(f, "storage JSON error: {error}"),
+            Self::Database(error) => write!(f, "database error: {error}"),
             Self::Task(error) => write!(f, "storage task error: {error}"),
         }
     }
@@ -80,6 +86,12 @@ impl From<std::io::Error> for StoreError {
 impl From<serde_json::Error> for StoreError {
     fn from(error: serde_json::Error) -> Self {
         Self::Json(error)
+    }
+}
+
+impl From<sqlx_core::Error> for StoreError {
+    fn from(error: sqlx_core::Error) -> Self {
+        Self::Database(error)
     }
 }
 
@@ -124,13 +136,13 @@ impl Default for Data {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct TimedPresence {
     value: Presence,
     updated_at: i64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct TimedCaptionTranslation {
     language: String,
     updated_at: i64,
@@ -146,6 +158,77 @@ struct Inner {
     last_seen: HashMap<(String, String), i64>,
     stream_last_seen: HashMap<(String, String), i64>,
     revisions: HashMap<String, u64>,
+    media_sessions: HashMap<String, MediaSession>,
+    pending_media_revocations: HashMap<String, MediaSession>,
+    room_nodes: HashMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct StoredInner {
+    data: Data,
+    presence: HashMap<String, HashMap<String, TimedPresence>>,
+    caption_translations: HashMap<String, HashMap<String, TimedCaptionTranslation>>,
+    last_seen: Vec<(String, String, i64)>,
+    stream_last_seen: Vec<(String, String, i64)>,
+    revisions: HashMap<String, u64>,
+    media_sessions: HashMap<String, MediaSession>,
+    pending_media_revocations: HashMap<String, MediaSession>,
+    room_nodes: HashMap<String, String>,
+}
+
+impl Default for StoredInner {
+    fn default() -> Self {
+        Inner::default().into()
+    }
+}
+
+impl From<Inner> for StoredInner {
+    fn from(inner: Inner) -> Self {
+        Self {
+            data: inner.data,
+            presence: inner.presence,
+            caption_translations: inner.caption_translations,
+            last_seen: inner
+                .last_seen
+                .into_iter()
+                .map(|((meeting, user), seen)| (meeting, user, seen))
+                .collect(),
+            stream_last_seen: inner
+                .stream_last_seen
+                .into_iter()
+                .map(|((meeting, stream), seen)| (meeting, stream, seen))
+                .collect(),
+            revisions: inner.revisions,
+            media_sessions: inner.media_sessions,
+            pending_media_revocations: inner.pending_media_revocations,
+            room_nodes: inner.room_nodes,
+        }
+    }
+}
+
+impl From<StoredInner> for Inner {
+    fn from(stored: StoredInner) -> Self {
+        Self {
+            data: stored.data,
+            presence: stored.presence,
+            caption_translations: stored.caption_translations,
+            last_seen: stored
+                .last_seen
+                .into_iter()
+                .map(|(meeting, user, seen)| ((meeting, user), seen))
+                .collect(),
+            stream_last_seen: stored
+                .stream_last_seen
+                .into_iter()
+                .map(|(meeting, stream, seen)| ((meeting, stream), seen))
+                .collect(),
+            revisions: stored.revisions,
+            media_sessions: stored.media_sessions,
+            pending_media_revocations: stored.pending_media_revocations,
+            room_nodes: stored.room_nodes,
+        }
+    }
 }
 
 impl Inner {
@@ -278,7 +361,7 @@ impl Inner {
                 .map(|m| m.ai.clone())
                 .unwrap_or_default(),
             ai_version: state.meeting.as_ref().map_or(0, |m| m.ai_version),
-            kind: "snapshot",
+            kind: "snapshot".into(),
             revision,
             meeting_no: state
                 .meeting
@@ -438,6 +521,7 @@ pub struct Command<T> {
 enum Change {
     None,
     Persist,
+    Runtime,
     Snapshot(String),
     Message(String, Message),
     Caption(String, Caption),
@@ -445,17 +529,24 @@ enum Change {
 
 pub struct Store {
     inner: RwLock<Inner>,
+    #[cfg(test)]
     data_file: Option<PathBuf>,
+    pub(crate) postgres: Option<PgPool>,
+    state_version: AtomicU64,
 }
 
 impl Store {
     pub fn memory() -> Self {
         Self {
             inner: RwLock::new(Inner::default()),
+            #[cfg(test)]
             data_file: None,
+            postgres: None,
+            state_version: AtomicU64::new(0),
         }
     }
 
+    #[cfg(test)]
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref();
         if path == Path::new(":memory:") {
@@ -534,32 +625,148 @@ impl Store {
         }
         Ok(Self {
             inner: RwLock::new(inner),
+            #[cfg(test)]
             data_file: Some(path.to_path_buf()),
+            postgres: None,
+            state_version: AtomicU64::new(0),
         })
     }
 
-    async fn persist(&self, data: Data) -> Result<(), StoreError> {
-        let Some(path) = self.data_file.clone() else {
+    pub async fn connect(database_url: &str) -> Result<Self, StoreError> {
+        let pool = sqlx::PgPoolOptions::new()
+            .max_connections(16)
+            .connect(database_url)
+            .await?;
+        query(
+            "CREATE TABLE IF NOT EXISTS woom_state (
+                id SMALLINT PRIMARY KEY CHECK (id = 1),
+                version BIGINT NOT NULL,
+                payload JSONB NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await?;
+        query(
+            "CREATE TABLE IF NOT EXISTS woom_outbox (
+                sequence BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                room_id TEXT NOT NULL,
+                revision BIGINT NOT NULL,
+                event JSONB NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE (room_id, revision)
+            )",
+        )
+        .execute(&pool)
+        .await?;
+        query("CREATE INDEX IF NOT EXISTS woom_outbox_room_idx ON woom_outbox (room_id, revision)")
+            .execute(&pool)
+            .await?;
+        Self::ensure_execution_schema(&pool).await?;
+        let initial = serde_json::to_value(StoredInner::default())?;
+        query("INSERT INTO woom_state (id, version, payload) VALUES (1, 1, $1) ON CONFLICT (id) DO NOTHING")
+            .bind(initial)
+            .execute(&pool)
+            .await?;
+        let store = Self {
+            inner: RwLock::new(Inner::default()),
+            #[cfg(test)]
+            data_file: None,
+            postgres: Some(pool),
+            state_version: AtomicU64::new(0),
+        };
+        store.refresh().await?;
+        Ok(store)
+    }
+
+    pub fn is_shared(&self) -> bool {
+        self.postgres.is_some()
+    }
+
+    pub async fn refresh(&self) -> Result<(), StoreError> {
+        let Some(pool) = &self.postgres else {
             return Ok(());
         };
-        tokio::task::spawn_blocking(move || write_atomic(&path, &data)).await??;
+        // Check the version first and only fetch the (potentially large) payload
+        // when it differs from the in-memory state.
+        let row = query("SELECT version FROM woom_state WHERE id = 1")
+            .fetch_one(pool)
+            .await?;
+        let version = row.get::<i64, _>("version") as u64;
+        if self.state_version.load(Ordering::Acquire) == version {
+            return Ok(());
+        }
+        let row = query("SELECT version, payload FROM woom_state WHERE id = 1")
+            .fetch_one(pool)
+            .await?;
+        let version = row.get::<i64, _>("version") as u64;
+        let stored: StoredInner = serde_json::from_value(row.get("payload"))?;
+        let mut guard = self.inner.write().await;
+        // Apply only when the snapshot we read is strictly newer than the
+        // in-memory state. A concurrent `postgres_command` may have advanced the
+        // in-memory version past `version` while we waited for the write lock;
+        // `!=` would then roll the in-memory state back to a stale snapshot.
+        // `state_version < version` skips that regression.
+        if self.state_version.load(Ordering::Acquire) < version {
+            *guard = stored.into();
+            self.state_version.store(version, Ordering::Release);
+        }
         Ok(())
     }
 
-    async fn persistent_command<T, F>(&self, command: F) -> Result<Command<T>, StoreError>
-    where
-        F: FnOnce(&mut Inner) -> Result<(T, Change), StoreError>,
-    {
-        let mut guard = self.inner.write().await;
-        let mut next = guard.clone();
-        let (value, change) = command(&mut next)?;
-        if matches!(change, Change::None) {
-            return Ok(Command { value, event: None });
-        }
+    pub async fn outbox_latest_sequence(&self) -> Result<i64, StoreError> {
+        let Some(pool) = &self.postgres else {
+            return Ok(0);
+        };
+        let row = query("SELECT COALESCE(MAX(sequence), 0) AS sequence FROM woom_outbox")
+            .fetch_one(pool)
+            .await?;
+        Ok(row.get("sequence"))
+    }
 
+    pub async fn outbox_after(
+        &self,
+        sequence: i64,
+        limit: i64,
+    ) -> Result<Vec<(i64, RoomEvent)>, StoreError> {
+        let Some(pool) = &self.postgres else {
+            return Ok(Vec::new());
+        };
+        let rows = query(
+            "SELECT sequence, event FROM woom_outbox WHERE sequence > $1 ORDER BY sequence LIMIT $2",
+        )
+        .bind(sequence)
+        .bind(limit.clamp(1, 1000))
+        .fetch_all(pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let sequence = row.get("sequence");
+                let event = serde_json::from_value(row.get("event"))?;
+                Ok((sequence, event))
+            })
+            .collect()
+    }
+
+    async fn persist(&self, data: Data) -> Result<(), StoreError> {
+        #[cfg(test)]
+        {
+            let Some(path) = self.data_file.clone() else {
+                return Ok(());
+            };
+            tokio::task::spawn_blocking(move || write_atomic(&path, &data)).await??;
+        }
+        #[cfg(not(test))]
+        let _ = data;
+        Ok(())
+    }
+
+    fn apply_change(
+        next: &mut Inner,
+        change: Change,
+    ) -> Result<(Option<RoomEvent>, bool), StoreError> {
         let event = match change {
-            Change::None => None,
-            Change::Persist => None,
+            Change::None => return Ok((None, false)),
+            Change::Persist | Change::Runtime => None,
             Change::Snapshot(room_id) => {
                 let revision = next.next_revision(&room_id);
                 Some(RoomEvent::snapshot(
@@ -576,9 +783,282 @@ impl Store {
                 Some(RoomEvent::caption(&room_id, revision, caption))
             }
         };
+        Ok((event, true))
+    }
+
+    async fn postgres_command<T, F>(&self, command: F) -> Result<T, StoreError>
+    where
+        F: FnOnce(&mut Inner) -> Result<(T, Vec<RoomEvent>, bool), StoreError>,
+    {
+        let pool = self.postgres.as_ref().expect("postgres backend").clone();
+        let mut guard = self.inner.write().await;
+        let mut transaction = pool.begin().await?;
+        let row = query("SELECT version, payload FROM woom_state WHERE id = 1 FOR UPDATE")
+            .fetch_one(&mut *transaction)
+            .await?;
+        let stored: StoredInner = serde_json::from_value(row.get("payload"))?;
+        let mut next = Inner::from(stored);
+        let (value, events, changed) = command(&mut next)?;
+        if !changed {
+            transaction.rollback().await?;
+            return Ok(value);
+        }
+        let payload = serde_json::to_value(StoredInner::from(next.clone()))?;
+        let row = query(
+            "UPDATE woom_state SET version = version + 1, payload = $1 WHERE id = 1 RETURNING version",
+        )
+        .bind(payload)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let version = row.get::<i64, _>("version") as u64;
+        for event in &events {
+            query("INSERT INTO woom_outbox (room_id, revision, event) VALUES ($1, $2, $3)")
+                .bind(&event.room_id)
+                .bind(event.revision as i64)
+                .bind(serde_json::to_value(event)?)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        *guard = next;
+        self.state_version.store(version, Ordering::Release);
+        Ok(value)
+    }
+
+    async fn persistent_command<T, F>(&self, command: F) -> Result<Command<T>, StoreError>
+    where
+        F: FnOnce(&mut Inner) -> Result<(T, Change), StoreError>,
+    {
+        if self.postgres.is_some() {
+            return self
+                .postgres_command(move |next| {
+                    let (value, change) = command(next)?;
+                    let (event, changed) = Self::apply_change(next, change)?;
+                    Ok((
+                        Command {
+                            value,
+                            event: event.clone(),
+                        },
+                        event.into_iter().collect(),
+                        changed,
+                    ))
+                })
+                .await;
+        }
+        let mut guard = self.inner.write().await;
+        let mut next = guard.clone();
+        let (value, change) = command(&mut next)?;
+        let (event, changed) = Self::apply_change(&mut next, change)?;
+        if !changed {
+            return Ok(Command { value, event: None });
+        }
         self.persist(next.data.clone()).await?;
         *guard = next;
         Ok(Command { value, event })
+    }
+
+    pub async fn media_session(&self, path: &str) -> Option<MediaSession> {
+        self.inner.read().await.media_sessions.get(path).cloned()
+    }
+
+    pub async fn media_sessions(&self) -> Vec<MediaSession> {
+        self.inner
+            .read()
+            .await
+            .media_sessions
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub async fn media_session_entries(&self) -> Vec<(String, MediaSession)> {
+        self.inner
+            .read()
+            .await
+            .media_sessions
+            .iter()
+            .map(|(path, session)| (path.clone(), session.clone()))
+            .collect()
+    }
+
+    pub async fn room_has_media_sessions(&self, room_id: &str) -> bool {
+        self.inner
+            .read()
+            .await
+            .media_sessions
+            .values()
+            .any(|session| session.room_id == room_id)
+    }
+
+    pub async fn register_media_session(
+        &self,
+        path: String,
+        session: MediaSession,
+    ) -> Result<Vec<MediaSession>, StoreError> {
+        self.persistent_command(move |inner| {
+            let mut replaced = Vec::new();
+            inner.media_sessions.retain(|existing_path, existing| {
+                let replace = *existing_path != path
+                    && existing.room_id == session.room_id
+                    && existing.user_id == session.user_id
+                    && existing.stream_id == session.stream_id
+                    && existing.owner_stream_id == session.owner_stream_id
+                    && existing.kind == session.kind;
+                if replace {
+                    replaced.push(existing.clone());
+                }
+                !replace
+            });
+            inner.pending_media_revocations.remove(&session.resource);
+            inner.media_sessions.insert(path, session);
+            Ok((replaced, Change::Runtime))
+        })
+        .await
+        .map(|command| command.value)
+    }
+
+    pub async fn remove_media_session(&self, path: &str, expected: &MediaSession) {
+        let _ = self
+            .persistent_command(|inner| {
+                if inner.media_sessions.get(path) == Some(expected) {
+                    inner.media_sessions.remove(path);
+                }
+                Ok(((), Change::Runtime))
+            })
+            .await;
+    }
+
+    pub async fn delete_media_sessions(
+        &self,
+        user_id: &str,
+        stream_id: &str,
+        kind: &str,
+        owner_stream_id: &str,
+    ) {
+        let _ = self
+            .persistent_command(|inner| {
+                inner.media_sessions.retain(|_, session| {
+                    session.user_id != user_id
+                        || session.stream_id != stream_id
+                        || session.kind != kind
+                        || (!owner_stream_id.is_empty()
+                            && session.owner_stream_id != owner_stream_id)
+                });
+                Ok(((), Change::Runtime))
+            })
+            .await;
+    }
+
+    pub async fn take_media_sessions(
+        &self,
+        room_id: &str,
+        user_id: Option<&str>,
+        owner_stream_id: Option<&str>,
+    ) -> Result<Vec<MediaSession>, StoreError> {
+        self.persistent_command(move |inner| {
+            let mut removed = Vec::new();
+            inner.media_sessions.retain(|_, session| {
+                let matches = session.room_id == room_id
+                    && user_id.is_none_or(|id| id == session.user_id)
+                    && owner_stream_id.is_none_or(|id| id == session.owner_stream_id);
+                if matches {
+                    removed.push(session.clone());
+                }
+                !matches
+            });
+            Ok((removed, Change::Runtime))
+        })
+        .await
+        .map(|command| command.value)
+    }
+
+    pub async fn pending_media_revocations(&self) -> Vec<MediaSession> {
+        self.inner
+            .read()
+            .await
+            .pending_media_revocations
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub async fn queue_media_revocation(&self, session: MediaSession) {
+        let _ = self
+            .persistent_command(move |inner| {
+                inner
+                    .pending_media_revocations
+                    .insert(session.resource.clone(), session);
+                Ok(((), Change::Runtime))
+            })
+            .await;
+    }
+
+    pub async fn complete_media_revocation(&self, session: &MediaSession) {
+        let _ = self
+            .persistent_command(move |inner| {
+                if inner.pending_media_revocations.get(&session.resource) == Some(session) {
+                    inner.pending_media_revocations.remove(&session.resource);
+                }
+                Ok(((), Change::Runtime))
+            })
+            .await;
+    }
+
+    pub async fn room_nodes(&self) -> HashMap<String, String> {
+        self.inner.read().await.room_nodes.clone()
+    }
+
+    pub async fn publisher_loads(&self) -> HashMap<String, usize> {
+        let inner = self.inner.read().await;
+        let mut loads = HashMap::new();
+        for (room_id, alias) in &inner.room_nodes {
+            let count = inner
+                .media_sessions
+                .values()
+                .filter(|session| session.kind == "whip" && session.room_id == *room_id)
+                .map(|session| &session.stream_id)
+                .collect::<std::collections::HashSet<_>>()
+                .len();
+            *loads.entry(alias.clone()).or_insert(0) += count;
+        }
+        loads
+    }
+
+    pub async fn assign_room_node(
+        &self,
+        room_id: &str,
+        expected: Option<String>,
+        alias: String,
+    ) -> Result<Option<String>, StoreError> {
+        self.persistent_command(move |inner| {
+            let current = inner.room_nodes.get(room_id).cloned();
+            if current != expected {
+                return Ok((current, Change::None));
+            }
+            if current.as_deref() == Some(alias.as_str()) {
+                return Ok((current, Change::None));
+            }
+            inner.room_nodes.insert(room_id.to_string(), alias);
+            Ok((inner.room_nodes.get(room_id).cloned(), Change::Runtime))
+        })
+        .await
+        .map(|command| command.value)
+    }
+
+    pub async fn release_room_node(&self, room_id: &str, expected: Option<&str>) {
+        let _ = self
+            .persistent_command(move |inner| {
+                if expected.is_none_or(|alias| {
+                    inner
+                        .room_nodes
+                        .get(room_id)
+                        .is_some_and(|node| node == alias)
+                }) {
+                    inner.room_nodes.remove(room_id);
+                }
+                Ok(((), Change::Runtime))
+            })
+            .await;
     }
 
     async fn insert_room(&self, room: Room) -> Result<bool, StoreError> {
@@ -1055,62 +1535,59 @@ impl Store {
         stream_id: Option<&str>,
         mut presence: Presence,
     ) -> Result<Command<()>, StoreError> {
-        let mut inner = self.inner.write().await;
-        let room = inner.data.rooms.get(room_id).ok_or(StoreError::NotFound)?;
-        if presence.screen
-            && !room.presenter.is_empty()
-            && room.presenter != user_id
-            && room.owner != user_id
-        {
-            return Err(StoreError::Forbidden);
-        }
-        let meeting_no = inner
-            .data
-            .current
-            .get(room_id)
-            .cloned()
-            .ok_or(StoreError::NoMeeting)?;
-        let participant = inner
-            .active_participant(&meeting_no, user_id)
-            .ok_or(StoreError::NotParticipant)?;
-        let target_stream = match stream_id.filter(|sid| !sid.is_empty()) {
-            Some(sid) => {
-                if !participant.streams.iter().any(|s| s == sid) {
-                    return Err(StoreError::NotParticipant);
-                }
-                sid.to_string()
+        self.persistent_command(move |inner| {
+            let room = inner.data.rooms.get(room_id).ok_or(StoreError::NotFound)?;
+            if presence.screen
+                && !room.presenter.is_empty()
+                && room.presenter != user_id
+                && room.owner != user_id
+            {
+                return Err(StoreError::Forbidden);
             }
-            None => participant
-                .streams
-                .last()
+            let meeting_no = inner
+                .data
+                .current
+                .get(room_id)
                 .cloned()
-                .unwrap_or_else(|| user_id.to_string()),
-        };
-        presence.user_id = user_id.to_string();
-        let now = now_secs();
-        inner
-            .presence
-            .entry(meeting_no.clone())
-            .or_default()
-            .insert(
-                target_stream.clone(),
-                TimedPresence {
-                    value: presence,
-                    updated_at: now,
-                },
-            );
-        inner
-            .last_seen
-            .insert((meeting_no.clone(), user_id.to_string()), now);
-        inner
-            .stream_last_seen
-            .insert((meeting_no, target_stream), now);
-        let revision = inner.next_revision(room_id);
-        let event = RoomEvent::snapshot(room_id, inner.snapshot_at(room_id, revision)?);
-        Ok(Command {
-            value: (),
-            event: Some(event),
+                .ok_or(StoreError::NoMeeting)?;
+            let participant = inner
+                .active_participant(&meeting_no, user_id)
+                .ok_or(StoreError::NotParticipant)?;
+            let target_stream = match stream_id.filter(|sid| !sid.is_empty()) {
+                Some(sid) => {
+                    if !participant.streams.iter().any(|s| s == sid) {
+                        return Err(StoreError::NotParticipant);
+                    }
+                    sid.to_string()
+                }
+                None => participant
+                    .streams
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| user_id.to_string()),
+            };
+            presence.user_id = user_id.to_string();
+            let now = now_secs();
+            inner
+                .presence
+                .entry(meeting_no.clone())
+                .or_default()
+                .insert(
+                    target_stream.clone(),
+                    TimedPresence {
+                        value: presence,
+                        updated_at: now,
+                    },
+                );
+            inner
+                .last_seen
+                .insert((meeting_no.clone(), user_id.to_string()), now);
+            inner
+                .stream_last_seen
+                .insert((meeting_no, target_stream), now);
+            Ok(((), Change::Snapshot(room_id.to_string())))
         })
+        .await
     }
 
     #[cfg(test)]
@@ -1160,22 +1637,23 @@ impl Store {
         started_at_ms: Option<i64>,
     ) -> Result<Command<Caption>, StoreError> {
         if !is_final {
-            let mut inner = self.inner.write().await;
-            let (_, caption) = inner.checked_caption(
-                room_id,
-                user_id,
-                segment_id,
-                text,
-                translations,
-                false,
-                started_at_ms,
-            )?;
-            let revision = inner.next_revision(room_id);
-            let event = RoomEvent::caption(room_id, revision, caption.clone());
-            return Ok(Command {
-                value: caption,
-                event: Some(event),
-            });
+            return self
+                .persistent_command(|inner| {
+                    let (_, caption) = inner.checked_caption(
+                        room_id,
+                        user_id,
+                        segment_id,
+                        text,
+                        translations,
+                        false,
+                        started_at_ms,
+                    )?;
+                    Ok((
+                        caption.clone(),
+                        Change::Caption(room_id.to_string(), caption),
+                    ))
+                })
+                .await;
         }
         self.persistent_command(|inner| {
             let (meeting_no, mut caption) = inner.checked_caption(
@@ -1456,40 +1934,43 @@ impl Store {
                 "unsupported caption translation language",
             ));
         }
-        let mut inner = self.inner.write().await;
-        if !inner.data.rooms.contains_key(room_id) {
-            return Err(StoreError::NotFound);
-        }
-        let meeting_no = inner
-            .data
-            .current
-            .get(room_id)
-            .cloned()
-            .ok_or(StoreError::NoMeeting)?;
-        if inner.active_participant(&meeting_no, user_id).is_none() {
-            return Err(StoreError::NotParticipant);
-        }
-        let preferences = inner
-            .caption_translations
-            .entry(meeting_no.clone())
-            .or_default();
-        if enabled {
-            preferences.insert(
-                user_id.to_string(),
-                TimedCaptionTranslation {
-                    language: language.to_string(),
-                    updated_at: now_secs(),
-                },
-            );
-        } else {
-            preferences.remove(user_id);
-            if preferences.is_empty() {
-                inner.caption_translations.remove(&meeting_no);
+        self.persistent_command(|inner| {
+            if !inner.data.rooms.contains_key(room_id) {
+                return Err(StoreError::NotFound);
             }
-        }
-        inner
-            .last_seen
-            .insert((meeting_no, user_id.to_string()), now_secs());
+            let meeting_no = inner
+                .data
+                .current
+                .get(room_id)
+                .cloned()
+                .ok_or(StoreError::NoMeeting)?;
+            if inner.active_participant(&meeting_no, user_id).is_none() {
+                return Err(StoreError::NotParticipant);
+            }
+            let preferences = inner
+                .caption_translations
+                .entry(meeting_no.clone())
+                .or_default();
+            if enabled {
+                preferences.insert(
+                    user_id.to_string(),
+                    TimedCaptionTranslation {
+                        language: language.to_string(),
+                        updated_at: now_secs(),
+                    },
+                );
+            } else {
+                preferences.remove(user_id);
+                if preferences.is_empty() {
+                    inner.caption_translations.remove(&meeting_no);
+                }
+            }
+            inner
+                .last_seen
+                .insert((meeting_no, user_id.to_string()), now_secs());
+            Ok(((), Change::Runtime))
+        })
+        .await?;
         Ok(())
     }
 
@@ -1947,12 +2428,129 @@ impl Store {
         Ok(())
     }
 
+    async fn postgres_sweep(
+        &self,
+        now: i64,
+        presence_ttl_secs: u64,
+        participant_ttl_secs: u64,
+    ) -> Result<Vec<RoomEvent>, StoreError> {
+        self.postgres_command(|next| {
+            let current = next.data.current.clone();
+            let mut changed_rooms = Vec::new();
+            for (room_id, meeting_no) in current {
+                let mut changed = false;
+                if let Some(entries) = next.presence.get_mut(&meeting_no) {
+                    let before = entries.len();
+                    entries
+                        .retain(|_, presence| now - presence.updated_at < presence_ttl_secs as i64);
+                    changed |= entries.len() != before;
+                }
+                let mut stale_streams = Vec::new();
+                let mut stale = Vec::new();
+                if let Some(participants) = next.data.participants.get_mut(&meeting_no) {
+                    for participant in participants.iter_mut().filter(|p| p.leave_at.is_none()) {
+                        if !participant.streams.is_empty() {
+                            let before = participant.streams.len();
+                            let mut kept = Vec::with_capacity(before);
+                            for sid in participant.streams.drain(..) {
+                                let is_stale = next
+                                    .stream_last_seen
+                                    .get(&(meeting_no.clone(), sid.clone()))
+                                    .is_some_and(|last_seen| {
+                                        now - *last_seen >= participant_ttl_secs as i64
+                                    });
+                                if is_stale {
+                                    stale_streams.push(sid);
+                                } else {
+                                    kept.push(sid);
+                                }
+                            }
+                            participant.streams = kept;
+                            changed |= participant.streams.len() != before;
+                            if participant.streams.is_empty() {
+                                stale.push(participant.user_id.clone());
+                            }
+                        } else if next
+                            .last_seen
+                            .get(&(meeting_no.clone(), participant.user_id.clone()))
+                            .is_some_and(|last_seen| {
+                                now - *last_seen >= participant_ttl_secs as i64
+                            })
+                        {
+                            stale.push(participant.user_id.clone());
+                        }
+                    }
+                }
+                for sid in stale_streams {
+                    next.stream_last_seen
+                        .remove(&(meeting_no.clone(), sid.clone()));
+                    if let Some(entries) = next.presence.get_mut(&meeting_no) {
+                        entries.remove(&sid);
+                    }
+                }
+                if !stale.is_empty() {
+                    changed = true;
+                    if let Some(participants) = next.data.participants.get_mut(&meeting_no) {
+                        for participant in participants
+                            .iter_mut()
+                            .filter(|participant| stale.contains(&participant.user_id))
+                        {
+                            participant.leave_at = Some(now);
+                        }
+                    }
+                    for user_id in stale {
+                        next.last_seen
+                            .remove(&(meeting_no.clone(), user_id.clone()));
+                        if let Some(entries) = next.presence.get_mut(&meeting_no) {
+                            entries.remove(&user_id);
+                        }
+                        if let Some(entries) = next.caption_translations.get_mut(&meeting_no) {
+                            entries.remove(&user_id);
+                        }
+                    }
+                }
+                let has_active =
+                    next.data
+                        .participants
+                        .get(&meeting_no)
+                        .is_some_and(|participants| {
+                            participants
+                                .iter()
+                                .any(|participant| participant.leave_at.is_none())
+                        });
+                if !has_active {
+                    next.end_meeting(&room_id, &meeting_no, now);
+                    changed = true;
+                }
+                if changed {
+                    changed_rooms.push(room_id);
+                }
+            }
+            let mut events = Vec::with_capacity(changed_rooms.len());
+            for room_id in changed_rooms {
+                let revision = next.next_revision(&room_id);
+                events.push(RoomEvent::snapshot(
+                    &room_id,
+                    next.snapshot_at(&room_id, revision)?,
+                ));
+            }
+            let changed = !events.is_empty();
+            Ok((events.clone(), events, changed))
+        })
+        .await
+    }
+
     pub async fn sweep(
         &self,
         now: i64,
         presence_ttl_secs: u64,
         participant_ttl_secs: u64,
     ) -> Result<Vec<RoomEvent>, StoreError> {
+        if self.postgres.is_some() {
+            return self
+                .postgres_sweep(now, presence_ttl_secs, participant_ttl_secs)
+                .await;
+        }
         let mut guard = self.inner.write().await;
         let mut next = guard.clone();
         let current = next.data.current.clone();
@@ -2072,6 +2670,7 @@ impl Store {
     }
 }
 
+#[cfg(test)]
 fn sync_directory(directory: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -2084,10 +2683,12 @@ fn sync_directory(directory: &Path) -> std::io::Result<()> {
     }
 }
 
+#[cfg(test)]
 fn write_atomic(path: &Path, data: &Data) -> Result<(), StoreError> {
     write_atomic_with_sync(path, data, sync_directory)
 }
 
+#[cfg(test)]
 fn write_atomic_with_sync<F>(path: &Path, data: &Data, sync: F) -> Result<(), StoreError>
 where
     F: FnOnce(&Path) -> std::io::Result<()>,
@@ -3185,5 +3786,122 @@ mod tests {
             store.room_state(&room_id).await.unwrap().room.owner,
             "owner"
         );
+    }
+
+    #[tokio::test]
+    async fn publisher_loads_count_unique_streams_per_node() {
+        let store = Store::memory();
+        let session = |room: &str, stream: &str| MediaSession {
+            user_id: "owner".into(),
+            stream_id: stream.into(),
+            owner_stream_id: stream.into(),
+            kind: "whip".into(),
+            room_id: room.into(),
+            meeting_no: "meeting".into(),
+            resource: format!("/session/{stream}"),
+        };
+        store
+            .register_media_session("/session/a1".into(), session("room-a", "stream-a"))
+            .await
+            .unwrap();
+        store
+            .register_media_session("/session/a2".into(), session("room-a", "stream-a"))
+            .await
+            .unwrap();
+        store
+            .register_media_session("/session/b".into(), session("room-a", "stream-b"))
+            .await
+            .unwrap();
+        store
+            .register_media_session("/session/c".into(), session("room-b", "stream-c"))
+            .await
+            .unwrap();
+        store
+            .assign_room_node("room-a", None, "node-a".into())
+            .await
+            .unwrap();
+        store
+            .assign_room_node("room-b", None, "node-a".into())
+            .await
+            .unwrap();
+        assert_eq!(store.publisher_loads().await["node-a"], 3);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires WOOM_TEST_DATABASE_URL"]
+    async fn postgres_replicas_share_commands_and_transactional_outbox() {
+        let url = std::env::var("WOOM_TEST_DATABASE_URL").unwrap();
+        let first = Arc::new(Store::connect(&url).await.unwrap());
+        let second = Arc::new(Store::connect(&url).await.unwrap());
+        let room = first.create_room("owner").await.unwrap();
+        second.refresh().await.unwrap();
+        assert_eq!(
+            second.room_state(&room.room_id).await.unwrap().room.owner,
+            "owner"
+        );
+        let meeting = first
+            .join(&room.room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .value;
+        second.refresh().await.unwrap();
+        assert!(second.is_active(&room.room_id, "owner").await);
+        first
+            .add_message(&room.room_id, "owner", "shared".into())
+            .await
+            .unwrap();
+        second.refresh().await.unwrap();
+        first
+            .caption(
+                &room.room_id,
+                "owner",
+                Some("partial-1".into()),
+                "partial".into(),
+                false,
+            )
+            .await
+            .unwrap();
+        second.refresh().await.unwrap();
+        let snapshot = second.snapshot(&room.room_id).await.unwrap();
+        assert_eq!(snapshot.meeting_no, Some(meeting.meeting_no.clone()));
+        assert!(snapshot.messages.iter().any(|m| m.content == "shared"));
+        let session = MediaSession {
+            user_id: "owner".into(),
+            stream_id: "owner".into(),
+            owner_stream_id: "owner".into(),
+            kind: "whip".into(),
+            room_id: room.room_id.clone(),
+            meeting_no: meeting.meeting_no,
+            resource: "/session/shared?resource=whip".into(),
+        };
+        first
+            .register_media_session("/session/shared".into(), session.clone())
+            .await
+            .unwrap();
+        second.refresh().await.unwrap();
+        assert_eq!(second.media_session("/session/shared").await, Some(session));
+        assert_eq!(
+            first
+                .assign_room_node(&room.room_id, None, "node-a".into())
+                .await
+                .unwrap(),
+            Some("node-a".into())
+        );
+        assert_eq!(
+            second
+                .assign_room_node(&room.room_id, None, "node-b".into())
+                .await
+                .unwrap(),
+            Some("node-a".into())
+        );
+        let events = second.outbox_after(0, 1000).await.unwrap();
+        assert!(events.iter().any(|(_, event)| {
+            event.room_id == room.room_id
+                && matches!(&event.payload, crate::events::EventPayload::Message(message) if message.message.content == "shared")
+        }));
+        assert!(events.iter().any(|(_, event)| {
+            event.room_id == room.room_id
+                && matches!(&event.payload, crate::events::EventPayload::Caption(caption) if caption.caption.text == "partial")
+        }));
     }
 }

@@ -21,6 +21,22 @@ pub async fn transcribe_recordings(
     state: &AppState,
     record: &Record,
 ) -> Result<(String, Vec<AudioTranscriptSegment>), String> {
+    transcribe_recordings_inner(state, record, None).await
+}
+
+pub async fn transcribe_recordings_with_job(
+    state: &AppState,
+    record: &Record,
+    job_id: &str,
+) -> Result<(String, Vec<AudioTranscriptSegment>), String> {
+    transcribe_recordings_inner(state, record, Some(job_id)).await
+}
+
+async fn transcribe_recordings_inner(
+    state: &AppState,
+    record: &Record,
+    job_id: Option<&str>,
+) -> Result<(String, Vec<AudioTranscriptSegment>), String> {
     let mut segments = Vec::new();
     let context = if record.asr_keywords.is_empty() {
         String::new()
@@ -37,7 +53,8 @@ pub async fn transcribe_recordings(
             "transcription",
         );
         segments.extend(
-            transcribe_recording(&attributed, recording, record.started_at, &context).await?,
+            transcribe_recording(&attributed, recording, record.started_at, &context, job_id)
+                .await?,
         );
     }
     segments.retain(|s| !s.text.trim().is_empty());
@@ -65,6 +82,7 @@ async fn transcribe_recording(
     recording: &RecordingInfo,
     meeting_start: i64,
     context: &str,
+    job_id: Option<&str>,
 ) -> Result<Vec<AudioTranscriptSegment>, String> {
     let root = state.cfg.live777_url.trim_end_matches('/');
     let prefix = format!("{}/api/record/object/{}/", root, recording.record_dir);
@@ -109,7 +127,8 @@ async fn transcribe_recording(
             if timestamp > chunk_end + 4800 {
                 if let Some(start) = chunk_start.take() {
                     let ogg = buffer.take().map_err(|e| e.to_string())?;
-                    let text = state.ai.transcribe_with_context(&ogg, context).await?;
+                    let text =
+                        transcribe_chunk(state, recording, job_id, start, &ogg, context).await?;
                     transcripts.push(segment(start, chunk_end, text));
                 }
                 buffer.clear();
@@ -120,17 +139,51 @@ async fn transcribe_recording(
             buffer.push(packet).map_err(|error| error.to_string())?;
             if buffer.samples() >= CHUNK_SAMPLES {
                 let ogg = buffer.take().map_err(|error| error.to_string())?;
-                let text = state.ai.transcribe_with_context(&ogg, context).await?;
-                transcripts.push(segment(chunk_start.take().unwrap(), chunk_end, text));
+                let start = chunk_start.take().unwrap();
+                let text = transcribe_chunk(state, recording, job_id, start, &ogg, context).await?;
+                transcripts.push(segment(start, chunk_end, text));
             }
         }
     }
     if buffer.samples() > 0 {
         let ogg = buffer.take().map_err(|error| error.to_string())?;
-        let text = state.ai.transcribe_with_context(&ogg, context).await?;
-        transcripts.push(segment(chunk_start.unwrap(), chunk_end, text));
+        let start = chunk_start.unwrap();
+        let text = transcribe_chunk(state, recording, job_id, start, &ogg, context).await?;
+        transcripts.push(segment(start, chunk_end, text));
     }
     Ok(transcripts)
+}
+
+async fn transcribe_chunk(
+    state: &AppState,
+    recording: &RecordingInfo,
+    job_id: Option<&str>,
+    start: u64,
+    ogg: &[u8],
+    context: &str,
+) -> Result<String, String> {
+    let key = format!("{}:{start}", recording.record_dir);
+    if let Some(job_id) = job_id {
+        if let Some(payload) = state
+            .store
+            .job_chunk(job_id, &key)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            if let Some(text) = payload["text"].as_str() {
+                return Ok(text.to_string());
+            }
+        }
+    }
+    let text = state.ai.transcribe_with_context(ogg, context).await?;
+    if let Some(job_id) = job_id {
+        state
+            .store
+            .save_job_chunk(job_id, &key, serde_json::json!({"text": text}))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(text)
 }
 
 async fn fetch_live777(state: &AppState, url: &str) -> Result<Vec<u8>, String> {
@@ -260,7 +313,6 @@ async fn transcribe_audio_chunk(state: &AppState, ogg: &[u8]) -> Result<String, 
 mod tests {
     use super::*;
     use base64::Engine;
-    use std::path::PathBuf;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -382,7 +434,7 @@ mod tests {
             ended_at: Some(1),
         };
         assert_eq!(
-            transcribe_recording(&state, &recording, 0, "")
+            transcribe_recording(&state, &recording, 0, "", None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -558,8 +610,8 @@ mod tests {
             admin_password: None,
             oidc: None,
             events_cable: false,
+            database_url: "postgresql://localhost/woom-test".into(),
             usage_database: ":memory:".into(),
-            data_file: PathBuf::from(":memory:"),
         };
         AppState::new(Arc::new(Store::memory()), events::new_bus(), cfg)
     }

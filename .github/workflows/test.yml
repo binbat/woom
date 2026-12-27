@@ -21,6 +21,22 @@ jobs:
   rust:
     name: Rust quality
     runs-on: ubuntu-latest
+    env:
+      WOOM_TEST_DATABASE_URL: postgresql://woom:woom@localhost:5432/woom
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: woom
+          POSTGRES_PASSWORD: woom
+          POSTGRES_DB: woom
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U woom -d woom"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -41,15 +57,17 @@ jobs:
       - name: Test optional local Qwen audio decoder
         run: |
           python3 -m venv /tmp/woom-adapter-tests
-          /tmp/woom-adapter-tests/bin/pip install -r woom-ai/scripts/requirements.txt
-          /tmp/woom-adapter-tests/bin/python -m unittest discover -s woom-ai/scripts -p 'test_*.py'
-      - name: Check woom-media format, lints and tests
+          /tmp/woom-adapter-tests/bin/pip install -r woom-ai-gateway/scripts/requirements.txt
+          /tmp/woom-adapter-tests/bin/python -m unittest discover -s woom-ai-gateway/scripts -p 'test_*.py'
+      - name: Check woom-caption-worker format, lints and tests
+        env:
+          WOOM_TEST_DATABASE_URL: postgresql://woom:woom@localhost:5432/woom
         run: |
           sudo apt-get update && sudo apt-get install -y cmake
-          cd woom-media && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets
+          cd woom-caption-worker && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets -- --include-ignored --test-threads=1
 
       - name: Check WOOM AI gateway and local models
-        run: cd woom-ai && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets && cargo test --locked --no-default-features --all-targets
+        run: cd woom-ai-gateway && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets && cargo test --locked --no-default-features --all-targets
 
   e2e:
     name: Playwright e2e (${{ matrix.transport }})
@@ -57,6 +75,20 @@ jobs:
     # Chromium and system libraries make Playwright's browser-only install
     # sufficient. --with-deps still requests package names removed from 26.04.
     runs-on: ubuntu-26.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: woom
+          POSTGRES_PASSWORD: woom
+          POSTGRES_DB: woom
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U woom -d woom"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
     strategy:
       fail-fast: false
       matrix:
@@ -108,7 +140,7 @@ jobs:
           EVENTS_CABLE: ${{ matrix.transport == 'cable' && '1' || '' }}
       - name: Run OIDC e2e tests
         if: matrix.transport == 'sse'
-        run: cargo build --release --locked -p woom-dev-oidc && npx playwright test -c playwright.oidc.config.ts
+        run: cargo build --release --locked -p woom-dev-oidc && cargo build --release --locked --manifest-path woom-ai-gateway/Cargo.toml --no-default-features && npx playwright test -c playwright.oidc.config.ts
       - name: Upload Playwright report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -134,33 +166,43 @@ jobs:
         run: docker build --build-arg WOOM_VERSION="${{ steps.version.outputs.version }}" --build-arg WOOM_COMMIT_HASH="${{ steps.version.outputs.commit }}" -t woom:ci .
       - name: Check stamped version
         run: |
-          docker run --rm woom:ci --version | grep -F "woom ${{ steps.version.outputs.version }}"
+          docker run --rm woom:ci --version | grep -F "woom-api ${{ steps.version.outputs.version }}"
           docker run --rm woom:ci --version | grep -F "commit: ${{ steps.version.outputs.commit }}"
       # Build the local speech binary without model layers; models are tested
       # separately with opt-in integration tests to avoid downloading weights.
-      - name: Build woom-media image
-        run: docker build -t woom-media:ci -f woom-media/Dockerfile .
+      - name: Build woom-caption-worker image
+        run: docker build -t woom-caption-worker:ci -f woom-caption-worker/Dockerfile .
       - name: Build AI gateway and native speech runtime
-        run: docker build --target runtime -t woom-ai:ci -f woom-ai/Dockerfile .
+        run: docker build --target runtime -t woom-ai-gateway:ci -f woom-ai-gateway/Dockerfile .
       - name: Build dev/test OIDC provider image
         run: docker build -t woom-dev-oidc:ci -f crates/woom-dev-oidc/Dockerfile .
       - name: Check speech runtime dependencies
         run: |
           set +e
-          docker run --rm woom-ai:ci --help >/tmp/sherpa-smoke.log 2>&1
+          docker run --rm woom-ai-gateway:ci --help >/tmp/sherpa-smoke.log 2>&1
           speech_status=$?
           set -e
           test "$speech_status" = 1
-          grep -F 'usage: woom-ai' /tmp/sherpa-smoke.log
+          grep -F 'usage: woom-ai-gateway' /tmp/sherpa-smoke.log
       - name: Start container
         run: |
+          docker network create woom-ci
+          docker run -d --name woom-ci-postgres --network woom-ci \
+            -e POSTGRES_USER=woom -e POSTGRES_PASSWORD=woom -e POSTGRES_DB=woom \
+            postgres:18
+          for attempt in $(seq 1 30); do
+            if docker exec woom-ci-postgres pg_isready -U woom -d woom; then break; fi
+            sleep 1
+          done
           docker run -d --name woom-ci \
+            --network woom-ci \
             -p 4000:4000 \
-            -v woom-ci-data:/data \
+            -e DATABASE_URL=postgresql://woom:woom@woom-ci-postgres:5432/woom \
+            -e WOOM_AI_GATEWAY_TOKEN=ci-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a \
             -e SECRET=ci-9f6c2a84d17b43e0a5c98f21e6d04b7a \
             woom:ci
           for attempt in $(seq 1 30); do
-            if curl -fsS http://localhost:4000/ >/dev/null; then
+            if curl -fsS http://localhost:4000/health/ready >/dev/null; then
               exit 0
             fi
             sleep 1
@@ -176,5 +218,5 @@ jobs:
       - name: Clean up
         if: ${{ !cancelled() }}
         run: |
-          docker rm -f woom-ci
-          docker volume rm woom-ci-data
+          docker rm -f woom-ci woom-ci-postgres || true
+          docker network rm woom-ci || true

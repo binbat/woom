@@ -1,6 +1,5 @@
 use std::fmt;
 use std::net::IpAddr;
-use std::path::PathBuf;
 
 #[derive(Clone)]
 pub struct OidcConfig {
@@ -66,13 +65,14 @@ pub struct Config {
     pub admin_password: Option<String>,
     pub oidc: Option<OidcConfig>,
     pub events_cable: bool,
-    pub data_file: PathBuf,
+    pub database_url: String,
     pub usage_database: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConfigError {
     MissingSecret,
+    MissingDatabase,
     WeakSecret,
     WeakLogReadToken,
     WeakCaptionToken,
@@ -88,6 +88,7 @@ impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingSecret => write!(f, "SECRET must be set explicitly"),
+            Self::MissingDatabase => write!(f, "DATABASE_URL must be set explicitly"),
             Self::WeakSecret => write!(
                 f,
                 "SECRET must be at least 32 bytes and not a known default"
@@ -144,7 +145,7 @@ impl fmt::Debug for Config {
             )
             .field("oidc", &self.oidc)
             .field("events_cable", &self.events_cable)
-            .field("data_file", &self.data_file)
+            .field("database_url", &"[CONFIGURED]")
             .finish()
     }
 }
@@ -193,8 +194,8 @@ impl Config {
             woom_ai::ConfigError::MissingCaptionSttUrl => ConfigError::MissingCaptionSttUrl,
             _ => ConfigError::InvalidAiConfig,
         })?;
-        let ai_url = lookup("WOOM_AI_URL").filter(|s| !s.trim().is_empty());
-        let ai_token = lookup("WOOM_AI_TOKEN")
+        let ai_url = lookup("WOOM_AI_GATEWAY_URL").filter(|s| !s.trim().is_empty());
+        let ai_token = lookup("WOOM_AI_GATEWAY_TOKEN")
             .filter(|s| !s.is_empty())
             .or_else(|| caption_token.clone());
         if let Some(url) = &ai_url {
@@ -263,30 +264,18 @@ impl Config {
                 && !value.eq_ignore_ascii_case("false")
         });
         let env = |key: &str, default: &str| lookup(key).unwrap_or_else(|| default.to_string());
-        let data_file = PathBuf::from(env("DATA_FILE", "./data/woom.json"));
-        if ai_url.is_none()
-            && ai.vocabulary_file.is_none()
-            && data_file != std::path::Path::new(":memory:")
-        {
-            ai.vocabulary_file = Some(data_file.with_extension("asr-vocabularies.json"));
-        }
         let usage_database = lookup("WOOM_USAGE_DATABASE")
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| {
-                if data_file == std::path::Path::new(":memory:") {
-                    ":memory:".into()
-                } else {
-                    data_file
-                        .with_extension("usage.sqlite")
-                        .display()
-                        .to_string()
-                }
-            });
+            .unwrap_or_else(|| ":memory:".into());
         if ai_url.is_none() && ai.usage_database.is_none() {
             ai.usage_database = Some(usage_database.clone());
         }
+        let database_url = lookup("DATABASE_URL")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or(ConfigError::MissingDatabase)?;
         Ok(Self {
             usage_database,
+            database_url,
             secret,
             port: env("PORT", "4000"),
             live777_url: lookup("LIVEMAN_URL")
@@ -301,7 +290,6 @@ impl Config {
             admin_password,
             oidc,
             events_cable,
-            data_file,
         })
     }
 }
@@ -313,10 +301,13 @@ mod tests {
     use super::*;
 
     fn config(values: &[(&str, &str)]) -> Result<Config, ConfigError> {
-        let values = values
+        let mut values = values
             .iter()
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect::<HashMap<_, _>>();
+        values
+            .entry("DATABASE_URL".to_string())
+            .or_insert_with(|| "postgresql://localhost/woom-test".to_string());
         Config::from_lookup(move |key| values.get(key).cloned())
     }
 
@@ -332,6 +323,22 @@ mod tests {
             Some(ConfigError::WeakSecret)
         );
         assert!(config(&[("SECRET", "0123456789abcdef0123456789abcdef")]).is_ok());
+    }
+
+    #[test]
+    fn database_is_explicit_and_validated() {
+        let values = HashMap::from([(
+            "SECRET".to_string(),
+            "0123456789abcdef0123456789abcdef".to_string(),
+        )]);
+        let missing = Config::from_lookup(|key| values.get(key).cloned());
+        assert_eq!(missing.err(), Some(ConfigError::MissingDatabase));
+        let blank = Config::from_lookup(|key| match key {
+            "SECRET" => Some("0123456789abcdef0123456789abcdef".to_string()),
+            "DATABASE_URL" => Some(String::new()),
+            _ => None,
+        });
+        assert_eq!(blank.err(), Some(ConfigError::MissingDatabase));
     }
 
     #[test]
@@ -578,7 +585,6 @@ mod tests {
             ("ADMIN_PASSWORD", "admin-secret-password"),
         ])
         .unwrap();
-        assert_eq!(cfg.data_file, PathBuf::from("./data/woom.json"));
         let debug = format!("{cfg:?}");
         assert!(!debug.contains("0123456789abcdef"));
         assert!(!debug.contains("upstream-secret"));

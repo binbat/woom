@@ -5,11 +5,11 @@ edition = "2021"
 
 [workspace]
 members = ["crates/woom-audio", "crates/woom-usage", "crates/woom-dev-oidc"]
-exclude = ["woom-media", "woom-ai"]
+exclude = ["woom-caption-worker", "woom-ai-gateway"]
 
 [dependencies]
 woom-usage = { path = "crates/woom-usage" }
-woom-ai = { path = "woom-ai", default-features = false }
+woom-ai = { path = "woom-ai-gateway", default-features = false }
 woom-audio = { path = "crates/woom-audio" }
 mp4-atom = "0.18"
 aws-lc-rs = "1"
@@ -24,6 +24,8 @@ rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shadow-rs = { version = "2.0", default-features = false }
+sqlx = { package = "sqlx-postgres", version = "0.8.6", default-features = false, features = ["json"] }
+sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "json"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }

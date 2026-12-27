@@ -1,9 +1,10 @@
 FROM rust:1.99-bookworm AS builder
-WORKDIR /app/woom-ai
+ENV CARGO_HTTP_MULTIPLEXING=false CARGO_HTTP_TIMEOUT=120 CARGO_NET_RETRY=10
+WORKDIR /app/woom-ai-gateway
 RUN apt-get update && apt-get install -y --no-install-recommends cmake \
     && rm -rf /var/lib/apt/lists/*
-COPY woom-ai/Cargo.toml woom-ai/Cargo.lock ./
-COPY woom-ai/src ./src
+COPY woom-ai-gateway/Cargo.toml woom-ai-gateway/Cargo.lock ./
+COPY woom-ai-gateway/src ./src
 COPY crates/woom-audio /app/crates/woom-audio
 COPY crates/woom-usage /app/crates/woom-usage
 RUN cargo build --release --locked
@@ -37,10 +38,10 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libstdc++6 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /app/woom-ai/target/release/woom-ai /usr/local/bin/woom-ai
+COPY --from=builder /app/woom-ai-gateway/target/release/woom-ai-gateway /usr/local/bin/woom-ai-gateway
 ENV WOOM_AI_HOST=0.0.0.0 WOOM_AI_PORT=6005
 EXPOSE 6005
-ENTRYPOINT ["woom-ai"]
+ENTRYPOINT ["woom-ai-gateway"]
 CMD ["serve"]
 
 FROM runtime AS stt

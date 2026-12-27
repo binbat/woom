@@ -442,7 +442,7 @@ async fn same_room_publishers_colocate_and_distinct_rooms_spread_across_nodes() 
     .await
     .unwrap();
     assert_eq!(end.status(), ReqwestStatus::NO_CONTENT);
-    let assigned = state.cluster.assigned_rooms();
+    let assigned = state.cluster.assigned_rooms().await;
     assert!(!assigned.contains(&room1));
     assert!(assigned.contains(&room2));
 
@@ -646,7 +646,7 @@ async fn events_cable_and_recording_work_through_liveman_cluster() {
         *liveman_state.record_stops.lock().unwrap(),
         vec![stream_id.clone()]
     );
-    assert!(!state.cluster.assigned_rooms().contains(&room));
+    assert!(!state.cluster.assigned_rooms().await.contains(&room));
 
     let records = bearer(
         client.get(format!("{}/room/{room}/records", server.origin)),
@@ -962,7 +962,7 @@ async fn sweep_releases_inactive_room_nodes_without_dropping_active_rooms() {
     state.store.end(&room1, &owner1.stream_id).await.unwrap();
     crate::api::sweep(&state).await;
 
-    let assigned = state.cluster.assigned_rooms();
+    let assigned = state.cluster.assigned_rooms().await;
     assert!(!assigned.contains(&room1));
     assert!(assigned.contains(&room2));
 

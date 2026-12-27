@@ -25,6 +25,7 @@ struct RecorderUpstream {
     record_dirs: Arc<Mutex<Vec<String>>>,
     unique_record_dirs: Arc<AtomicBool>,
     stops: Arc<Mutex<Vec<String>>>,
+    fail_first_stop: Arc<AtomicBool>,
     index_writes: Arc<Mutex<Vec<String>>>,
     transcription_requests: Arc<AtomicUsize>,
     fail_transcription: Arc<AtomicBool>,
@@ -106,6 +107,9 @@ async fn record_stop(
     Path(stream): Path<String>,
 ) -> StatusCode {
     upstream.stops.lock().unwrap().push(stream);
+    if upstream.fail_first_stop.swap(false, Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
     StatusCode::OK
 }
 
@@ -216,6 +220,17 @@ fn recorder_router(upstream: RecorderUpstream) -> Router {
 }
 
 async fn spawn_recording_app(upstream_url: &str) -> (TestServer, AppState) {
+    spawn_recording_app_with_store(upstream_url, false).await
+}
+
+async fn spawn_shared_recording_app(upstream_url: &str) -> (TestServer, AppState) {
+    spawn_recording_app_with_store(upstream_url, true).await
+}
+
+async fn spawn_recording_app_with_store(
+    upstream_url: &str,
+    shared: bool,
+) -> (TestServer, AppState) {
     let cfg = Config {
         secret: TEST_SECRET.to_string(),
         port: "0".to_string(),
@@ -246,10 +261,17 @@ async fn spawn_recording_app(upstream_url: &str) -> (TestServer, AppState) {
         admin_password: Some(TEST_ADMIN_PASSWORD.to_string()),
         oidc: None,
         events_cable: false,
+        database_url: "postgresql://localhost/woom-test".into(),
         usage_database: ":memory:".into(),
-        data_file: PathBuf::from(":memory:"),
     };
-    let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
+    let store = if shared {
+        Store::connect(&std::env::var("WOOM_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap()
+    } else {
+        Store::memory()
+    };
+    let state = AppState::new(Arc::new(store), crate::events::new_bus(), cfg);
     let server = serve(router(state.clone())).await;
     (server, state)
 }
@@ -519,6 +541,210 @@ async fn recording_streams_follow_publishers_and_stop_on_leave_and_end() {
 }
 
 #[tokio::test]
+#[ignore = "requires WOOM_TEST_DATABASE_URL"]
+async fn recording_jobs_refresh_state_and_retry_failed_stops() {
+    let upstream_state = RecorderUpstream::default().available();
+    let upstream = serve(recorder_router(upstream_state.clone())).await;
+    let (server, state) = spawn_shared_recording_app(&upstream.origin).await;
+    sqlx_core::query::query(
+        "DELETE FROM woom_jobs WHERE kind IN ('recording_reconcile', 'recording_stop')",
+    )
+    .execute(state.store.pool().unwrap())
+    .await
+    .unwrap();
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    let worker_state = AppState::new(
+        Arc::new(
+            Store::connect(&std::env::var("WOOM_TEST_DATABASE_URL").unwrap())
+                .await
+                .unwrap(),
+        ),
+        crate::events::new_bus(),
+        state.cfg.clone(),
+    );
+    let stream_id = join(&client, &server, &room_id, &owner).await;
+    let started = bearer(
+        client.post(format!("{}/room/{room_id}/recording/audio", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(started.status(), ReqwestStatus::OK);
+    publish(&client, &server, &owner, &stream_id).await;
+    assert!(upstream_state.starts.lock().unwrap().is_empty());
+
+    let tasks = crate::job_runner::spawn(worker_state.clone()).unwrap();
+    for _ in 0..50 {
+        if !upstream_state.starts.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        upstream_state.starts.lock().unwrap().as_slice(),
+        std::slice::from_ref(&stream_id)
+    );
+    let meeting_no = state
+        .store
+        .room_state(&room_id)
+        .await
+        .unwrap()
+        .meeting
+        .unwrap()
+        .meeting_no;
+    let open = worker_state.store.meeting_recordings(&meeting_no).await;
+    assert_eq!(open.len(), 1);
+    assert!(open[0].ended_at.is_none());
+
+    upstream_state.fail_first_stop.store(true, Ordering::SeqCst);
+    let left = bearer(
+        client.post(format!("{}/room/{room_id}/leave", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(left.status(), ReqwestStatus::NO_CONTENT);
+    for _ in 0..80 {
+        if upstream_state.stops.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        upstream_state.stops.lock().unwrap().as_slice(),
+        &[stream_id.clone(), stream_id.clone()]
+    );
+    state.store.refresh().await.unwrap();
+    let record = state.store.record_by_meeting_no(&meeting_no).await.unwrap();
+    assert_eq!(record.recordings.len(), 1);
+    assert!(record.recordings[0].ended_at.is_some());
+    worker_state.begin_drain();
+    tokio::time::timeout(std::time::Duration::from_secs(5), tasks)
+        .await
+        .unwrap()
+        .unwrap();
+    let status: String = sqlx_core::query_scalar::query_scalar(
+        "SELECT status FROM woom_jobs WHERE kind = 'recording_stop' AND resource = $1",
+    )
+    .bind(format!("{room_id}:{meeting_no}:{stream_id}"))
+    .fetch_one(state.store.pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(status, "completed");
+}
+
+#[tokio::test]
+#[ignore = "requires WOOM_TEST_DATABASE_URL"]
+async fn recording_reconcile_does_not_stop_after_worker_restart() {
+    let upstream_state = RecorderUpstream::default().available();
+    let upstream = serve(recorder_router(upstream_state.clone())).await;
+    let (server, state) = spawn_shared_recording_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    let stream_id = join(&client, &server, &room_id, &owner).await;
+    let started = bearer(
+        client.post(format!("{}/room/{room_id}/recording/audio", server.origin)),
+        &owner,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(started.status(), ReqwestStatus::OK);
+    let published = bearer(
+        client.post(format!("{}/whip/{stream_id}", server.origin)),
+        &owner,
+    )
+    .body("offer")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(published.status(), ReqwestStatus::CREATED);
+    crate::recorder::reconcile(&state).await;
+    for _ in 0..50 {
+        if !upstream_state.starts.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        upstream_state
+            .starts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|stream| *stream == &stream_id)
+            .count(),
+        1
+    );
+    let meeting_no = state
+        .store
+        .room_state(&room_id)
+        .await
+        .unwrap()
+        .meeting
+        .unwrap()
+        .meeting_no;
+    let open = state.store.meeting_recordings(&meeting_no).await;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].kind, crate::model::RecordingKind::Audio);
+    assert!(!open[0].minutes);
+    assert!(!open[0].transcription_only);
+    assert_eq!(open[0].stream_id, stream_id);
+    assert!(open[0].ended_at.is_none());
+    assert!(state.store.room_has_media_sessions(&room_id).await);
+    let sessions: Vec<_> = state
+        .store
+        .media_sessions()
+        .await
+        .into_iter()
+        .filter(|session| session.room_id == room_id && session.meeting_no == meeting_no)
+        .collect();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].kind, "whip");
+    assert_eq!(sessions[0].stream_id, stream_id);
+    assert_eq!(sessions[0].meeting_no, meeting_no);
+    let meeting = state
+        .store
+        .room_state(&room_id)
+        .await
+        .unwrap()
+        .meeting
+        .unwrap();
+    assert!(meeting.audio_recording_at.is_some());
+    assert!(meeting.recording_at.is_none());
+    assert!(meeting.minutes_recording_at.is_none());
+    assert!(!upstream_state.stops.lock().unwrap().contains(&stream_id));
+
+    let restarted = AppState::new(
+        Arc::new(
+            Store::connect(&std::env::var("WOOM_TEST_DATABASE_URL").unwrap())
+                .await
+                .unwrap(),
+        ),
+        crate::events::new_bus(),
+        state.cfg.clone(),
+    );
+    restarted.store.refresh().await.unwrap();
+    crate::recorder::reconcile(&restarted).await;
+    assert!(!upstream_state.stops.lock().unwrap().contains(&stream_id));
+    assert_eq!(
+        upstream_state
+            .starts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|stream| *stream == &stream_id)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn recording_starts_for_late_publishers() {
     let upstream_state = RecorderUpstream::default().available();
     let upstream = serve(recorder_router(upstream_state.clone())).await;
@@ -761,6 +987,41 @@ async fn temporary_minutes_audio_is_deleted_only_after_transcription() {
         upstream_state.transcription_requests.load(Ordering::SeqCst),
         transcription_requests
     );
+}
+
+#[tokio::test]
+#[ignore = "requires WOOM_TEST_DATABASE_URL"]
+async fn lost_transcription_lease_does_not_overwrite_successor_state() {
+    let upstream_state = RecorderUpstream::default().available();
+    upstream_state
+        .fail_transcription
+        .store(true, Ordering::SeqCst);
+    let upstream = serve(recorder_router(upstream_state.clone())).await;
+    let (server, state) = spawn_shared_recording_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let (_owner, _outsider, room_id, meeting_no, owner_stream) =
+        archived_recording(&client, &server).await;
+    seed_recorded_audio(&upstream_state, &format!("{owner_stream}/1762842203"));
+    state
+        .store
+        .update_audio_transcription(&room_id, &meeting_no, "processing", None, None, None)
+        .await
+        .unwrap();
+    let job = crate::execution::Job {
+        id: uuid::Uuid::new_v4().to_string(),
+        kind: "audio_transcription".into(),
+        resource: format!("{room_id}:{meeting_no}"),
+        payload: serde_json::json!({"roomId": room_id, "meetingNo": meeting_no}),
+        status: "running".into(),
+        owner: Some("stale-worker".into()),
+        epoch: 1,
+        attempt: 1,
+        error: String::new(),
+    };
+    crate::job_runner::process_transcription(&state, job).await;
+    let record = state.store.record_by_meeting_no(&meeting_no).await.unwrap();
+    assert_eq!(record.audio_transcription_status, "processing");
+    assert!(record.audio_transcript.is_empty());
 }
 
 #[tokio::test]

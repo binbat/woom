@@ -13,6 +13,7 @@ RUN pnpm install
 RUN pnpm -r build
 
 FROM rust:slim-trixie AS builder-rust
+ENV CARGO_HTTP_MULTIPLEXING=false CARGO_HTTP_TIMEOUT=120 CARGO_NET_RETRY=10
 
 WORKDIR /app
 
@@ -26,10 +27,13 @@ ARG LIVE777_VERSION
 # Keep in sync with upstream docker/Dockerfile.liveion, plus `usage`.
 RUN cargo build --bin=live777 --release \
     --features source-all,webui,net4mqtt,recorder,cascade,whepwright,target-whip,target-rtp,target-rtsp,rtsp,usage
+RUN cargo build --bin=liveman --release \
+    --features webui,net4mqtt,recorder,cascade,usage,postgres
 
 FROM debian:trixie-slim
 
 COPY --from=builder-rust /app/conf/live777.toml /etc/live777/live777.toml
 COPY --from=builder-rust /app/target/release/live777 /usr/local/bin/live777
+COPY --from=builder-rust /app/target/release/liveman /usr/local/bin/liveman
 
 CMD ["live777"]

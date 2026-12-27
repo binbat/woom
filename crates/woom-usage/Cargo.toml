@@ -6,10 +6,12 @@ license = "MIT"
 
 [dependencies]
 # Pinned to the same upstream commit as compose.yml and .github/workflows/test.yml.
-# live777-usage provides upstream wire types; woom-usage owns the SQLite Journal
+# live777-usage provides upstream wire types; woom-usage owns the durable Journal
 # and standard-cost Rate/CostLine accounting.
 live777-usage = { git = "https://github.com/binbat/live777", rev = "44b0fe5d2bc75828cb7f5b758fb48a8565613ff6" }
 rusqlite = { version = "0.44", features = ["bundled"] }
+sqlx = { package = "sqlx-postgres", version = "0.8.6", default-features = false, features = ["json"] }
+sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"

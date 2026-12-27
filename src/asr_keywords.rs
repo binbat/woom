@@ -29,13 +29,16 @@ fn parse_keywords(text: &str, transcript: &str) -> Vec<String> {
     )
 }
 
-pub(crate) fn spawn(state: AppState) {
+pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut seen: HashMap<String, String> = HashMap::new();
         loop {
             interval.tick().await;
+            if state.is_draining() {
+                break;
+            }
             let rooms = state.store.caption_rooms().await;
             let active = rooms
                 .iter()
@@ -44,7 +47,18 @@ pub(crate) fn spawn(state: AppState) {
             seen.retain(|id, _| active.contains(id));
             // The gateway persists its registry, so this also reaps tables left
             // by a WOOM/AI restart or a meeting ending between worker ticks.
-            let _ = state.ai.prune_keywords(&active).await;
+            if state.store.is_shared() {
+                if let Ok(Some(lease)) = state
+                    .store
+                    .acquire_lease("keywords:prune", &state.instance_id, 120)
+                    .await
+                {
+                    let _ = state.ai.prune_keywords(&active).await;
+                    let _ = state.store.release_lease(&lease).await;
+                }
+            } else {
+                let _ = state.ai.prune_keywords(&active).await;
+            }
             let mut jobs = tokio::task::JoinSet::new();
             for room in rooms {
                 let Some((meeting, transcript)) = state.store.keyword_context(&room.room_id).await
@@ -55,7 +69,19 @@ pub(crate) fn spawn(state: AppState) {
                 seen.insert(meeting.meeting_no.clone(), transcript.clone());
                 let state = state.clone();
                 jobs.spawn(async move {
-                    refresh(&state, &meeting, &transcript, changed).await;
+                    if state.store.is_shared() {
+                        let resource = format!("keywords:{}", meeting.meeting_no);
+                        if let Ok(Some(lease)) = state
+                            .store
+                            .acquire_lease(&resource, &state.instance_id, 120)
+                            .await
+                        {
+                            refresh(&state, &meeting, &transcript, changed).await;
+                            let _ = state.store.release_lease(&lease).await;
+                        }
+                    } else {
+                        refresh(&state, &meeting, &transcript, changed).await;
+                    }
                 });
                 if jobs.len() >= 4 {
                     jobs.join_next().await;
@@ -63,7 +89,7 @@ pub(crate) fn spawn(state: AppState) {
             }
             while jobs.join_next().await.is_some() {}
         }
-    });
+    })
 }
 async fn refresh(state: &AppState, meeting: &Meeting, transcript: &str, changed: bool) {
     let Ok(ai) = state.ai.selected(Default::default(), meeting.ai_version) else {
@@ -144,7 +170,7 @@ mod tests {
         });
         let cfg = crate::config::Config::from_lookup(|key| match key {
             "SECRET" => Some("test-secret-0123456789abcdef0123456789".into()),
-            "DATA_FILE" => Some(":memory:".into()),
+            "DATABASE_URL" => Some("postgresql://localhost/woom-test".into()),
             "QWEN_API_KEY" => Some("test-key".into()),
             "QWEN_API_BASE_URL" => Some(url.clone()),
             _ => None,

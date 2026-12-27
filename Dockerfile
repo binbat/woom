@@ -11,6 +11,7 @@ COPY . .
 RUN npm run build
 
 FROM rust:1.99-alpine AS builder
+ENV CARGO_HTTP_MULTIPLEXING=false CARGO_HTTP_TIMEOUT=120 CARGO_NET_RETRY=10
 
 WORKDIR /app
 
@@ -29,12 +30,9 @@ RUN cargo build --release --locked
 
 FROM alpine:3.23 AS bin
 
-RUN mkdir -p /data
+COPY --from=builder /app/target/release/woom-api /usr/bin/woom-api
+COPY --from=builder /app/target/release/woom-worker /usr/bin/woom-worker
 
-COPY --from=builder /app/target/release/woom /usr/bin/woom
+EXPOSE 4000/tcp 4002/tcp
 
-ENV DATA_FILE=/data/woom.json
-VOLUME ["/data"]
-EXPOSE 4000/tcp
-
-ENTRYPOINT ["/usr/bin/woom"]
+ENTRYPOINT ["/usr/bin/woom-api"]

@@ -3,9 +3,9 @@
 //! for every publishing participant. Live777 `auto_streams` is not used because
 //! WOOM stream ids are per-user UUIDs that map to rooms only through WOOM state.
 //!
-//! Stop signals follow media-session revocation: whoever revokes a WHIP
-//! session (leave, kick, meeting end, sweep) also stops its recording, and
-//! the periodic reconcile repairs drift (WOOM restart, crashed publishers).
+//! Stop signals follow media-session revocation: API hooks enqueue stops for
+//! revoked WHIP sessions (leave, kick, meeting end, sweep). Leased workers
+//! execute recording changes, and periodic reconciliation repairs drift.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,6 +14,7 @@ use reqwest::{Method, RequestBuilder};
 use serde::Deserialize;
 
 use crate::api::AppState;
+use crate::execution::Lease;
 use crate::model::{RecordingInfo, RecordingKind};
 use crate::proxy::MediaSession;
 use crate::store::now_secs;
@@ -144,25 +145,56 @@ async fn start_stream(
     Some(entry)
 }
 
-async fn stop_stream(state: &AppState, stream_id: &str) {
+async fn stop_stream(state: &AppState, stream_id: &str) -> bool {
     match live777(state, Method::DELETE, &format!("/api/record/{stream_id}"))
         .send()
         .await
     {
         // 404 = never recorded or already finalized
         Ok(response)
-            if response.status().is_success() || response.status() == StatusCode::NOT_FOUND => {}
-        Ok(response) => tracing::warn!(
-            "Live777 record stop for {stream_id} returned {}",
-            response.status()
-        ),
-        Err(error) => tracing::warn!("Live777 record stop for {stream_id} failed: {error}"),
+            if response.status().is_success() || response.status() == StatusCode::NOT_FOUND =>
+        {
+            true
+        }
+        Ok(response) => {
+            tracing::warn!(
+                "Live777 record stop for {stream_id} returned {}",
+                response.status()
+            );
+            false
+        }
+        Err(error) => {
+            tracing::warn!("Live777 record stop for {stream_id} failed: {error}");
+            false
+        }
+    }
+}
+
+async fn lease_valid(state: &AppState, lease: Option<&Lease>) -> bool {
+    match lease {
+        Some(lease) => state.store.lease_valid(lease).await.unwrap_or(false),
+        None => true,
     }
 }
 
 /// Reconcile a freshly registered WHIP session with its meeting's recording
 /// switches. Called from the media proxy after a successful publish handshake.
 pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) {
+    if state.store.is_shared() {
+        sync_meeting(state, &session.room_id, &session.meeting_no).await;
+        return;
+    }
+    start_for_session_with_lease(state, session, None).await;
+}
+
+async fn start_for_session_with_lease(
+    state: &AppState,
+    session: &MediaSession,
+    lease: Option<&Lease>,
+) {
+    if state.store.is_shared() && lease.is_none() {
+        return;
+    }
     if session.kind != "whip" {
         return;
     }
@@ -200,11 +232,17 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
         return;
     }
     if !open.is_empty() {
-        stop_stream(state, &session.stream_id).await;
-        let _ = state
+        if !lease_valid(state, lease).await || !stop_stream(state, &session.stream_id).await {
+            return;
+        }
+        if state
             .store
             .finish_recording_entry(&meeting_no, &session.stream_id, now_secs())
-            .await;
+            .await
+            .is_err()
+        {
+            return;
+        }
     }
     let Some((kind, minutes, transcription_only)) = desired else {
         return;
@@ -221,6 +259,9 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
                 .map(|participant| participant.name.clone())
         })
         .unwrap_or_default();
+    if !lease_valid(state, lease).await {
+        return;
+    }
     start_stream(
         state,
         &meeting_no,
@@ -235,28 +276,53 @@ pub(crate) async fn start_for_session(state: &AppState, session: &MediaSession) 
 /// Stop recording for a revoked WHIP session when it has a recording entry.
 /// Safe to call for sessions that were never recorded (checks the store
 /// first, so no Live777 call is made in the common case).
-pub(crate) async fn stop_for_session(state: &AppState, session: &MediaSession) {
+pub(crate) async fn stop_for_session(state: &AppState, session: &MediaSession) -> bool {
     if session.kind != "whip" {
-        return;
+        return true;
     }
     if !state
         .store
         .stream_recording_exists(&session.meeting_no, &session.stream_id)
         .await
     {
-        return;
+        return true;
     }
-    stop_stream(state, &session.stream_id).await;
+    if !stop_stream(state, &session.stream_id).await {
+        return false;
+    }
     // Still-open entries belong to an ongoing meeting; archived ones were
     // already closed by end_meeting and this persist is a no-op.
-    let _ = state
+    state
         .store
         .finish_recording_entry(&session.meeting_no, &session.stream_id, now_secs())
-        .await;
+        .await
+        .is_ok()
 }
 
 /// Stop recordings for a batch of revoked sessions (leave/kick/end/sweep).
 pub(crate) async fn stop_for_sessions(state: &AppState, sessions: &[MediaSession]) {
+    if state.store.is_shared() {
+        for session in sessions {
+            let resource = format!(
+                "{}:{}:{}",
+                session.room_id, session.meeting_no, session.stream_id
+            );
+            if let Err(error) = state
+                .store
+                .enqueue_job_on_queue(
+                    state.job_queue(),
+                    "recording_stop",
+                    &resource,
+                    serde_json::to_value(session).unwrap_or_default(),
+                    false,
+                )
+                .await
+            {
+                tracing::error!("could not enqueue recording stop: {error}");
+            }
+        }
+        return;
+    }
     for session in sessions {
         stop_for_session(state, session).await;
     }
@@ -266,23 +332,99 @@ pub(crate) async fn stop_for_sessions(state: &AppState, sessions: &[MediaSession
 /// Retained video or audio also satisfies minutes capture; minutes-only audio
 /// is marked for deletion after transcription.
 pub(crate) async fn sync_meeting(state: &AppState, room_id: &str, meeting_no: &str) {
-    let sessions: Vec<MediaSession> = state
-        .media_sessions
-        .lock()
+    if state.store.is_shared() {
+        let payload = serde_json::json!({"roomId": room_id, "meetingNo": meeting_no});
+        if let Err(error) = state
+            .store
+            .enqueue_job_on_queue(
+                state.job_queue(),
+                "recording_reconcile",
+                meeting_no,
+                payload,
+                false,
+            )
+            .await
+        {
+            tracing::error!("could not enqueue recording reconcile: {error}");
+        }
+        return;
+    }
+    sync_meeting_with_lease(state, room_id, meeting_no, None).await;
+}
+
+pub(crate) async fn reconcile_meeting(state: &AppState, room_id: &str, meeting_no: &str) {
+    if !state.store.is_shared() {
+        sync_meeting_with_lease(state, room_id, meeting_no, None).await;
+        return;
+    }
+    if let Err(error) = state.store.refresh().await {
+        tracing::error!("could not refresh recording state: {error}");
+        return;
+    }
+    let resource = format!("recording:{meeting_no}");
+    let lease = match state
+        .store
+        .acquire_lease(&resource, &state.instance_id, 60)
         .await
-        .values()
-        .filter(|session| {
-            session.kind == "whip" && session.room_id == room_id && session.meeting_no == meeting_no
-        })
-        .cloned()
-        .collect();
+    {
+        Ok(Some(lease)) => lease,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!("could not acquire recording lease: {error}");
+            return;
+        }
+    };
+    sync_meeting_with_lease(state, room_id, meeting_no, Some(&lease)).await;
+    let _ = state.store.release_lease(&lease).await;
+}
+
+async fn sync_meeting_with_lease(
+    state: &AppState,
+    room_id: &str,
+    meeting_no: &str,
+    lease: Option<&Lease>,
+) {
+    if state.store.is_shared() && lease.is_none() {
+        return;
+    }
+    let sessions: Vec<MediaSession> = if state.store.is_shared() {
+        state
+            .store
+            .media_sessions()
+            .await
+            .into_iter()
+            .filter(|session| {
+                session.kind == "whip"
+                    && session.room_id == room_id
+                    && session.meeting_no == meeting_no
+            })
+            .collect()
+    } else {
+        state
+            .media_sessions
+            .lock()
+            .await
+            .values()
+            .filter(|session| {
+                session.kind == "whip"
+                    && session.room_id == room_id
+                    && session.meeting_no == meeting_no
+            })
+            .cloned()
+            .collect()
+    };
     for entry in state.store.meeting_recordings(meeting_no).await {
         if entry.ended_at.is_none()
             && !sessions
                 .iter()
                 .any(|session| session.stream_id == entry.stream_id)
         {
-            stop_stream(state, &entry.stream_id).await;
+            if !lease_valid(state, lease).await {
+                return;
+            }
+            if !stop_stream(state, &entry.stream_id).await {
+                continue;
+            }
             let _ = state
                 .store
                 .finish_recording_entry(meeting_no, &entry.stream_id, now_secs())
@@ -290,7 +432,7 @@ pub(crate) async fn sync_meeting(state: &AppState, room_id: &str, meeting_no: &s
         }
     }
     for session in sessions {
-        start_for_session(state, &session).await;
+        start_for_session_with_lease(state, &session, lease).await;
     }
 }
 
@@ -335,11 +477,14 @@ pub(crate) async fn drop_index_entry(state: &AppState, stream_id: &str, record_i
     deleted
 }
 
-/// Periodic drift repair driven by the API sweep: reconcile recording kinds,
+/// Periodic drift repair driven by the worker sweep: reconcile recording kinds,
 /// start publishers that lack an open entry (WOOM restart, hook misses), and
 /// stop entries whose publisher session is gone.
 pub(crate) async fn reconcile(state: &AppState) {
+    if state.is_draining() {
+        return;
+    }
     for (room_id, meeting_no) in state.store.recording_meetings().await {
-        sync_meeting(state, &room_id, &meeting_no).await;
+        reconcile_meeting(state, &room_id, &meeting_no).await;
     }
 }

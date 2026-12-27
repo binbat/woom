@@ -7,6 +7,10 @@ description = "Meeting AI gateway with cloud providers and optional local speech
 
 [workspace]
 
+[[bin]]
+name = "woom-ai-gateway"
+path = "src/main.rs"
+
 [features]
 default = ["local-speech"]
 local-speech = ["dep:opus", "dep:sherpa-onnx"]
@@ -25,6 +29,8 @@ opus = { version = "0.4", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sherpa-onnx = { version = "=2.0.3", optional = true }
+sqlx = { package = "sqlx-postgres", version = "0.8.6", default-features = false, features = ["json"] }
+sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "json"] }
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -9,7 +9,11 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 async function checkHttp(url: string): Promise<boolean> {
   try {
-    const res = await fetch(url)
+    const res = await fetch(url, {
+      headers: process.env.E2E_LIVE777_TOKEN
+        ? { authorization: `Bearer ${process.env.E2E_LIVE777_TOKEN}` }
+        : {},
+    })
     return res.ok
   } catch {
     return false
@@ -36,6 +40,10 @@ export default async function globalSetup() {
   await waitFor(
     `Live777 (${LIVE777_URL})`,
     'Start it with: docker compose up -d',
-    () => checkHttp(new URL('/api/info', LIVE777_URL).href)
+    () =>
+      checkHttp(
+        new URL(process.env.E2E_LIVE777_HEALTH_PATH || '/api/info', LIVE777_URL)
+          .href
+      )
   )
 }

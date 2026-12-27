@@ -1,6 +1,7 @@
+use crate::Engine;
 use crate::{
     service::{TextRequest, TranslationRequest},
-    Config, Engine,
+    Config,
 };
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
@@ -12,8 +13,8 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, Message as Frame},
 };
 
-/// The independent service is preferred. Bundled mode shares exactly the same
-/// provider implementation and preserves existing single-process deployments.
+/// Production clients always use the independent AI gateway. Tests may use a
+/// bundled in-memory Engine to exercise domain behavior without a network.
 #[derive(Clone)]
 pub struct Client {
     selection: crate::Selection,
@@ -67,6 +68,31 @@ impl Client {
                     .map_err(|_| "invalid AI catalog".into())
             }
         }
+    }
+    pub async fn text_enabled(&self) -> bool {
+        if let Backend::Bundled(engine) = &self.backend {
+            return engine.cfg.text_enabled();
+        }
+        let Backend::Remote { url, token } = &self.backend else {
+            unreachable!()
+        };
+        let Ok(response) = self
+            .http
+            .get(format!("{url}/v1/capabilities"))
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        else {
+            return false;
+        };
+        let Ok(response) = response.error_for_status() else {
+            return false;
+        };
+        let Ok(capabilities) = response.json::<Value>().await else {
+            return false;
+        };
+        capabilities["text"].as_bool().unwrap_or(false)
     }
     /// The caller validates remote selections against the service catalog.
     /// The service validates again before starting any provider request.
@@ -186,7 +212,12 @@ impl Client {
     }
     async fn response(response: reqwest::Response) -> Result<String, String> {
         if !response.status().is_success() {
-            return Err("AI service request failed".into());
+            let message = response
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|body| body["error"].as_str().map(str::to_string));
+            return Err(message.unwrap_or_else(|| "AI service request failed".into()));
         }
         let body: Value = response
             .json()
@@ -298,12 +329,12 @@ impl Client {
             .await;
     }
     pub async fn serve_asr_with_hints(&self, mut client: WebSocket, hints: crate::SpeechHints) {
-        let Backend::Remote { url, token } = &self.backend else {
-            let Backend::Bundled(engine) = &self.backend else {
-                unreachable!()
-            };
+        if let Backend::Bundled(engine) = &self.backend {
             crate::stream::serve_asr_with_hints(client, engine.as_ref().clone(), Some(hints)).await;
             return;
+        }
+        let Backend::Remote { url, token } = &self.backend else {
+            unreachable!()
         };
         let Ok(mut url) = reqwest::Url::parse(&format!("{url}/v1/asr")) else {
             return;

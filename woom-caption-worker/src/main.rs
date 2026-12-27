@@ -1,4 +1,4 @@
-//! woom-media: a caption bot for WOOM meetings.
+//! woom-caption-worker: realtime caption pipelines for WOOM meetings.
 //!
 //! Polls WOOM's `GET /caption/streams` for participants currently publishing
 //! audio, keeps one caption pipeline per speaker (see [`speaker`]), and
@@ -19,6 +19,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use sqlx::PgPool;
+use sqlx_core::{query::query, row::Row};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
@@ -42,6 +44,10 @@ pub struct Config {
     pub live777_url: String,
     /// Optional static bearer token for Live777's WHIP/WHEP endpoints.
     pub live777_token: Option<String>,
+    pub ai_gateway_url: String,
+    pub ai_gateway_token: String,
+    pub database_url: String,
+    pub max_streams: usize,
     /// How often to poll `GET /caption/streams`.
     pub poll_interval: Duration,
     /// Minimum interval between partial-caption posts per speaker.
@@ -59,6 +65,14 @@ impl Config {
             "CAPTION_TOKEN is too short ({} bytes; need at least {MIN_CAPTION_TOKEN_LEN})",
             caption_token.len()
         );
+        let ai_gateway_token =
+            std::env::var("WOOM_AI_GATEWAY_TOKEN").context("WOOM_AI_GATEWAY_TOKEN is required")?;
+        anyhow::ensure!(
+            ai_gateway_token.len() >= 32,
+            "WOOM_AI_GATEWAY_TOKEN is too short"
+        );
+        let database_url = std::env::var("DATABASE_URL")
+            .context("DATABASE_URL is required for caption stream ownership")?;
         Ok(Self {
             woom_url: env_or("WOOM_URL", "http://localhost:4000"),
             caption_token,
@@ -68,6 +82,10 @@ impl Config {
                 .or_else(|_| std::env::var("LIVE777_TOKEN"))
                 .ok()
                 .filter(|token| !token.is_empty()),
+            ai_gateway_url: env_or("WOOM_AI_GATEWAY_URL", "http://localhost:6005"),
+            ai_gateway_token,
+            database_url,
+            max_streams: parse_env_u64("CAPTION_MAX_STREAMS", 128)? as usize,
             poll_interval: Duration::from_secs(parse_env_u64("POLL_INTERVAL_SECS", 3)?),
             caption_min_interval: Duration::from_millis(parse_env_u64(
                 "CAPTION_MIN_INTERVAL_MS",
@@ -96,23 +114,32 @@ fn parse_env_u64(key: &str, default: u64) -> Result<u64> {
 
 /// Identifies one speaker pipeline: one publishing stream in one room.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SpeakerKey {
+pub struct CaptionStreamKey {
     pub room_id: String,
     pub meeting_no: String,
     pub user_id: String,
     pub stream_id: String,
 }
 
-struct SpeakerTask {
+#[derive(Clone)]
+struct CaptionLease {
+    resource: String,
+    owner: String,
+    epoch: i64,
+}
+
+struct CaptionTask {
     cancel: CancellationToken,
     join: JoinHandle<()>,
+    lease: CaptionLease,
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("woom_media=info")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("woom_caption_worker=info")),
         )
         .init();
 
@@ -126,12 +153,12 @@ async fn main() -> ExitCode {
     info!(
         woom_url = %cfg.woom_url,
         live777_url = %cfg.live777_url,
-        stt_ws_url = "WOOM caption gateway",
+        ai_gateway_url = %cfg.ai_gateway_url,
         poll_interval = ?cfg.poll_interval,
         caption_min_interval = ?cfg.caption_min_interval,
         vad_enabled = cfg.vad.enabled,
         vad_silence_ms = cfg.vad.silence.as_millis(),
-        "woom-media starting"
+        "woom-caption-worker starting"
     );
     match supervise(Arc::new(cfg)).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -142,17 +169,92 @@ async fn main() -> ExitCode {
     }
 }
 
+fn lease_resource(key: &CaptionStreamKey) -> String {
+    format!(
+        "caption:{}:{}:{}:{}",
+        key.room_id, key.meeting_no, key.user_id, key.stream_id
+    )
+}
+
+async fn acquire_caption_lease(
+    pool: &PgPool,
+    key: &CaptionStreamKey,
+    owner: &str,
+) -> Result<Option<CaptionLease>> {
+    let resource = lease_resource(key);
+    let row = query(
+        "INSERT INTO woom_leases (resource, owner, epoch, expires_at)
+         VALUES ($1, $2, 1, now() + INTERVAL '15 seconds')
+         ON CONFLICT (resource) DO UPDATE SET
+            owner = EXCLUDED.owner,
+            epoch = CASE WHEN woom_leases.owner = EXCLUDED.owner
+                THEN woom_leases.epoch ELSE woom_leases.epoch + 1 END,
+            expires_at = EXCLUDED.expires_at,
+            updated_at = now()
+         WHERE NOT woom_leases.draining
+           AND (woom_leases.owner = EXCLUDED.owner OR woom_leases.expires_at <= now())
+         RETURNING resource, owner, epoch",
+    )
+    .bind(resource)
+    .bind(owner)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| CaptionLease {
+        resource: row.get("resource"),
+        owner: row.get("owner"),
+        epoch: row.get("epoch"),
+    }))
+}
+
+async fn release_caption_lease(pool: &PgPool, lease: &CaptionLease) {
+    if let Err(error) = query(
+        "UPDATE woom_leases SET owner = '', expires_at = now(), draining = FALSE, updated_at = now()
+         WHERE resource = $1 AND owner = $2 AND epoch = $3",
+    )
+    .bind(&lease.resource)
+    .bind(&lease.owner)
+    .bind(lease.epoch)
+    .execute(pool)
+    .await
+    {
+        warn!(%error, "could not release caption lease");
+    }
+}
+
+async fn connect_caption_pool(database_url: &str) -> Result<PgPool> {
+    let pool = sqlx::PgPoolOptions::new()
+        .max_connections(8)
+        .connect(database_url)
+        .await?;
+    query(
+        "CREATE TABLE IF NOT EXISTS woom_leases (
+            resource TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            epoch BIGINT NOT NULL,
+            expires_at TIMESTAMPTZ NOT NULL,
+            draining BOOLEAN NOT NULL DEFAULT FALSE,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )",
+    )
+    .execute(&pool)
+    .await?;
+    Ok(pool)
+}
+
 async fn supervise(cfg: Arc<Config>) -> Result<()> {
+    let pool = connect_caption_pool(&cfg.database_url).await?;
+    let owner =
+        std::env::var("WOOM_INSTANCE_ID").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
     let woom = WoomClient::new(&cfg.woom_url, &cfg.caption_token)?;
     let stt_url = format!(
-        "{}/caption/asr",
-        cfg.woom_url
+        "{}/v1/asr",
+        cfg.ai_gateway_url
             .trim_end_matches('/')
             .replace("http://", "ws://")
             .replace("https://", "wss://")
     );
 
-    let mut running: HashMap<SpeakerKey, SpeakerTask> = HashMap::new();
+    let mut running: HashMap<CaptionStreamKey, CaptionTask> = HashMap::new();
     let mut poll = tokio::time::interval(cfg.poll_interval);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let shutdown = shutdown_signal();
@@ -169,13 +271,14 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
 
         // Reap pipelines that exited on their own (e.g. WHEP session ended);
         // the diff below respawns them if the speaker is still listed.
-        let finished: Vec<SpeakerKey> = running
+        let finished: Vec<CaptionStreamKey> = running
             .iter()
             .filter(|(_, task)| task.join.is_finished())
             .map(|(key, _)| key.clone())
             .collect();
         for key in finished {
             if let Some(task) = running.remove(&key) {
+                release_caption_lease(&pool, &task.lease).await;
                 if !task.cancel.is_cancelled() {
                     warn!(
                         room_id = %key.room_id,
@@ -195,17 +298,42 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
             }
         };
         let desired = desired_speakers(rooms);
-        let running_keys: HashSet<SpeakerKey> = running.keys().cloned().collect();
+        let running_keys: HashSet<CaptionStreamKey> = running.keys().cloned().collect();
+        for key in &running_keys {
+            match acquire_caption_lease(&pool, key, &owner).await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    if let Some(task) = running.remove(key) {
+                        warn!(room_id = %key.room_id, stream_id = %key.stream_id, "caption lease lost; stopping pipeline");
+                        task.cancel.cancel();
+                        spawn_reaper(key.clone(), task.join, task.lease, pool.clone());
+                    }
+                }
+                Err(error) => warn!(%error, "could not renew caption lease"),
+            }
+        }
+        let running_keys: HashSet<CaptionStreamKey> = running.keys().cloned().collect();
         let diff = diff_speakers(&running_keys, &desired);
 
         for key in &diff.stop {
             if let Some(task) = running.remove(key) {
                 info!(room_id = %key.room_id, user_id = %key.user_id, stream_id = %key.stream_id, "stopping caption pipeline");
                 task.cancel.cancel();
-                spawn_reaper(key.clone(), task.join);
+                spawn_reaper(key.clone(), task.join, task.lease, pool.clone());
             }
         }
         for (key, info) in diff.spawn {
+            if running.len() >= cfg.max_streams {
+                continue;
+            }
+            let lease = match acquire_caption_lease(&pool, &key, &owner).await {
+                Ok(Some(lease)) => lease,
+                Ok(None) => continue,
+                Err(error) => {
+                    warn!(%error, "could not acquire caption lease");
+                    continue;
+                }
+            };
             info!(room_id = %key.room_id, user_id = %key.user_id, stream_id = %key.stream_id, name = %info.name, "starting caption pipeline");
             let cancel = CancellationToken::new();
             let mut url = reqwest::Url::parse(&stt_url)?;
@@ -214,7 +342,7 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
                 .append_pair("meetingNo", &info.meeting_no)
                 .append_pair("userId", &key.user_id);
             let stt: Arc<dyn SttConnector> =
-                Arc::new(WsSttConnector::new(url.as_str(), &cfg.caption_token));
+                Arc::new(WsSttConnector::new(url.as_str(), &cfg.ai_gateway_token));
             let join = tokio::spawn(speaker::run(
                 cfg.clone(),
                 key.clone(),
@@ -223,29 +351,44 @@ async fn supervise(cfg: Arc<Config>) -> Result<()> {
                 stt.clone(),
                 cancel.clone(),
             ));
-            running.insert(key, SpeakerTask { cancel, join });
+            running.insert(
+                key,
+                CaptionTask {
+                    cancel,
+                    join,
+                    lease,
+                },
+            );
         }
     }
 
     // Graceful shutdown: cancel everything, then wait briefly per task.
-    let tasks: Vec<SpeakerTask> = running.drain().map(|(_, task)| task).collect();
+    let tasks: Vec<CaptionTask> = running.drain().map(|(_, task)| task).collect();
     for task in &tasks {
         task.cancel.cancel();
     }
     for task in tasks {
-        let mut join = task.join;
+        let CaptionTask {
+            mut join, lease, ..
+        } = task;
         if tokio::time::timeout(SHUTDOWN_GRACE, &mut join)
             .await
             .is_err()
         {
             join.abort();
         }
+        release_caption_lease(&pool, &lease).await;
     }
     Ok(())
 }
 
 /// Await a stopped pipeline's task; abort it if it misses the grace period.
-fn spawn_reaper(key: SpeakerKey, mut join: JoinHandle<()>) {
+fn spawn_reaper(
+    key: CaptionStreamKey,
+    mut join: JoinHandle<()>,
+    lease: CaptionLease,
+    pool: PgPool,
+) {
     tokio::spawn(async move {
         if tokio::time::timeout(SHUTDOWN_GRACE, &mut join)
             .await
@@ -259,11 +402,12 @@ fn spawn_reaper(key: SpeakerKey, mut join: JoinHandle<()>) {
             );
             join.abort();
         }
+        release_caption_lease(&pool, &lease).await;
     });
 }
 
 /// Flatten the polled room list into the desired speaker set.
-fn desired_speakers(rooms: Vec<RoomSpeakers>) -> HashMap<SpeakerKey, SpeakerInfo> {
+fn desired_speakers(rooms: Vec<RoomSpeakers>) -> HashMap<CaptionStreamKey, SpeakerInfo> {
     let mut desired = HashMap::new();
     for room in rooms {
         for mut speaker in room.speakers {
@@ -274,7 +418,7 @@ fn desired_speakers(rooms: Vec<RoomSpeakers>) -> HashMap<SpeakerKey, SpeakerInfo
                 speaker.stream_id.clone()
             };
             desired.insert(
-                SpeakerKey {
+                CaptionStreamKey {
                     room_id: room.room_id.clone(),
                     meeting_no: room.meeting_no.clone(),
                     user_id: speaker.user_id.clone(),
@@ -291,21 +435,21 @@ fn desired_speakers(rooms: Vec<RoomSpeakers>) -> HashMap<SpeakerKey, SpeakerInfo
 /// speakers to start (desired but not running) and to stop (running but no
 /// longer desired). Output is sorted for deterministic behavior.
 pub struct Diff {
-    pub spawn: Vec<(SpeakerKey, SpeakerInfo)>,
-    pub stop: Vec<SpeakerKey>,
+    pub spawn: Vec<(CaptionStreamKey, SpeakerInfo)>,
+    pub stop: Vec<CaptionStreamKey>,
 }
 
 pub fn diff_speakers(
-    running: &HashSet<SpeakerKey>,
-    desired: &HashMap<SpeakerKey, SpeakerInfo>,
+    running: &HashSet<CaptionStreamKey>,
+    desired: &HashMap<CaptionStreamKey, SpeakerInfo>,
 ) -> Diff {
-    let mut spawn: Vec<(SpeakerKey, SpeakerInfo)> = desired
+    let mut spawn: Vec<(CaptionStreamKey, SpeakerInfo)> = desired
         .iter()
         .filter(|(key, _)| !running.contains(*key))
         .map(|(key, info)| (key.clone(), info.clone()))
         .collect();
     spawn.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut stop: Vec<SpeakerKey> = running
+    let mut stop: Vec<CaptionStreamKey> = running
         .iter()
         .filter(|key| !desired.contains_key(*key))
         .cloned()
@@ -345,8 +489,8 @@ async fn shutdown_signal() {
 mod tests {
     use super::*;
 
-    fn key(room: &str, user: &str) -> SpeakerKey {
-        SpeakerKey {
+    fn key(room: &str, user: &str) -> CaptionStreamKey {
+        CaptionStreamKey {
             room_id: room.to_string(),
             meeting_no: String::new(),
             user_id: user.to_string(),
@@ -437,7 +581,7 @@ mod tests {
             (key("r1", "u0"), info("u0")),
         ]);
         let diff = diff_speakers(&running, &desired);
-        let spawned: Vec<&SpeakerKey> = diff.spawn.iter().map(|(key, _)| key).collect();
+        let spawned: Vec<&CaptionStreamKey> = diff.spawn.iter().map(|(key, _)| key).collect();
         let mut sorted = spawned.clone();
         sorted.sort();
         assert_eq!(spawned, sorted);
@@ -490,5 +634,33 @@ mod tests {
         assert_eq!(desired.len(), 2);
         assert!(desired.contains_key(&key("r1", "u1")));
         assert!(desired.contains_key(&key("r1", "u2")));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires WOOM_TEST_DATABASE_URL"]
+    async fn caption_stream_has_only_one_active_owner() {
+        let url = std::env::var("WOOM_TEST_DATABASE_URL").unwrap();
+        let pool = connect_caption_pool(&url).await.unwrap();
+        let key = CaptionStreamKey {
+            room_id: "room".into(),
+            meeting_no: uuid::Uuid::new_v4().to_string(),
+            user_id: "user".into(),
+            stream_id: "stream".into(),
+        };
+        let first = acquire_caption_lease(&pool, &key, "worker-a")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(acquire_caption_lease(&pool, &key, "worker-b")
+            .await
+            .unwrap()
+            .is_none());
+        release_caption_lease(&pool, &first).await;
+        let second = acquire_caption_lease(&pool, &key, "worker-b")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(second.epoch > first.epoch);
+        release_caption_lease(&pool, &second).await;
     }
 }

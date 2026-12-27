@@ -1,5 +1,17 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSession {
+    pub user_id: String,
+    pub stream_id: String,
+    pub owner_stream_id: String,
+    pub kind: String,
+    pub room_id: String,
+    pub meeting_no: String,
+    pub resource: String,
+}
+
 /// Persistent meeting room (the "number"). API responses use a separate view
 /// so the password can be persisted without being exposed to clients.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
