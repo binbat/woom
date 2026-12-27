@@ -655,6 +655,10 @@ mod tests {
             let _ = release_rx.await;
         }));
         started_rx.await.unwrap();
+        attempt
+            .record
+            .measurements
+            .insert("caption.active.ms".into(), 250);
         let id = attempt.record.id.clone();
         let finish = tokio::spawn(async move { attempt.finish("completed").await });
         tokio::task::yield_now().await;
@@ -664,6 +668,7 @@ mod tests {
         let stored = meter.journal.get(&id).await.unwrap().unwrap();
         assert_eq!(stored.revision, 2);
         assert_eq!(stored.status, "completed");
+        assert_eq!(stored.measurements["caption.active.ms"], 250);
     }
 
     #[tokio::test]

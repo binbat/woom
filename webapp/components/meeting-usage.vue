@@ -21,6 +21,34 @@ const sourceKeys: Record<string, MessageKey> = {
   stale: 'usage_source_stale',
   failed: 'usage_source_unavailable',
 }
+const featureKeys: Record<string, MessageKey> = {
+  media: 'usage_feature_media',
+  cascade: 'usage_feature_cascade',
+  turn: 'usage_feature_turn',
+  realtime_asr: 'usage_feature_realtime_asr',
+  caption_correction: 'usage_feature_caption_correction',
+  transcription: 'usage_feature_transcription',
+  translation: 'usage_feature_translation',
+  minutes: 'usage_feature_minutes',
+  cleanup: 'usage_feature_cleanup',
+  keywords: 'usage_feature_keywords',
+  text: 'usage_feature_text',
+}
+const statusKeys: Record<string, MessageKey> = {
+  active: 'usage_status_active',
+  completed: 'usage_status_completed',
+  interrupted: 'usage_status_interrupted',
+  failed: 'usage_status_failed',
+  closed: 'usage_status_closed',
+  provider_reported: 'usage_status_provider_reported',
+}
+const completenessKeys: Record<string, MessageKey> = {
+  complete: 'usage_completeness_complete',
+  pending: 'usage_completeness_pending',
+  incomplete: 'usage_completeness_incomplete',
+}
+const localized = (value: string, keys: Record<string, MessageKey>) =>
+  keys[value] ? t(keys[value]) : value
 const sourceIssues = computed(() => {
   const sources = report.value?.sources
   if (!sources) return []
@@ -182,8 +210,8 @@ onUnmounted(() => {
             {{ t('usage_audit_limit', { count: report.attempts.length }) }}
           </p>
           <div v-for="attempt in report.attempts" :key="attempt.id" class="border-t border-line py-2 text-xs" data-testid="usage-attempt">
-            <p class="break-all">{{ attempt.feature }} · {{ attempt.model || attempt.provider }}</p>
-            <p class="text-muted">{{ attempt.status }} · {{ attempt.completeness }}</p>
+            <p class="break-all">{{ localized(attempt.feature, featureKeys) }} · {{ attempt.model || attempt.provider }}</p>
+            <p class="text-muted">{{ localized(attempt.status, statusKeys) }} · {{ localized(attempt.completeness, completenessKeys) }}</p>
           </div>
         </template>
       </details>

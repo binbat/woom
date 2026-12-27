@@ -107,6 +107,9 @@ async fn meeting_usage_is_owner_scoped_exact_and_isolated_by_meeting() {
     assert_eq!(report["traffic"]["ingressBytes"], "500");
     assert_eq!(report["traffic"]["egressBytes"], "1000");
     assert_eq!(report["traffic"]["totalBytes"], "1500");
+    assert!(report["traffic"].get("turnClientIngressBytes").is_none());
+    assert!(report["traffic"].get("turnClientEgressBytes").is_none());
+    assert!(report.get("turnAttributionIncomplete").is_none());
     assert_eq!(report["tokens"]["input"], "120");
     assert_eq!(report["tokens"]["output"], "80");
     assert_eq!(report["tokens"]["total"], "200");

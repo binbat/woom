@@ -111,8 +111,24 @@ test('meeting owner sees exact traffic, token, caption and ASR totals in history
   await expect(participant).toContainText('12.345 s')
   await expect(participant).toContainText('10.5 s')
   await page.getByTestId('usage-audit-toggle').click()
-  await expect(page.getByTestId('usage-attempt')).toContainText('qwen-plus')
+  const attempt = page.getByTestId('usage-attempt')
+  await expect(attempt).toContainText('qwen-plus')
+  await expect(attempt).toContainText('Meeting minutes')
+  await expect(attempt).toContainText('Completed · Complete')
   await expect(page.getByTestId('usage-audit-limit')).toContainText(
     'first 1 attempts'
   )
+  await page.evaluate(() => {
+    const settings = JSON.parse(localStorage.getItem('setting-storage') || '{}')
+    localStorage.setItem(
+      'setting-storage',
+      JSON.stringify({ ...settings, language: 'zh-CN' })
+    )
+  })
+  await page.reload()
+  await page.getByTestId('record-expand').click()
+  await page.getByTestId('usage-toggle').click()
+  await page.getByTestId('usage-audit-toggle').click()
+  await expect(attempt).toContainText('会议纪要')
+  await expect(attempt).toContainText('已完成 · 完整')
 })

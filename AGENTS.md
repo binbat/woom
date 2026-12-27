@@ -234,4 +234,6 @@ WHIP/WHEP and caption-worker use the upstream ICE configuration directly.
 Realtime checkpoints coalesce to one detached write per attempt, drained before
 the final write, and count Opus samples incrementally;
 internal caption/submitted counters do not mark empty provider usage complete.
-Do not show estimated prices in the meeting UI. See [docs/usage.md](docs/usage.md).
+Localize audit feature/status/completeness labels in `en` and `zh-CN`, with raw
+fallbacks for future enum values. Do not show estimated prices in the meeting
+UI. See [docs/usage.md](docs/usage.md).

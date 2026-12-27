@@ -15,8 +15,10 @@ The journal stores the latest cumulative revision of each media session or AI
 attempt. Imports ignore replayed or out-of-order revisions, so successive
 snapshots are never added together. A report reads one meeting's current records
 in a single database statement and defensively keeps only each ID's highest
-revision. Meeting aggregation uses `u128`; JSON represents every consumption
-counter as a decimal string to avoid JavaScript's
+revision. PostgreSQL conflict updates also require the stored revision to be
+older, so a delayed checkpoint cannot overwrite a newer final record. Meeting
+aggregation uses `u128`; JSON represents every consumption counter as a decimal
+string to avoid JavaScript's
 53-bit integer limit. Session counts and record counts are JSON integers.
 
 | Report field | Measurement boundary |
@@ -47,7 +49,13 @@ session checkpoint is `pending`, never `complete`; only actual provider
 measurements can complete it. A normal completed session therefore has its exact
 final millisecond value. An abrupt process failure can lose the tail since the
 last checkpoint; its record becomes `interrupted/incomplete` instead of being
-presented as a complete measurement.
+presented as a complete measurement. A failed detached write marks AI usage
+persistence unhealthy; a later checkpoint can retry with the latest snapshot.
+
+Attempt `status` describes the lifecycle (`active`, `completed`, `interrupted`,
+`failed`, and upstream-specific terminal states). `completeness` describes
+whether the expected measurements are present. Internal caption elapsed time and
+submitted audio never make an empty provider response `complete`.
 
 ## Attribution and collection
 
@@ -128,12 +136,15 @@ mandatory. Responses have this shape:
 `participants` applies the same four groups to each attributed participant;
 meeting-level tasks with no participant remain under an empty participant ID.
 `attempts` contains only each attempt's ID, feature, actual provider/model,
-status and completeness for auditing and provider-fallback verification; it is
-capped at 100 entries while `recordCount` is the number of latest journal
-records behind the report. `recordsTruncated` means the bounded journal read
+status and completeness for auditing and provider-fallback verification. It is
+capped at the first 100 entries in record-ID order, while `recordCount` is the
+number of latest journal records behind the report. `recordsTruncated` means the
+bounded journal read
 dropped records and the totals are partial.
 The WebApp displays exact byte/token values and millisecond-precision durations,
-with human-readable byte units as an additional label.
+with human-readable byte units as an additional label. Audit feature, lifecycle,
+and completeness labels are localized in English and Simplified Chinese;
+unknown future enum values pass through unchanged.
 
 ## Configuration
 
