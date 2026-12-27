@@ -228,5 +228,9 @@ string counters for SFU transport bytes, parent input/output tokens, monotonic
 realtime-caption session milliseconds and ASR audio milliseconds. TURN traffic
 is separate, token subsets are not added twice, and replayed cumulative records
 replace rather than add. `webapp/components/meeting-usage.vue` shows these four
-groups and participant totals with BigInt formatting. Do not show estimated
-prices in the meeting UI. See [docs/usage.md](docs/usage.md).
+groups and participant totals with BigInt formatting. Reports are bounded:
+at most 50,000 records and 100 audit attempts, with truncation exposed instead
+of a silent partial total. TURN traffic is attributed only when
+`liveman.turn_provider_id` is set, which makes WHIP/WHEP and caption-worker
+WHEP use scoped TURN credentials. Do not show estimated prices in the meeting
+UI. See [docs/usage.md](docs/usage.md).

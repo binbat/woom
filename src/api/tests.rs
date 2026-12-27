@@ -53,6 +53,7 @@ fn test_config(live777_url: &str) -> Config {
         port: "0".to_string(),
         live777_url: live777_url.to_string(),
         live777_token: "upstream-token".to_string(),
+        turn_provider_id: None,
         log_read_token: None,
         caption_token: None,
         ai: woom_ai::Config {
@@ -1040,6 +1041,7 @@ async fn event_stream_recovers_a_full_snapshot_after_lag() {
         port: "0".to_string(),
         live777_url: "http://127.0.0.1:9".to_string(),
         live777_token: String::new(),
+        turn_provider_id: None,
         log_read_token: None,
         caption_token: None,
         ai: woom_ai::Config {

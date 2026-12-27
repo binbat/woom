@@ -28,14 +28,17 @@ fn update_live_usage(
     );
 }
 
-async fn checkpoint_live_usage(
+fn checkpoint_live_usage(
     attempt: &mut Option<woom_usage::Attempt>,
     caption_started: &tokio::time::Instant,
     audio: &[u8],
 ) {
     if let Some(attempt) = attempt {
         update_live_usage(attempt, caption_started, audio);
-        let _ = attempt.checkpoint().await;
+        // An active session cannot be "complete": provider usage events arrive
+        // before the final checkpoint. Only `finish` may declare it complete.
+        attempt.record.completeness = "pending".into();
+        attempt.checkpoint_detached();
     }
 }
 
@@ -402,7 +405,7 @@ pub(crate) async fn serve_asr_with_hints(
     if let Some(attempt) = &mut attempt {
         attempt.record.started_at_ms = woom_usage::now_ms();
     }
-    checkpoint_live_usage(&mut attempt, &caption_started, &client.audio).await;
+    checkpoint_live_usage(&mut attempt, &caption_started, &client.audio);
     let mut usage_tick = tokio::time::interval_at(
         caption_started + USAGE_CHECKPOINT_INTERVAL,
         USAGE_CHECKPOINT_INTERVAL,
@@ -412,7 +415,7 @@ pub(crate) async fn serve_asr_with_hints(
     loop {
         tokio::select! {
             _ = usage_tick.tick() => {
-                checkpoint_live_usage(&mut attempt, &caption_started, &client.audio).await;
+                checkpoint_live_usage(&mut attempt, &caption_started, &client.audio);
             }
             incoming = client.socket.recv() => {
                 match incoming {

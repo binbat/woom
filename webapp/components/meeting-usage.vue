@@ -11,6 +11,7 @@ const props = defineProps<{
 const opened = ref(false)
 const report = ref<UsageReport | null>(null)
 const error = ref<unknown>('')
+const auditOpened = ref(false)
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 const sourceKeys: Record<string, MessageKey> = {
@@ -43,6 +44,9 @@ const incompleteText = computed(() => {
         count: report.value.incompleteRecords,
       })
     )
+  }
+  if (report.value.recordsTruncated) {
+    parts.push(t('usage_records_truncated'))
   }
   parts.push(...sourceIssues.value)
   return parts.join(' ')
@@ -176,6 +180,18 @@ onUnmounted(() => {
           <p class="mt-2 text-xs">{{ t('usage_audio_submitted') }} · {{ formatDuration(report.asr.submittedAudioMs) }}</p>
         </section>
       </div>
+      <details data-testid="usage-audit" @toggle="auditOpened = ($event.target as HTMLDetailsElement).open">
+        <summary class="cursor-pointer text-muted" data-testid="usage-audit-toggle">{{ t('usage_audit') }}</summary>
+        <template v-if="auditOpened">
+          <p v-if="report.recordCount > report.attempts.length" class="text-muted" data-testid="usage-audit-limit">
+            {{ t('usage_audit_limit', { count: report.attempts.length }) }}
+          </p>
+          <div v-for="attempt in report.attempts" :key="attempt.id" class="border-t border-line py-2 text-xs" data-testid="usage-attempt">
+            <p class="break-all">{{ attempt.feature }} · {{ attempt.model || attempt.provider }}</p>
+            <p class="text-muted">{{ attempt.status }} · {{ attempt.completeness }}</p>
+          </div>
+        </template>
+      </details>
       <details v-if="report.participants.length" class="border-t border-line pt-2" data-testid="usage-participants">
         <summary class="cursor-pointer font-medium">{{ t('usage_participant') }}</summary>
         <div v-for="participant in report.participants" :key="participant.participantId" class="border-t border-line py-2" data-testid="usage-participant-row">

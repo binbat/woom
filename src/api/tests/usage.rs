@@ -131,6 +131,7 @@ async fn meeting_usage_is_owner_scoped_exact_and_isolated_by_meeting() {
     assert_eq!(report["asr"]["processedAudioMs"], "7250");
     assert_eq!(report["asr"]["submittedAudioMs"], "7400");
     assert_eq!(report["observedAtMs"], 100);
+    assert_eq!(report["recordsTruncated"], false);
     assert!(report.get("standardCostNanos").is_none());
 
     media.revision = 2;
@@ -183,4 +184,53 @@ async fn meeting_usage_is_owner_scoped_exact_and_isolated_by_meeting() {
     assert_eq!(report["recordCount"], 0);
     assert_eq!(report["traffic"]["totalBytes"], "0");
     assert_eq!(report["tokens"]["total"], "0");
+}
+
+#[tokio::test]
+async fn scoped_turn_credentials_use_server_derived_context() {
+    use std::sync::{Arc, Mutex};
+    let seen = Arc::new(Mutex::new(Value::Null));
+    let captured = seen.clone();
+    let upstream = serve(Router::new().route(
+        "/api/usage/turn/credentials",
+        post(move |Json(body): Json<Value>| {
+            let captured = captured.clone();
+            async move {
+                *captured.lock().unwrap() = body;
+                Json(json!({
+                    "scopeId": "scope-1",
+                    "iceServers": [{
+                        "urls": ["turn:turn.example.com"],
+                        "username": "u",
+                        "credential": "p"
+                    }]
+                }))
+            }
+        }),
+    ))
+    .await;
+    let cfg = Config {
+        turn_provider_id: Some("coturn".into()),
+        ..test_config(&upstream.origin)
+    };
+    let state = AppState::new(Arc::new(Store::memory()), crate::events::new_bus(), cfg);
+    let links = crate::usage::scoped_turn_links(&state, "meeting-1", "user-1", "camera")
+        .await
+        .expect("scoped credentials");
+    assert_eq!(
+        links,
+        ["<turn:turn.example.com>; rel=\"ice-server\"; username=\"u\"; credential=\"p\""]
+    );
+    let body = seen.lock().unwrap().clone();
+    assert_eq!(body["context"]["resourceId"], "meeting-1");
+    assert_eq!(body["context"]["participantId"], "user-1");
+    assert_eq!(body["context"]["purpose"], "camera");
+    assert_eq!(body["providerId"], "coturn");
+    // Without a configured provider the upstream is never contacted.
+    let (_, unscoped) = spawn_app(&upstream.origin).await;
+    assert!(
+        crate::usage::scoped_turn_links(&unscoped, "meeting-1", "user-1", "camera")
+            .await
+            .is_none()
+    );
 }

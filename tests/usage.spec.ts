@@ -69,10 +69,20 @@ test('meeting owner sees exact traffic, token, caption and ASR totals in history
             },
           },
         ],
-        attempts: [],
+        attempts: [
+          {
+            id: 'ai:attempt-1',
+            feature: 'minutes',
+            provider: 'qwen',
+            model: 'qwen-plus',
+            status: 'completed',
+            completeness: 'complete',
+          },
+        ],
         recordCount: 6,
         incompleteRecords: 0,
         observedAtMs: 1,
+        recordsTruncated: false,
         sources: {
           media: { available: true, checkedAtMs: 1 },
           ai: { available: true, checkedAtMs: 1 },
@@ -93,7 +103,7 @@ test('meeting owner sees exact traffic, token, caption and ASR totals in history
     '12.345 s'
   )
   await expect(page.getByTestId('usage-realtime-captions')).toContainText(
-    '2 caption sessions'
+    'Caption sessions: 2'
   )
   await expect(page.getByTestId('usage-asr')).toContainText('10.5 s')
   await expect(page.getByTestId('usage-asr')).toContainText('11 s')
@@ -105,5 +115,9 @@ test('meeting owner sees exact traffic, token, caption and ASR totals in history
   await expect(participant).toContainText('3,524 B')
   await expect(participant).toContainText('12.345 s')
   await expect(participant).toContainText('10.5 s')
-  await expect(page.getByTestId('usage-audit')).toHaveCount(0)
+  await page.getByTestId('usage-audit-toggle').click()
+  await expect(page.getByTestId('usage-attempt')).toContainText('qwen-plus')
+  await expect(page.getByTestId('usage-audit-limit')).toContainText(
+    'first 1 attempts'
+  )
 })

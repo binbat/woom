@@ -14,6 +14,7 @@ async fn spawn_admin_app(minutes_url: Option<&str>) -> (TestServer, AppState) {
         port: "0".to_string(),
         live777_url: "http://127.0.0.1:9".to_string(),
         live777_token: "upstream-token".to_string(),
+        turn_provider_id: None,
         log_read_token: None,
         caption_token: Some(TEST_CAPTION_TOKEN.to_string()),
         ai: woom_ai::Config {
@@ -357,4 +358,35 @@ async fn admin_generates_minutes_for_any_record() {
         .await
         .unwrap();
     assert_eq!(response.status(), ReqwestStatus::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn admin_usage_reports_an_active_meeting() {
+    let client = reqwest::Client::new();
+    let (server, state) = spawn_admin_app(None).await;
+    let owner = new_user(&client, &server).await;
+    let room = new_room(&client, &server, &owner).await;
+    join(&client, &server, &room, &owner).await;
+    let meeting_no = state
+        .store
+        .room_state(&room)
+        .await
+        .unwrap()
+        .meeting
+        .unwrap()
+        .meeting_no;
+    let token = admin_login_token(&client, &server).await;
+    let response = client
+        .get(format!(
+            "{}/api/admin/records/{meeting_no}/usage",
+            server.origin
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::OK);
+    let report: Value = response.json().await.unwrap();
+    assert_eq!(report["meetingNo"], meeting_no);
+    assert_eq!(report["recordsTruncated"], false);
 }

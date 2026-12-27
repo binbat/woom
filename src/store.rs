@@ -2170,6 +2170,17 @@ impl Store {
 
     /// One archived record looked up by its globally unique meeting number,
     /// without any visibility check (admin-only).
+    /// A meeting is reportable while it is running or after it is archived.
+    pub async fn meeting_exists(&self, meeting_no: &str) -> bool {
+        let inner = self.inner.read().await;
+        inner.data.meetings.contains_key(meeting_no)
+            || inner
+                .data
+                .records
+                .iter()
+                .any(|record| record.meeting_no == meeting_no)
+    }
+
     pub async fn record_by_meeting_no(&self, meeting_no: &str) -> Result<Record, StoreError> {
         self.inner
             .read()

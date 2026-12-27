@@ -161,6 +161,7 @@ fn is_optional_path(path: &[String]) -> bool {
     matches!(
         path.as_str(),
         "ai.usage_rates_file"
+            | "liveman.turn_provider_id"
             | "ai.qwen_url"
             | "ai.qwen_api_key"
             | "ai.deepseek_url"

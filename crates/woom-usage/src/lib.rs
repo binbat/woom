@@ -276,6 +276,45 @@ pub fn sanitize(context: &mut Context) {
     }
 }
 
+/// Format liveman's scoped TURN credentials as WHIP/WHEP `Link` headers.
+/// Mirrors live777's `iceserver::link_header` wire format, including JSON
+/// escaping of the username and credential.
+pub fn ice_server_links(ice_servers: &serde_json::Value) -> Vec<String> {
+    let Some(servers) = ice_servers.as_array() else {
+        return Vec::new();
+    };
+    let quote = |value: &str| {
+        let encoded = serde_json::to_string(value).unwrap_or_default();
+        encoded
+            .get(1..encoded.len().saturating_sub(1))
+            .unwrap_or_default()
+            .to_string()
+    };
+    servers
+        .iter()
+        .flat_map(|server| {
+            let username = server["username"].as_str().unwrap_or_default();
+            let credential = server["credential"].as_str().unwrap_or_default();
+            let credentials = if username.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; username=\"{}\"; credential=\"{}\"",
+                    quote(username),
+                    quote(credential)
+                )
+            };
+            server["urls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|url| url.as_str())
+                .map(move |url| format!("<{url}>; rel=\"ice-server\"{credentials}"))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct Meter {
     pub journal: Journal,
@@ -394,6 +433,27 @@ impl Attempt {
             .import(vec![self.record.clone()], None)
             .await
             .inspect_err(|_| self.healthy.store(false, Ordering::Relaxed))
+    }
+    /// Persist a checkpoint without awaiting the journal write on the caller's
+    /// hot path. Revisions stay in sync with `checkpoint`, so a later
+    /// out-of-order detached write is ignored by the journal's revision guard.
+    pub fn checkpoint_detached(&mut self) {
+        self.record.revision += 1;
+        self.record.observed_at_ms = now_ms();
+        self.record.price();
+        let record = self.record.clone();
+        let journal = self.journal.clone();
+        let healthy = self.healthy.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if journal.import(vec![record], None).await.is_err() {
+                    healthy.store(false, Ordering::Relaxed);
+                    tracing::error!(
+                        "usage checkpoint persistence failed; attempt remains incomplete"
+                    );
+                }
+            });
+        }
     }
     pub async fn finish(mut self, status: &str) -> Result<()> {
         self.record.status = status.into();
@@ -550,6 +610,52 @@ mod tests {
         }
         panic!("cancelled attempt was not retained");
     }
+    #[tokio::test]
+    async fn detached_checkpoint_keeps_revisions_monotonic() {
+        let meter = Meter::open(":memory:", None).unwrap();
+        let mut attempt = meter
+            .begin(
+                Context {
+                    resource_id: "meeting".into(),
+                    ..Default::default()
+                },
+                "realtime_asr",
+                "qwen",
+                "m",
+            )
+            .await
+            .unwrap();
+        attempt
+            .record
+            .measurements
+            .insert("caption.active.ms".into(), 100);
+        attempt.checkpoint_detached();
+        assert_eq!(attempt.record.revision, 2);
+        let id = attempt.record.id.clone();
+        attempt.finish("completed").await.unwrap();
+        let stored = meter.journal.get(&id).await.unwrap().unwrap();
+        assert_eq!(stored.revision, 3);
+        assert_eq!(stored.measurements["caption.active.ms"], 100);
+    }
+
+    #[test]
+    fn scoped_turn_credentials_use_the_live777_link_wire_format() {
+        let links = ice_server_links(&serde_json::json!([
+            {"urls": ["stun:stun.example.com:19302"]},
+            {"urls": ["turn:turn.example.com"], "username": "u,1", "credential": "p\"q"},
+            {"urls": [], "username": "unused", "credential": "unused"}
+        ]));
+        assert_eq!(
+            links,
+            [
+                "<stun:stun.example.com:19302>; rel=\"ice-server\"".to_string(),
+                "<turn:turn.example.com>; rel=\"ice-server\"; username=\"u,1\"; credential=\"p\\\"q\""
+                    .to_string()
+            ]
+        );
+        assert!(ice_server_links(&serde_json::json!({})).is_empty());
+    }
+
     #[test]
     fn fractional_provider_durations_retain_millisecond_precision() {
         assert_eq!(duration_value(&serde_json::json!(5.25), 1000), Some(5250));

@@ -43,6 +43,41 @@ pub(crate) async fn remember_media_session(
         .await
         .map_err(|error| error.to_string())
 }
+/// Ask liveman for TURN credentials scoped to a server-derived meeting context.
+/// liveman persists that attribution before the credentials leave the service,
+/// so subsequent per-allocation TURN records carry the meetingNo resource id.
+/// A failure keeps the upstream's unscoped ICE servers instead of breaking the call.
+pub(crate) async fn scoped_turn_links(
+    s: &AppState,
+    meeting: &str,
+    participant: &str,
+    purpose: &str,
+) -> Option<Vec<String>> {
+    let provider_id = s.cfg.turn_provider_id.as_deref()?;
+    let response = s
+        .http
+        .post(format!(
+            "{}/api/usage/turn/credentials",
+            s.cfg.live777_url.trim_end_matches('/')
+        ))
+        .bearer_auth(&s.cfg.live777_token)
+        .timeout(FETCH_TIMEOUT)
+        .json(&serde_json::json!({
+            "context": context(meeting, participant, purpose),
+            "providerId": provider_id,
+        }))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        tracing::warn!(status = %response.status(), "scoped TURN credentials unavailable");
+        return None;
+    }
+    let body: serde_json::Value = response.json().await.ok()?;
+    let links = woom_usage::ice_server_links(&body["iceServers"]);
+    (!links.is_empty()).then_some(links)
+}
+
 fn media_session_id(path: &str) -> Option<&str> {
     let path = path.split('?').next()?;
     let resource = path.strip_prefix("/session/")?;
@@ -287,12 +322,19 @@ struct Report {
     #[serde(flatten)]
     usage: MeetingUsage,
     sources: std::collections::BTreeMap<String, SourceStatus>,
+    /// Bounded reads must never be presented as exact totals.
+    records_truncated: bool,
 }
+/// Exact aggregation needs every record, but a single meeting's journal is
+/// one row per attempt rather than one row per checkpoint. Bound it anyway so
+/// a pathological meeting cannot exhaust the API replica.
+const MAX_MEETING_RECORDS: usize = 50_000;
 async fn report(s: &AppState, meeting: &str) -> Response {
-    let records = match s.usage.records(meeting.into()).await {
-        Ok(records) => records,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    };
+    let (records, records_truncated) =
+        match s.usage.records(meeting.into(), MAX_MEETING_RECORDS).await {
+            Ok(result) => result,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
     let mut sources = std::collections::BTreeMap::new();
     if let Ok(states) = s.usage.states("health:").await {
         for (k, v) in states {
@@ -308,6 +350,7 @@ async fn report(s: &AppState, meeting: &str) -> Response {
     Json(Report {
         usage: MeetingUsage::from_records(meeting.into(), records),
         sources,
+        records_truncated,
     })
     .into_response()
 }
@@ -337,7 +380,7 @@ pub async fn meeting_usage(
     report(&s, &meeting).await
 }
 pub async fn admin_usage(State(s): State<AppState>, Path(no): Path<String>) -> Response {
-    if s.store.record_by_meeting_no(&no).await.is_err() {
+    if !s.store.meeting_exists(&no).await {
         return StatusCode::NOT_FOUND.into_response();
     }
     report(&s, &no).await

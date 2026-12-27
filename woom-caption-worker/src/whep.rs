@@ -58,6 +58,7 @@ impl WhepSubscriber {
         stream_id: &str,
         token: Option<&str>,
         usage_context: Option<&str>,
+        scoped_ice_servers: Option<Vec<RTCIceServer>>,
     ) -> Result<WhepSubscriber> {
         let http = reqwest::Client::builder()
             .connect_timeout(HTTP_CONNECT_TIMEOUT)
@@ -111,7 +112,10 @@ impl WhepSubscriber {
             stream_id,
             token,
             &gather_complete,
-            usage_context,
+            IceOptions {
+                usage_context,
+                scoped_servers: scoped_ice_servers,
+            },
         )
         .await;
         let session_url = match negotiate_result {
@@ -166,6 +170,12 @@ impl WhepSubscriber {
     }
 }
 
+/// Usage attribution and ICE servers for one WHEP negotiation.
+struct IceOptions<'a> {
+    usage_context: Option<&'a str>,
+    scoped_servers: Option<Vec<RTCIceServer>>,
+}
+
 /// SDP offer -> POST -> SDP answer; returns the session resource URL.
 async fn negotiate(
     peer: &Arc<dyn PeerConnection>,
@@ -174,7 +184,7 @@ async fn negotiate(
     stream_id: &str,
     token: Option<&str>,
     gather_complete: &Notify,
-    usage_context: Option<&str>,
+    usage: IceOptions<'_>,
 ) -> Result<String> {
     let offer_sdp = gather_offer_sdp(peer, gather_complete).await?;
 
@@ -186,7 +196,7 @@ async fn negotiate(
     if let Some(token) = token {
         request = request.bearer_auth(token);
     }
-    if let Some(context) = usage_context {
+    if let Some(context) = usage.usage_context {
         request = request.header("x-live777-usage", context);
     }
     let response = request
@@ -208,7 +218,9 @@ async fn negotiate(
         .context("WHEP Location header is not valid ASCII")?
         .to_string();
     let session_url = resolve_location(&whep_url, &location)?;
-    let ice_servers = parse_ice_server_links(response.headers());
+    let ice_servers = usage
+        .scoped_servers
+        .unwrap_or_else(|| parse_ice_server_links(response.headers()));
     let answer_sdp = response.text().await.context("read WHEP answer body")?;
 
     if !ice_servers.is_empty() {
@@ -226,6 +238,67 @@ async fn negotiate(
         .await
         .context("set remote description")?;
     Ok(session_url)
+}
+
+/// Ask liveman for TURN credentials scoped to this caption stream's meeting.
+/// liveman persists the attribution before returning them, so its allocation
+/// records carry the same resource id as the WHEP media session. Failure falls
+/// back to the unscoped ICE servers advertised by the WHEP response.
+pub(super) async fn scoped_turn_ice_servers(
+    cfg: &crate::Config,
+    key: &crate::CaptionStreamKey,
+) -> Option<Vec<RTCIceServer>> {
+    let provider_id = cfg.turn_provider_id.as_deref()?;
+    let token = cfg.live777_token.as_deref()?;
+    let response = reqwest::Client::builder()
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .timeout(HTTP_REQUEST_TIMEOUT)
+        .build()
+        .ok()?
+        .post(format!(
+            "{}/api/usage/turn/credentials",
+            cfg.live777_url.trim_end_matches('/')
+        ))
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "context": {
+                "resourceId": key.meeting_no,
+                "participantId": key.user_id,
+                "purpose": "ai-audio",
+                "operationId": uuid::Uuid::new_v4().to_string(),
+            },
+            "providerId": provider_id,
+        }))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        warn!(status = %response.status(), "scoped TURN credentials unavailable");
+        return None;
+    }
+    let body: serde_json::Value = response.json().await.ok()?;
+    let servers = ice_servers_from_credentials(&body);
+    (!servers.is_empty()).then_some(servers)
+}
+
+fn ice_servers_from_credentials(body: &serde_json::Value) -> Vec<RTCIceServer> {
+    body["iceServers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|server| {
+            Some(RTCIceServer {
+                urls: server["urls"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|url| url.as_str().map(str::to_string))
+                    .collect(),
+                username: server["username"].as_str().unwrap_or_default().into(),
+                credential: server["credential"].as_str().unwrap_or_default().into(),
+            })
+        })
+        .filter(|server| !server.urls.is_empty())
+        .collect()
 }
 
 /// Create an offer, gather candidates non-trickle, and return the local SDP.
@@ -519,5 +592,28 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.append(header::LINK, "not a link header".parse().unwrap());
         assert!(parse_ice_server_links(&headers).is_empty());
+    }
+
+    #[test]
+    fn scoped_credentials_become_ice_servers() {
+        let servers = ice_servers_from_credentials(&serde_json::json!({
+            "scopeId": "scope-1",
+            "iceServers": [
+                {"urls": ["turn:turn.example.com", "turns:turn.example.com?transport=tcp"],
+                 "username": "u", "credential": "p"},
+                {"urls": [], "username": "unused", "credential": "unused"}
+            ]
+        }));
+        assert_eq!(servers.len(), 1);
+        assert_eq!(
+            servers[0].urls,
+            [
+                "turn:turn.example.com",
+                "turns:turn.example.com?transport=tcp"
+            ]
+        );
+        assert_eq!(servers[0].username, "u");
+        assert_eq!(servers[0].credential, "p");
+        assert!(ice_servers_from_credentials(&serde_json::json!({})).is_empty());
     }
 }

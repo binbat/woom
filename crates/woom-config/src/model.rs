@@ -93,6 +93,8 @@ pub struct DatabaseConfig {
 pub struct LivemanConfig {
     pub url: String,
     pub token: String,
+    /// Id from liveman's `[usage.turns]`; enables meeting-scoped TURN credentials.
+    pub turn_provider_id: Option<String>,
 }
 
 impl Default for LivemanConfig {
@@ -100,6 +102,7 @@ impl Default for LivemanConfig {
         Self {
             url: "http://localhost:7777".into(),
             token: String::new(),
+            turn_provider_id: None,
         }
     }
 }

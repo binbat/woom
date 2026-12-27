@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::speech::{self, InputEvent};
 use crate::stt::{ServerMessage, SttConnector};
-use crate::whep::WhepSubscriber;
+use crate::whep::{scoped_turn_ice_servers, WhepSubscriber};
 use crate::woom::{CaptionSegment, WoomClient};
 use crate::{CaptionStreamKey, Config};
 
@@ -167,6 +167,7 @@ async fn connect_whep_loop(
             stream_id,
             cfg.live777_token.as_deref(),
             Some(&context),
+            scoped_turn_ice_servers(cfg, key).await,
         )
         .await
         {

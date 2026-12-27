@@ -187,6 +187,9 @@ pub struct MeetingUsage {
     pub observed_at_ms: i64,
 }
 
+/// The audit list is a bounded view; totals and counts still cover every record.
+const MAX_ATTEMPTS: usize = 100;
+
 impl MeetingUsage {
     pub fn from_records(meeting_no: String, records: Vec<Record>) -> Self {
         let mut meeting = Self {
@@ -194,10 +197,12 @@ impl MeetingUsage {
             ..Default::default()
         };
         let mut latest = BTreeMap::<&str, &Record>::new();
-        for record in records
-            .iter()
-            .filter(|record| record.context.resource_id == meeting_no)
-        {
+        for record in records.iter().filter(|record| {
+            record.context.resource_id == meeting_no
+                    // liveman's scope marker is diagnostic only; the allocation
+                    // records carry the TURN usage.
+                    && !record.id.starts_with("turn-scope:")
+        }) {
             if latest
                 .get(record.id.as_str())
                 .is_none_or(|old| old.revision < record.revision)
@@ -210,14 +215,16 @@ impl MeetingUsage {
             meeting.record_count += 1;
             meeting.incomplete_records += u64::from(record.completeness != "complete");
             meeting.observed_at_ms = meeting.observed_at_ms.max(record.observed_at_ms);
-            meeting.attempts.push(AttemptUsage {
-                id: record.id.clone(),
-                feature: record.feature.clone(),
-                provider: record.provider.clone(),
-                model: record.model.clone(),
-                status: record.status.clone(),
-                completeness: record.completeness.clone(),
-            });
+            if meeting.attempts.len() < MAX_ATTEMPTS {
+                meeting.attempts.push(AttemptUsage {
+                    id: record.id.clone(),
+                    feature: record.feature.clone(),
+                    provider: record.provider.clone(),
+                    model: record.model.clone(),
+                    status: record.status.clone(),
+                    completeness: record.completeness.clone(),
+                });
+            }
             meeting.totals.add(record);
             let participant = participants
                 .entry(record.context.participant_id.clone())
@@ -366,6 +373,23 @@ mod tests {
     }
 
     #[test]
+    fn audit_attempts_are_bounded_and_scope_markers_are_diagnostic_only() {
+        let mut records: Vec<Record> = (0..MAX_ATTEMPTS + 5)
+            .map(|index| record(&format!("attempt-{index}"), "ai", "minutes"))
+            .collect();
+        let mut marker = record("turn-scope:scope-1", "turn", "turn");
+        marker.completeness = "pending".into();
+        records.push(marker);
+        let report = MeetingUsage::from_records("meeting-1".into(), records);
+        assert_eq!(report.attempts.len(), MAX_ATTEMPTS);
+        assert_eq!(report.record_count, (MAX_ATTEMPTS + 5) as u64);
+        assert_eq!(report.incomplete_records, 0);
+        assert!(report.attempts.iter().all(|attempt| {
+            attempt.feature == "minutes" && !attempt.id.starts_with("turn-scope:")
+        }));
+    }
+
+    #[test]
     fn latest_journal_revision_replaces_cumulative_measurements() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -382,7 +406,8 @@ mod tests {
                 .measurements
                 .insert("sfu.transport.ingress.bytes".into(), 160);
             journal.import(vec![current], None).await.unwrap();
-            let records = journal.records("meeting-1".into()).await.unwrap();
+            let (records, truncated) = journal.records("meeting-1".into(), 1000).await.unwrap();
+            assert!(!truncated);
             let report = MeetingUsage::from_records("meeting-1".into(), records);
             assert_eq!(report.totals.traffic.ingress_bytes, 160);
             assert_eq!(report.record_count, 1);

@@ -185,18 +185,25 @@ impl PostgresJournal {
         u64::try_from(value).context("stored usage cursor is negative")
     }
 
-    pub async fn records(&self, resource: String) -> Result<Vec<Record>> {
-        let rows =
-            query("SELECT body FROM woom_usage_records WHERE resource = $1 ORDER BY sequence")
-                .bind(resource)
-                .fetch_all(&self.pool)
-                .await?;
-        rows.into_iter()
+    pub async fn records(&self, resource: String, limit: usize) -> Result<(Vec<Record>, bool)> {
+        let limit = limit.clamp(1, 100_000);
+        let rows = query(
+            "SELECT body FROM woom_usage_records WHERE resource = $1 ORDER BY sequence LIMIT $2",
+        )
+        .bind(resource)
+        .bind((limit + 1) as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        let truncated = rows.len() > limit;
+        let records = rows
+            .into_iter()
+            .take(limit)
             .map(|row| {
                 let body: String = row.get("body");
                 serde_json::from_str(&body).context("invalid stored usage")
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok((records, truncated))
     }
 
     pub async fn page(&self, after: u64, resource: Option<String>, limit: usize) -> Result<Page> {
@@ -273,7 +280,8 @@ mod tests {
             page.records.iter().filter(|record| record.id == id).count(),
             1
         );
-        let records = journal.records("meeting".into()).await.unwrap();
+        let (records, truncated) = journal.records("meeting".into(), 1000).await.unwrap();
+        assert!(!truncated);
         assert_eq!(records.iter().filter(|record| record.id == id).count(), 1);
     }
 }

@@ -582,6 +582,7 @@ mod tests {
             port: "0".to_string(),
             live777_url: base_url.trim_end_matches("/v1").to_string(),
             live777_token: String::new(),
+            turn_provider_id: None,
             log_read_token: None,
             caption_token: None,
             ai: woom_ai::Config {
