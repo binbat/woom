@@ -990,6 +990,41 @@ async fn temporary_minutes_audio_is_deleted_only_after_transcription() {
 }
 
 #[tokio::test]
+#[ignore = "requires WOOM_TEST_DATABASE_URL"]
+async fn lost_transcription_lease_does_not_overwrite_successor_state() {
+    let upstream_state = RecorderUpstream::default().available();
+    upstream_state
+        .fail_transcription
+        .store(true, Ordering::SeqCst);
+    let upstream = serve(recorder_router(upstream_state.clone())).await;
+    let (server, state) = spawn_shared_recording_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let (_owner, _outsider, room_id, meeting_no, owner_stream) =
+        archived_recording(&client, &server).await;
+    seed_recorded_audio(&upstream_state, &format!("{owner_stream}/1762842203"));
+    state
+        .store
+        .update_audio_transcription(&room_id, &meeting_no, "processing", None, None, None)
+        .await
+        .unwrap();
+    let job = crate::execution::Job {
+        id: uuid::Uuid::new_v4().to_string(),
+        kind: "audio_transcription".into(),
+        resource: format!("{room_id}:{meeting_no}"),
+        payload: serde_json::json!({"roomId": room_id, "meetingNo": meeting_no}),
+        status: "running".into(),
+        owner: Some("stale-worker".into()),
+        epoch: 1,
+        attempt: 1,
+        error: String::new(),
+    };
+    crate::job_runner::process_transcription(&state, job).await;
+    let record = state.store.record_by_meeting_no(&meeting_no).await.unwrap();
+    assert_eq!(record.audio_transcription_status, "processing");
+    assert!(record.audio_transcript.is_empty());
+}
+
+#[tokio::test]
 async fn failed_minutes_transcription_retains_audio_for_retry() {
     let upstream_state = RecorderUpstream::default().available();
     upstream_state

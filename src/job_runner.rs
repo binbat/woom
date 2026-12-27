@@ -102,15 +102,19 @@ async fn artifact_loop(state: AppState) {
             }
         };
         let model_id = job.payload["modelId"].as_str();
-        match api::generate_artifact_content(
+        // Artifact generation can exceed the 120s claim lease; renew it in the
+        // background so the job is not re-claimed mid-generation.
+        let renewer = spawn_lease_renewer(&state, &job, 120, Duration::from_secs(60));
+        let result = api::generate_artifact_content(
             &state,
             &record,
             kind,
             kind.transcript_limit(),
             model_id,
         )
-        .await
-        {
+        .await;
+        renewer.abort();
+        match result {
             Ok(_) => {
                 if let Err(error) = state.store.complete_job(&job).await {
                     tracing::error!("could not complete artifact job: {error}");
@@ -229,7 +233,7 @@ async fn recording_stop_loop(state: AppState) {
     }
 }
 
-async fn process_transcription(state: &AppState, job: Job) {
+pub(crate) async fn process_transcription(state: &AppState, job: Job) {
     let Some(room_id) = job.payload["roomId"].as_str() else {
         let _ = state.store.fail_job(&job, "missing roomId", 60).await;
         return;
@@ -239,6 +243,10 @@ async fn process_transcription(state: &AppState, job: Job) {
         return;
     };
     let model_id = job.payload["modelId"].as_str();
+    // Transcription can run far longer than the 60s claim lease. Renew it in
+    // the background so another worker cannot re-claim the job and duplicate
+    // the work (per-chunk checkpoints bound, but do not eliminate, such waste).
+    let renewer = spawn_lease_renewer(state, &job, 60, Duration::from_secs(30));
     let result = async {
         let record = state
             .store
@@ -255,6 +263,7 @@ async fn process_transcription(state: &AppState, job: Job) {
             .map(|(transcript, segments)| (worker_state, record, transcript, segments))
     }
     .await;
+    renewer.abort();
 
     match result {
         Ok((worker_state, _record, transcript, segments)) => {
@@ -294,7 +303,7 @@ async fn process_transcription(state: &AppState, job: Job) {
             }
         }
         Err(message) => {
-            tracing::warn!("post-meeting audio transcription failed: {message}");
+            tracing::error!(job_id = %job.id, "post-meeting audio transcription failed: {message}");
             match state.store.renew_job(&job, 60).await {
                 Ok(true) => {
                     let _ = state
@@ -308,11 +317,38 @@ async fn process_transcription(state: &AppState, job: Job) {
                             None,
                         )
                         .await;
-                    let _ = state.store.fail_job(&job, &message, 15).await;
                 }
                 Ok(false) => {}
                 Err(error) => tracing::error!("could not renew failed transcription job: {error}"),
             }
+            // fail_job is gated on owner+epoch+status='running', so it is a no-op
+            // once another worker has taken over; otherwise it schedules a retry.
+            let _ = state.store.fail_job(&job, &message, 15).await;
         }
     }
+}
+
+/// Renew `job`'s lease in the background until the returned handle is aborted.
+/// Long-running jobs (audio transcription, artifact generation) outlive their
+/// short claim lease, so without renewal another worker can re-claim the same
+/// job and duplicate the work.
+fn spawn_lease_renewer(
+    state: &AppState,
+    job: &Job,
+    ttl_seconds: i64,
+    every: Duration,
+) -> tokio::task::JoinHandle<()> {
+    let store = state.store.clone();
+    let job = job.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(every);
+        interval.tick().await; // the first tick fires immediately; consume it
+        loop {
+            interval.tick().await;
+            match store.renew_job(&job, ttl_seconds).await {
+                Ok(true) => {}
+                _ => break,
+            }
+        }
+    })
 }

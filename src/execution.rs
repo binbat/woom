@@ -179,8 +179,9 @@ impl Store {
         kind: &str,
         resource: &str,
         payload: Value,
+        force: bool,
     ) -> Result<bool, StoreError> {
-        self.enqueue_job_on_queue("default", kind, resource, payload)
+        self.enqueue_job_on_queue("default", kind, resource, payload, force)
             .await
     }
 
@@ -190,6 +191,7 @@ impl Store {
         kind: &str,
         resource: &str,
         payload: Value,
+        force: bool,
     ) -> Result<bool, StoreError> {
         let Some(pool) = self.pool() else {
             return Ok(true);
@@ -211,6 +213,7 @@ impl Store {
                     error = '',
                     updated_at = now()
                 WHERE woom_jobs.status IN ('completed', 'failed', 'interrupted')
+                   OR ($6 AND woom_jobs.status != 'running')
                    OR (woom_jobs.kind = 'recording_reconcile' AND woom_jobs.status = 'running')
                 RETURNING id
              ), cleared AS (
@@ -223,6 +226,7 @@ impl Store {
         .bind(resource)
         .bind(queue)
         .bind(payload)
+        .bind(force)
         .fetch_optional(pool)
         .await?;
         Ok(row.is_some())
@@ -396,7 +400,7 @@ mod tests {
         let resource = uuid::Uuid::new_v4().to_string();
         let kind = format!("takeover-{resource}");
         store
-            .enqueue_job(&kind, &resource, serde_json::json!({"value": 1}))
+            .enqueue_job(&kind, &resource, serde_json::json!({"value": 1}), false)
             .await
             .unwrap();
         let abandoned = store
@@ -417,6 +421,53 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires WOOM_TEST_DATABASE_URL"]
+    async fn force_does_not_interrupt_running_jobs() {
+        let store = Store::connect(&std::env::var("WOOM_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        let resource = uuid::Uuid::new_v4().to_string();
+        let kind = format!("artifact-test-{resource}");
+        store
+            .enqueue_job(&kind, &resource, serde_json::json!({"value": 1}), false)
+            .await
+            .unwrap();
+        let job = store
+            .claim_job(&kind, "worker-a", 60)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!store
+            .enqueue_job_on_queue(
+                "default",
+                &kind,
+                &resource,
+                serde_json::json!({"value": 2}),
+                true,
+            )
+            .await
+            .unwrap());
+        assert!(store.renew_job(&job, 60).await.unwrap());
+        assert!(store.complete_job(&job).await.unwrap());
+        assert!(store
+            .enqueue_job_on_queue(
+                "default",
+                &kind,
+                &resource,
+                serde_json::json!({"value": 2}),
+                true,
+            )
+            .await
+            .unwrap());
+        let regenerated = store
+            .claim_job(&kind, "worker-b", 60)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(regenerated.payload["value"], 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires WOOM_TEST_DATABASE_URL"]
     async fn jobs_are_claimed_only_by_their_gateway_queue() {
         let store = Store::connect(&std::env::var("WOOM_TEST_DATABASE_URL").unwrap())
             .await
@@ -428,6 +479,7 @@ mod tests {
                 "artifact",
                 &resource,
                 serde_json::json!({"kind": "minutes"}),
+                false,
             )
             .await
             .unwrap();
@@ -457,7 +509,7 @@ mod tests {
         let resource = uuid::Uuid::new_v4().to_string();
         let payload = serde_json::json!({"roomId": "room", "meetingNo": resource});
         store
-            .enqueue_job("recording_reconcile", &resource, payload.clone())
+            .enqueue_job("recording_reconcile", &resource, payload.clone(), false)
             .await
             .unwrap();
         let stale = store
@@ -466,7 +518,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(store
-            .enqueue_job("recording_reconcile", &resource, payload)
+            .enqueue_job("recording_reconcile", &resource, payload, false)
             .await
             .unwrap());
         let current = store
@@ -506,7 +558,7 @@ mod tests {
         assert!(!store.lease_valid(&first).await.unwrap());
 
         assert!(store
-            .enqueue_job(&kind, &resource, serde_json::json!({"value": 1}))
+            .enqueue_job(&kind, &resource, serde_json::json!({"value": 1}), false)
             .await
             .unwrap());
         let job = store
@@ -535,7 +587,7 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(store
-            .enqueue_job(&kind, &resource, serde_json::json!({"value": 2}))
+            .enqueue_job(&kind, &resource, serde_json::json!({"value": 2}), false)
             .await
             .unwrap());
         let resumed = store

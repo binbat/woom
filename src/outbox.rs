@@ -38,7 +38,12 @@ pub fn spawn(state: AppState, deliver_cable: bool) -> Option<tokio::task::JoinHa
                                         cable.enqueue(&event);
                                     }
                                 }
-                                Ok(None) => {}
+                                Ok(None) => {
+                                    // Another worker owns this room's cable
+                                    // lease; drop our stale entry so the map
+                                    // does not grow without bound.
+                                    cable_leases.remove(&resource);
+                                }
                                 Err(error) => {
                                     tracing::warn!("could not acquire cable outbox lease: {error}")
                                 }

@@ -686,16 +686,27 @@ impl Store {
         let Some(pool) = &self.postgres else {
             return Ok(());
         };
-        let row = query("SELECT version, payload FROM woom_state WHERE id = 1")
+        // Check the version first and only fetch the (potentially large) payload
+        // when it differs from the in-memory state.
+        let row = query("SELECT version FROM woom_state WHERE id = 1")
             .fetch_one(pool)
             .await?;
         let version = row.get::<i64, _>("version") as u64;
         if self.state_version.load(Ordering::Acquire) == version {
             return Ok(());
         }
+        let row = query("SELECT version, payload FROM woom_state WHERE id = 1")
+            .fetch_one(pool)
+            .await?;
+        let version = row.get::<i64, _>("version") as u64;
         let stored: StoredInner = serde_json::from_value(row.get("payload"))?;
         let mut guard = self.inner.write().await;
-        if self.state_version.load(Ordering::Acquire) != version {
+        // Apply only when the snapshot we read is strictly newer than the
+        // in-memory state. A concurrent `postgres_command` may have advanced the
+        // in-memory version past `version` while we waited for the write lock;
+        // `!=` would then roll the in-memory state back to a stale snapshot.
+        // `state_version < version` skips that regression.
+        if self.state_version.load(Ordering::Acquire) < version {
             *guard = stored.into();
             self.state_version.store(version, Ordering::Release);
         }

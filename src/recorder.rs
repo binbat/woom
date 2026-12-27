@@ -314,6 +314,7 @@ pub(crate) async fn stop_for_sessions(state: &AppState, sessions: &[MediaSession
                     "recording_stop",
                     &resource,
                     serde_json::to_value(session).unwrap_or_default(),
+                    false,
                 )
                 .await
             {
@@ -340,6 +341,7 @@ pub(crate) async fn sync_meeting(state: &AppState, room_id: &str, meeting_no: &s
                 "recording_reconcile",
                 meeting_no,
                 payload,
+                false,
             )
             .await
         {

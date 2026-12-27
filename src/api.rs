@@ -1155,7 +1155,7 @@ async fn generate_artifact(
     }
     if state.store.is_shared() {
         let resource = format!("{}:{}:{}", record.room_id, record.meeting_no, kind.as_str());
-        if let Err(error) = state
+        let enqueued = state
             .store
             .enqueue_job_on_queue(
                 state.job_queue(),
@@ -1166,11 +1166,22 @@ async fn generate_artifact(
                     "meetingNo": record.meeting_no,
                     "kind": kind.as_str(),
                     "modelId": model_id,
+                    "force": force,
                 }),
+                force,
             )
-            .await
-        {
-            return store_error(error);
+            .await;
+        match enqueued {
+            Err(error) => return store_error(error),
+            // A pending/running job already exists and was not reset (force was
+            // not requested). Surface the conflict instead of a misleading 202.
+            Ok(false) => {
+                return error(
+                    StatusCode::CONFLICT,
+                    "artifact generation already in progress",
+                );
+            }
+            Ok(true) => {}
         }
         return (StatusCode::ACCEPTED, Json(json!({"status": "processing"}))).into_response();
     }
@@ -1374,6 +1385,7 @@ async fn queue_audio_transcription(
                     "meetingNo": meeting_no,
                     "modelId": model_id,
                 }),
+                false,
             )
             .await
             .map_err(|error| Box::new(store_error(error)))?;
