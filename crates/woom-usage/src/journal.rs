@@ -85,4 +85,11 @@ impl Journal {
             Self::Postgres(journal) => journal.page(after, resource, limit).await,
         }
     }
+
+    pub async fn records(&self, resource: String) -> Result<Vec<Record>> {
+        match self {
+            Self::Sqlite(journal) => journal.records(resource).await,
+            Self::Postgres(journal) => journal.records(resource).await,
+        }
+    }
 }

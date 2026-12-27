@@ -13,48 +13,6 @@ const report = ref<UsageReport | null>(null)
 const error = ref<unknown>('')
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
-const featureKeys: Record<string, MessageKey> = {
-  media: 'usage_media',
-  cascade: 'usage_cascade',
-  turn: 'usage_turn',
-  realtime_asr: 'usage_asr',
-  caption_correction: 'usage_correction',
-  transcription: 'usage_transcription',
-  translation: 'usage_translation',
-  minutes: 'usage_minutes',
-  cleanup: 'usage_cleanup',
-  keywords: 'usage_keywords',
-}
-const featureName = (feature: string) =>
-  featureKeys[feature] ? t(featureKeys[feature]) : feature
-const metricLabel = (metric: string) => {
-  if (metric === 'audio.input.ms') return t('usage_audio_processed')
-  if (metric === 'audio.submitted.ms') return t('usage_audio_submitted')
-  if (metric === 'input.tokens') return t('usage_input_tokens')
-  if (metric === 'input.cached.tokens') return t('usage_cached_tokens')
-  if (metric === 'input.uncached.tokens') return t('usage_uncached_tokens')
-  if (metric === 'input.audio.tokens') return t('usage_input_audio_tokens')
-  if (metric === 'input.text.tokens') return t('usage_input_text_tokens')
-  if (metric === 'output.tokens') return t('usage_output_tokens')
-  if (metric === 'output.reasoning.tokens') return t('usage_reasoning_tokens')
-  return metric
-}
-const metricValue = (metric: string, value: bigint) => {
-  if (metric.endsWith('.ms')) {
-    const seconds = Number(value) / 1000
-    return `${seconds.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${t('usage_seconds_unit')}`
-  }
-  if (metric.endsWith('.tokens')) {
-    return `${value.toLocaleString()} ${t('usage_tokens_unit')}`
-  }
-  if (metric.endsWith('.bytes') || metric.endsWith('_bytes')) {
-    return `${value.toLocaleString()} B`
-  }
-  if (metric.endsWith('.packets')) {
-    return `${value.toLocaleString()} ${t('usage_packets_unit')}`
-  }
-  return value.toLocaleString()
-}
 const sourceKeys: Record<string, MessageKey> = {
   disabled: 'usage_source_disabled',
   unauthorized: 'usage_source_unauthorized',
@@ -62,13 +20,10 @@ const sourceKeys: Record<string, MessageKey> = {
   stale: 'usage_source_stale',
   failed: 'usage_source_unavailable',
 }
-/** Why each unfinished source produced no numbers, one message per reason. */
 const sourceIssues = computed(() => {
   const sources = report.value?.sources
   if (!sources) return []
   const entries = Object.values(sources)
-  // Before the first collection round there are no health records at all:
-  // that is not the same as a source being unavailable.
   if (!entries.length) return []
   const messages = new Set<string>()
   for (const status of entries) {
@@ -82,66 +37,47 @@ const sourceIssues = computed(() => {
 const incompleteText = computed(() => {
   if (!report.value) return ''
   const parts = []
-  const incompleteRecords = records.value.filter(
-    record => record.completeness !== 'complete'
-  ).length
-  if (incompleteRecords)
-    parts.push(t('usage_incomplete_records', { count: incompleteRecords }))
+  if (report.value.incompleteRecords) {
+    parts.push(
+      t('usage_incomplete_records', {
+        count: report.value.incompleteRecords,
+      })
+    )
+  }
   parts.push(...sourceIssues.value)
   return parts.join(' ')
 })
-const records = computed(() => report.value?.records ?? [])
-const groups = computed(() => {
-  const values = new Map<
-    string,
-    {
-      feature: string
-      model: string
-      provider: string
-      metrics: Record<string, bigint>
-    }
-  >()
-  for (const record of records.value) {
-    const key = `${record.feature}:${record.provider}:${record.model}`
-    const group = values.get(key) ?? {
-      feature: record.feature,
-      model: record.model,
-      provider: record.provider,
-      metrics: {},
-    }
-    for (const [metric, quantity] of Object.entries(record.measurements))
-      group.metrics[metric] = (group.metrics[metric] ?? 0n) + BigInt(quantity)
-    values.set(key, group)
+const formatExactBytes = (value: string) =>
+  `${BigInt(value).toLocaleString()} B`
+const formatBytes = (value: string) => {
+  const bytes = BigInt(value)
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB']
+  let unit = 0
+  let divisor = 1n
+  while (unit + 1 < units.length && bytes >= divisor * 1024n) {
+    divisor *= 1024n
+    unit += 1
   }
-  return [...values.entries()]
-})
-const participantGroups = computed(() => {
-  const values = new Map<
-    string,
-    {
-      participantId: string
-      measurements: Record<string, bigint>
-    }
-  >()
-  for (const record of records.value) {
-    const participantId = record.context.participantId || ''
-    const group = values.get(participantId) ?? {
-      participantId,
-      measurements: {},
-    }
-    for (const [metric, quantity] of Object.entries(record.measurements)) {
-      group.measurements[metric] =
-        (group.measurements[metric] ?? 0n) + BigInt(quantity)
-    }
-    values.set(participantId, group)
-  }
-  return [...values.values()].sort((a, b) =>
-    a.participantId.localeCompare(b.participantId)
-  )
-})
-const auditOpened = ref(false)
-// Post-meeting tasks keep adding cost for a while, then a meeting's totals stop
-// moving: poll fast at first and back off instead of polling every 5s forever.
+  if (unit === 0) return formatExactBytes(value)
+  const rounded = (bytes * 100n + divisor / 2n) / divisor
+  const whole = rounded / 100n
+  const fraction = (rounded % 100n)
+    .toString()
+    .padStart(2, '0')
+    .replace(/0+$/, '')
+  return `${whole.toLocaleString()}${fraction ? `.${fraction}` : ''} ${units[unit]}`
+}
+const formatTokens = (value: string) =>
+  `${BigInt(value).toLocaleString()} ${t('usage_tokens_unit')}`
+const formatDuration = (value: string) => {
+  const milliseconds = BigInt(value)
+  const seconds = milliseconds / 1000n
+  const fraction = (milliseconds % 1000n)
+    .toString()
+    .padStart(3, '0')
+    .replace(/0+$/, '')
+  return `${seconds.toLocaleString()}${fraction ? `.${fraction}` : ''} ${t('usage_seconds_unit')}`
+}
 const FAST_POLL_MS = 5000
 const SLOW_POLL_MS = 60_000
 const FAST_POLL_ROUNDS = 6
@@ -172,6 +108,7 @@ async function load(version: number) {
 const refresh = () => {
   generation++
   clearTimeout(timer)
+  rounds = 0
   void load(generation)
 }
 watch(
@@ -195,49 +132,61 @@ onUnmounted(() => {
   <details class="rounded-xl bg-control px-3 py-2 text-sm" data-testid="meeting-usage" @toggle="opened = ($event.target as HTMLDetailsElement).open">
     <summary class="cursor-pointer font-medium text-foreground" data-testid="usage-toggle">{{ t('usage_title') }}</summary>
     <p v-if="error" class="mt-2 text-danger" data-testid="usage-error">{{ errorText(error) }}</p>
-    <div v-if="report" class="mt-2 flex flex-col gap-2">
+    <div v-if="report" class="mt-2 flex flex-col gap-3">
       <div class="flex items-start justify-between gap-3">
         <p class="text-muted">{{ t('usage_units_note') }}</p>
         <button class="icon-btn h-8 w-auto shrink-0 px-2.5 text-xs" data-testid="usage-refresh" @click="refresh">{{ t('refresh') }}</button>
       </div>
       <p v-if="incompleteText" class="text-amber-600" data-testid="usage-incomplete">{{ incompleteText }}</p>
-      <p v-if="!groups.length" class="text-muted" data-testid="usage-empty">{{ t('usage_empty') }}</p>
-      <div v-for="[key, group] in groups" :key="key" class="flex flex-wrap justify-between gap-2 border-t border-line pt-2" data-testid="usage-feature">
-        <span>{{ featureName(group.feature) }} · {{ group.model || group.provider }}</span>
-        <span v-for="(quantity, metric) in group.metrics" :key="metric" class="text-xs text-muted">
-          {{ metricLabel(metric) }} · {{ metricValue(metric, quantity) }}
-        </span>
+      <p v-if="!report.recordCount" class="text-muted" data-testid="usage-empty">{{ t('usage_empty') }}</p>
+      <div v-else class="grid gap-2 sm:grid-cols-2">
+        <section class="rounded-lg border border-line p-3" data-testid="usage-traffic">
+          <h3 class="text-xs text-muted">{{ t('usage_traffic') }}</h3>
+          <p class="mt-1 text-lg font-semibold">{{ formatBytes(report.traffic.totalBytes) }}</p>
+          <p class="text-xs text-muted">{{ formatExactBytes(report.traffic.totalBytes) }}</p>
+          <div class="mt-2 flex flex-col text-xs">
+            <span>{{ t('usage_ingress') }} · {{ formatExactBytes(report.traffic.ingressBytes) }}</span>
+            <span>{{ t('usage_egress') }} · {{ formatExactBytes(report.traffic.egressBytes) }}</span>
+            <template v-if="report.traffic.turnClientIngressBytes !== '0' || report.traffic.turnClientEgressBytes !== '0'">
+              <span class="mt-1 text-muted">{{ t('usage_turn_client') }}</span>
+              <span>{{ t('usage_ingress') }} · {{ formatExactBytes(report.traffic.turnClientIngressBytes) }}</span>
+              <span>{{ t('usage_egress') }} · {{ formatExactBytes(report.traffic.turnClientEgressBytes) }}</span>
+            </template>
+          </div>
+        </section>
+        <section class="rounded-lg border border-line p-3" data-testid="usage-tokens">
+          <h3 class="text-xs text-muted">{{ t('usage_tokens') }}</h3>
+          <p class="mt-1 text-lg font-semibold">{{ formatTokens(report.tokens.total) }}</p>
+          <div class="mt-2 flex flex-col text-xs">
+            <span>{{ t('usage_input_tokens') }} · {{ formatTokens(report.tokens.input) }}</span>
+            <span>{{ t('usage_output_tokens') }} · {{ formatTokens(report.tokens.output) }}</span>
+            <span>{{ t('usage_cached_tokens') }} · {{ formatTokens(report.tokens.cachedInput) }}</span>
+            <span>{{ t('usage_uncached_tokens') }} · {{ formatTokens(report.tokens.uncachedInput) }}</span>
+          </div>
+        </section>
+        <section class="rounded-lg border border-line p-3" data-testid="usage-realtime-captions">
+          <h3 class="text-xs text-muted">{{ t('usage_realtime_captions') }}</h3>
+          <p class="mt-1 text-lg font-semibold">{{ formatDuration(report.realtimeCaptions.activeMs) }}</p>
+          <p class="mt-2 text-xs">{{ t('usage_caption_sessions', { count: report.realtimeCaptions.sessions }) }}</p>
+          <p v-if="report.realtimeCaptions.activeSessions" class="text-xs text-muted">{{ t('usage_active_caption_sessions', { count: report.realtimeCaptions.activeSessions }) }}</p>
+        </section>
+        <section class="rounded-lg border border-line p-3" data-testid="usage-asr">
+          <h3 class="text-xs text-muted">{{ t('usage_asr_duration') }}</h3>
+          <p class="mt-1 text-lg font-semibold">{{ formatDuration(report.asr.processedAudioMs) }}</p>
+          <p class="mt-2 text-xs">{{ t('usage_audio_submitted') }} · {{ formatDuration(report.asr.submittedAudioMs) }}</p>
+        </section>
       </div>
-      <details v-if="participantGroups.length" class="border-t border-line pt-2" data-testid="usage-participants">
+      <details v-if="report.participants.length" class="border-t border-line pt-2" data-testid="usage-participants">
         <summary class="cursor-pointer font-medium">{{ t('usage_participant') }}</summary>
-        <div v-for="group in participantGroups" :key="group.participantId" class="border-t border-line py-2" data-testid="usage-participant-row">
-          <p class="break-all text-xs text-muted">{{ group.participantId || t('usage_unattributed') }}</p>
-          <p v-for="(quantity, metric) in group.measurements" :key="metric" class="text-xs">
-            {{ metricLabel(metric) }} · {{ metricValue(metric, quantity) }}
-          </p>
+        <div v-for="participant in report.participants" :key="participant.participantId" class="border-t border-line py-2" data-testid="usage-participant-row">
+          <p class="break-all text-xs text-muted">{{ participant.participantId || t('usage_unattributed') }}</p>
+          <dl class="mt-1 grid grid-cols-2 gap-2 text-xs">
+            <div><dt class="text-muted">{{ t('usage_traffic') }}</dt><dd>{{ formatExactBytes(participant.traffic.totalBytes) }}</dd></div>
+            <div><dt class="text-muted">{{ t('usage_tokens') }}</dt><dd>{{ formatTokens(participant.tokens.total) }}</dd></div>
+            <div><dt class="text-muted">{{ t('usage_realtime_captions') }}</dt><dd>{{ formatDuration(participant.realtimeCaptions.activeMs) }}</dd></div>
+            <div><dt class="text-muted">{{ t('usage_asr_duration') }}</dt><dd>{{ formatDuration(participant.asr.processedAudioMs) }}</dd></div>
+          </dl>
         </div>
-      </details>
-      <details data-testid="usage-audit" @toggle="auditOpened = ($event.target as HTMLDetailsElement).open">
-      <summary class="cursor-pointer text-muted" data-testid="usage-audit-toggle">{{ t('usage_audit') }}</summary>
-      <p v-if="records.length > 100" class="text-muted">{{ t('usage_audit_limit') }}</p>
-      <template v-if="auditOpened">
-      <details v-for="record in records.slice(0, 100)" :key="record.id" class="border-t border-line pt-2" data-testid="usage-record">
-        <summary class="cursor-pointer" data-testid="usage-record-toggle">
-          {{ featureName(record.feature) }} · {{ record.model || record.provider }}
-          <span v-for="(quantity, metric) in record.measurements" :key="metric" class="ml-2 text-xs text-muted">
-            {{ metricLabel(metric) }}: {{ metricValue(metric, BigInt(quantity)) }}
-          </span>
-        </summary>
-        <p v-if="record.context.participantId" class="mt-1 break-all text-xs text-muted">{{ t('usage_participant') }}: {{ record.context.participantId }}</p>
-        <p class="text-xs text-muted">{{ record.context.purpose }} · {{ record.status }} · {{ record.completeness }}</p>
-        <dl class="mt-1 grid grid-cols-2 gap-x-3 text-xs">
-          <template v-for="(quantity, metric) in record.measurements" :key="metric"><dt class="break-all text-muted">{{ metricLabel(metric) }}</dt><dd>{{ metricValue(metric, BigInt(quantity)) }}</dd></template>
-        </dl>
-        <p v-for="path in record.paths ?? []" :key="path.id" class="text-xs text-muted">
-          ICE {{ path.localType }} / {{ path.remoteType }} · {{ path.protocol }} · ↓ {{ path.egressBytes.toLocaleString() }} B · ↑ {{ path.ingressBytes.toLocaleString() }} B
-        </p>
-      </details>
-      </template>
       </details>
     </div>
   </details>

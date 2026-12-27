@@ -10,10 +10,34 @@ use tokio_tungstenite::{
 };
 use woom_audio::{OpusHead, SAMPLE_RATE};
 
-/// Minimum interval between journals writes for a live ASR session. Usage is
-/// kept in memory per event; the durable checkpoint is throttled so caption
-/// forwarding never waits on SQLite once per sentence.
 const USAGE_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn update_live_usage(
+    attempt: &mut woom_usage::Attempt,
+    caption_started: &tokio::time::Instant,
+    audio: &[u8],
+) {
+    let active_ms = u64::try_from(caption_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    attempt
+        .record
+        .measurements
+        .insert("caption.active.ms".into(), active_ms);
+    attempt.record.measurements.insert(
+        "audio.submitted.ms".into(),
+        crate::providers::audio_ms(audio),
+    );
+}
+
+async fn checkpoint_live_usage(
+    attempt: &mut Option<woom_usage::Attempt>,
+    caption_started: &tokio::time::Instant,
+    audio: &[u8],
+) {
+    if let Some(attempt) = attempt {
+        update_live_usage(attempt, caption_started, audio);
+        let _ = attempt.checkpoint().await;
+    }
+}
 
 struct Emitter {
     socket: WebSocket,
@@ -374,10 +398,22 @@ pub(crate) async fn serve_asr_with_hints(
     {
         return;
     }
+    let caption_started = tokio::time::Instant::now();
+    if let Some(attempt) = &mut attempt {
+        attempt.record.started_at_ms = woom_usage::now_ms();
+    }
+    checkpoint_live_usage(&mut attempt, &caption_started, &client.audio).await;
+    let mut usage_tick = tokio::time::interval_at(
+        caption_started + USAGE_CHECKPOINT_INTERVAL,
+        USAGE_CHECKPOINT_INTERVAL,
+    );
+    usage_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut current_text = String::new();
-    let mut usage_flush = tokio::time::Instant::now();
     loop {
         tokio::select! {
+            _ = usage_tick.tick() => {
+                checkpoint_live_usage(&mut attempt, &caption_started, &client.audio).await;
+            }
             incoming = client.socket.recv() => {
                 match incoming {
                     Some(Ok(ClientFrame::Binary(bytes))) => {
@@ -412,7 +448,7 @@ pub(crate) async fn serve_asr_with_hints(
                                         if client.send(ClientFrame::Text(frame.to_string().into())).await.is_err() { break; }
                                         continue;
                                     }
-                                    capture_usage(&mut attempt,&event,qwen_task_id.as_deref(),&mut usage_flush).await;
+                                    capture_usage(&mut attempt,&event,qwen_task_id.as_deref());
                                     let name = event["header"]["event"].as_str().unwrap_or_default();
                                     if name=="task-finished" {provider_completed=true;}
                                     if name == "task-finished" || name == "task-failed" { break; }
@@ -446,7 +482,7 @@ pub(crate) async fn serve_asr_with_hints(
                 match response {
                     Some(Ok(ProviderFrame::Text(text))) if qwen_mode => {
                         let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
-                        capture_usage(&mut attempt,&event,qwen_task_id.as_deref(),&mut usage_flush).await;
+                        capture_usage(&mut attempt,&event,qwen_task_id.as_deref());
                         if event["header"]["event"]=="task-finished" {provider_completed=true;}
                         let name = event["header"]["event"].as_str().unwrap_or_default();
                         if name == "task-failed" { break; }
@@ -489,11 +525,9 @@ pub(crate) async fn serve_asr_with_hints(
     }
     let _ = provider.close(None).await;
     if let Some(mut a) = attempt.take() {
-        let ms = crate::providers::audio_ms(&client.audio);
-        a.record
-            .measurements
-            .insert("audio.submitted.ms".into(), ms);
+        update_live_usage(&mut a, &caption_started, &client.audio);
         if !qwen_mode && provider_completed {
+            let ms = crate::providers::audio_ms(&client.audio);
             a.record.measurements.insert("audio.input.ms".into(), ms);
             a.record.completeness = "complete".into();
         }
@@ -578,31 +612,37 @@ async fn open_qwen_stream(
     }
 }
 
-async fn capture_usage(
-    attempt: &mut Option<woom_usage::Attempt>,
-    event: &Value,
-    task: Option<&str>,
-    flush: &mut tokio::time::Instant,
-) {
+fn capture_usage(attempt: &mut Option<woom_usage::Attempt>, event: &Value, task: Option<&str>) {
     let Some(a) = attempt else {
         return;
     };
     if !event["payload"]["usage"].is_object() {
         return;
     }
-    // The in-memory attempt always learns the latest usage; only the journal
-    // write is throttled so caption forwarding does not wait on SQLite for
-    // every sentence. `finish` persists the final state regardless.
     a.response(&json!({"usage":event["payload"]["usage"]}), task);
-    if flush.elapsed() >= USAGE_CHECKPOINT_INTERVAL {
-        let _ = a.checkpoint().await;
-        *flush = tokio::time::Instant::now();
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn live_usage_separates_caption_elapsed_time_from_audio_duration() {
+        let meter = woom_usage::Meter::open(":memory:", None).unwrap();
+        let mut attempt = meter
+            .begin(Default::default(), "realtime_asr", "local", "test")
+            .await
+            .unwrap();
+        let started = tokio::time::Instant::now() - std::time::Duration::from_millis(1250);
+        let packets: Vec<Vec<u8>> = (0..20).map(|_| vec![0xf8, 0xff, 0xfe]).collect();
+        let audio =
+            woom_audio::mux_packets(&OpusHead::default(), packets.iter().map(Vec::as_slice))
+                .unwrap();
+        update_live_usage(&mut attempt, &started, &audio);
+        assert!(attempt.record.measurements["caption.active.ms"] >= 1200);
+        assert_eq!(attempt.record.measurements["audio.submitted.ms"], 400);
+        attempt.finish("completed").await.unwrap();
+    }
+
     #[test]
     fn utterance_cuts_preserve_packets_and_exclude_preroll_from_duration() {
         let packets: Vec<Vec<u8>> = (0..20).map(|_| vec![0xf8, 0xff, 0xfe]).collect();

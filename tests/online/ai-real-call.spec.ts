@@ -231,14 +231,14 @@ async function waitForUsage(
       .poll(
         async () => {
           const response = await request.get(
-            `/room/${roomId}/usage?meetingNo=${encodeURIComponent(meetingNo)}`,
+            `/room/${roomId}/meetings/${encodeURIComponent(meetingNo)}/usage`,
             { headers }
           )
           if (!response.ok()) {
             return expected.map(formatExpected)
           }
           const report = (await response.json()) as {
-            records?: AiUsage[]
+            attempts?: AiUsage[]
             sources?: Record<string, { available?: boolean; reason?: string }>
           }
           const aiReason = report.sources?.ai?.reason
@@ -246,7 +246,7 @@ async function waitForUsage(
             fatalSourceError = `AI usage metering is ${aiReason}`
             return []
           }
-          records = report.records ?? []
+          records = report.attempts ?? []
           return expected
             .filter(
               ({ feature, providers, model }) =>

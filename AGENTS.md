@@ -223,7 +223,10 @@ E2E conventions:
 PostgreSQL Journal. Media session attribution comes from shared, server-created
 session mappings. Use `Client::scoped` with server-derived
 meetingNo/participant context for every paid task, including keywords and
-post-meeting jobs. `webapp/components/meeting-usage.vue` shows consumption
-units in owner/admin records: audio seconds, text tokens and media bytes.
-Do not show estimated prices in the meeting UI. See
-[docs/usage-costs.md](docs/usage-costs.md).
+post-meeting jobs. `MeetingUsage` returns one report per meetingNo with decimal
+string counters for SFU transport bytes, parent input/output tokens, monotonic
+realtime-caption session milliseconds and ASR audio milliseconds. TURN traffic
+is separate, token subsets are not added twice, and replayed cumulative records
+replace rather than add. `webapp/components/meeting-usage.vue` shows these four
+groups and participant totals with BigInt formatting. Do not show estimated
+prices in the meeting UI. See [docs/usage.md](docs/usage.md).

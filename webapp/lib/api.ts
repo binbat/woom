@@ -810,48 +810,48 @@ export {
   token,
 }
 
-export interface UsageRecord {
-  id: string
-  context: {
-    resourceId: string
-    participantId: string
-    purpose: string
-    operationId: string
+export interface UsageTotals {
+  traffic: {
+    ingressBytes: string
+    egressBytes: string
+    totalBytes: string
+    turnClientIngressBytes: string
+    turnClientEgressBytes: string
   }
-  category: string
-  feature: string
-  provider: string
-  model: string
-  status: string
-  completeness: string
-  costStatus: string
-  accountingBoundary: string
-  paths?: {
-    id: string
-    localType: string
-    remoteType: string
-    protocol: string
-    ingressBytes: number
-    egressBytes: number
-  }[]
-  measurements: Record<string, number>
-  costs: {
-    rate: {
-      id: string
-      currency: string
-      metric: string
-      unitQuantity: number
-      unitCostNanos: number
-    }
-    quantity: number
-    amountNanos: string
-  }[]
+  tokens: {
+    input: string
+    output: string
+    total: string
+    cachedInput: string
+    uncachedInput: string
+  }
+  realtimeCaptions: {
+    activeMs: string
+    sessions: number
+    activeSessions: number
+  }
+  asr: {
+    processedAudioMs: string
+    submittedAudioMs: string
+  }
 }
-export interface UsageReport {
-  records: UsageRecord[]
-  standardCostNanos: Record<string, string>
-  unpricedRecords: number
+export interface UsageParticipant extends UsageTotals {
+  participantId: string
+}
+export interface UsageReport extends UsageTotals {
+  meetingNo: string
+  participants: UsageParticipant[]
+  attempts: {
+    id: string
+    feature: string
+    provider: string
+    model: string
+    status: string
+    completeness: string
+  }[]
+  recordCount: number
   incompleteRecords: number
+  observedAtMs: number
   /** `reason` is absent only when the last collection succeeded. */
   sources: Record<
     string,
@@ -865,7 +865,7 @@ export async function getMeetingUsage(
 ): Promise<UsageReport> {
   const url = admin
     ? `/api/admin/records/${encodeURIComponent(meetingNo)}/usage`
-    : `/room/${encodeURIComponent(roomId)}/usage?meetingNo=${encodeURIComponent(meetingNo)}`
+    : `/room/${encodeURIComponent(roomId)}/meetings/${encodeURIComponent(meetingNo)}/usage`
   const res = await fetch(url, {
     headers: admin ? adminHeaders() : authHeaders(),
   })

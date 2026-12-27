@@ -11,9 +11,14 @@ use std::{
 };
 
 mod journal;
+mod meeting;
 mod postgres_journal;
 mod sqlite_journal;
 pub use journal::Journal;
+pub use meeting::{
+    AsrUsage, AttemptUsage, CaptionUsage, MeetingUsage, ParticipantUsage, TokenUsage, TrafficUsage,
+    UsageTotals,
+};
 
 pub const CONTEXT_HEADER: &str = "x-live777-usage";
 
@@ -459,10 +464,9 @@ impl Attempt {
                 .measurements
                 .insert("output.reasoning.tokens".into(), reasoning);
         }
-        if let Some(ms) = payload["duration_ms"]
-            .as_u64()
-            .or_else(|| usage["seconds"].as_u64().and_then(|s| s.checked_mul(1000)))
-            .or_else(|| usage["duration"].as_u64().and_then(|s| s.checked_mul(1000)))
+        if let Some(ms) = duration_value(&payload["duration_ms"], 1)
+            .or_else(|| duration_value(&usage["seconds"], 1000))
+            .or_else(|| duration_value(&usage["duration"], 1000))
         {
             self.record
                 .measurements
@@ -475,6 +479,18 @@ impl Attempt {
         }
     }
 }
+fn duration_value(value: &serde_json::Value, unit_ms: u64) -> Option<u64> {
+    if let Some(value) = value.as_u64() {
+        return value.checked_mul(unit_ms);
+    }
+    let value = value.as_f64()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let milliseconds = (value * unit_ms as f64).round();
+    (milliseconds <= u64::MAX as f64).then_some(milliseconds as u64)
+}
+
 impl Drop for Attempt {
     fn drop(&mut self) {
         if self.finished {
@@ -502,48 +518,6 @@ fn tracing_fallback() {
     tracing::error!("usage persistence failed; latest attempt remains incomplete");
 }
 
-#[derive(Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Summary {
-    pub records: Vec<Record>,
-    /// Currency → decimal integer billionths. Never sum different currencies.
-    pub standard_cost_nanos: BTreeMap<String, String>,
-    pub unpriced_records: usize,
-    pub incomplete_records: usize,
-}
-impl Summary {
-    pub fn from_records(records: Vec<Record>) -> Self {
-        let mut totals = BTreeMap::<String, u128>::new();
-        let mut summary = Self::default();
-        for r in &records {
-            if r.cost_status == "not_applicable" {
-                continue;
-            }
-            if r.cost_status == "unpriced" {
-                summary.unpriced_records += 1;
-            }
-            if r.completeness != "complete" || r.cost_status == "incomplete" {
-                summary.incomplete_records += 1;
-            }
-            for line in &r.costs {
-                if let Ok(amount) = line.amount_nanos.parse::<u128>() {
-                    let total = totals.entry(line.rate.currency.clone()).or_default();
-                    if let Some(sum) = total.checked_add(amount) {
-                        *total = sum;
-                    } else {
-                        summary.incomplete_records += 1;
-                    }
-                }
-            }
-        }
-        summary.standard_cost_nanos = totals
-            .into_iter()
-            .map(|(k, v)| (k, v.to_string()))
-            .collect();
-        summary.records = records;
-        summary
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -576,6 +550,14 @@ mod tests {
         }
         panic!("cancelled attempt was not retained");
     }
+    #[test]
+    fn fractional_provider_durations_retain_millisecond_precision() {
+        assert_eq!(duration_value(&serde_json::json!(5.25), 1000), Some(5250));
+        assert_eq!(duration_value(&serde_json::json!(0.0005), 1000), Some(1));
+        assert_eq!(duration_value(&serde_json::json!(7), 1000), Some(7000));
+        assert_eq!(duration_value(&serde_json::json!(-1), 1000), None);
+    }
+
     #[test]
     fn correlation_metadata_is_normalized_instead_of_dropped() {
         let mut context = Context {

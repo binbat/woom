@@ -185,6 +185,20 @@ impl PostgresJournal {
         u64::try_from(value).context("stored usage cursor is negative")
     }
 
+    pub async fn records(&self, resource: String) -> Result<Vec<Record>> {
+        let rows =
+            query("SELECT body FROM woom_usage_records WHERE resource = $1 ORDER BY sequence")
+                .bind(resource)
+                .fetch_all(&self.pool)
+                .await?;
+        rows.into_iter()
+            .map(|row| {
+                let body: String = row.get("body");
+                serde_json::from_str(&body).context("invalid stored usage")
+            })
+            .collect()
+    }
+
     pub async fn page(&self, after: u64, resource: Option<String>, limit: usize) -> Result<Page> {
         ensure!(after <= i64::MAX as u64, "invalid cursor");
         let limit = limit.clamp(1, 1000);
@@ -259,5 +273,7 @@ mod tests {
             page.records.iter().filter(|record| record.id == id).count(),
             1
         );
+        let records = journal.records("meeting".into()).await.unwrap();
+        assert_eq!(records.iter().filter(|record| record.id == id).count(), 1);
     }
 }
