@@ -254,6 +254,7 @@
   "camera_gone": "The camera is no longer available",
   "video_unavailable": "No video track available",
   "cannot_remove_yourself": "cannot remove yourself",
+  "usage": "Usage",
   "usage_title": "This meeting's usage",
   "usage_units_note": "Traffic is counted in bytes; caption and ASR time use millisecond-precision seconds.",
   "usage_empty": "No usage has been recorded for this meeting.",

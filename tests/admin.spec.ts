@@ -111,6 +111,7 @@ test('admin lists, inspects, replays and deletes meeting records', async ({
   await expect(transcript).toContainText('admin console transcript')
   expect(usageRequests).toBe(0)
 
+  await expect(page.getByTestId('admin-tab-usage')).toHaveText('Usage')
   await page.getByTestId('admin-tab-usage').click()
   await expect(page.getByTestId('admin-tab-usage')).toHaveAttribute(
     'aria-selected',

@@ -42,7 +42,7 @@ const tabs: { id: Tab; label: MessageKey }[] = [
   { id: 'chat', label: 'chat' },
   { id: 'minutes', label: 'minutes' },
   { id: 'recordings', label: 'recordings' },
-  { id: 'usage', label: 'usage_title' },
+  { id: 'usage', label: 'usage' },
   { id: 'replay', label: 'text_replay' },
 ]
 

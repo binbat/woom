@@ -254,6 +254,7 @@
   "camera_gone": "摄像头已不可用",
   "video_unavailable": "没有可用的视频轨道",
   "cannot_remove_yourself": "无法移除自己",
+  "usage": "用量",
   "usage_title": "本次会议用量",
   "usage_units_note": "流量按字节统计，字幕和 ASR 时长按毫秒精度折算为秒。",
   "usage_empty": "本次会议暂无用量记录。",
