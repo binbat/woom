@@ -1,10 +1,11 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer, type Server } from 'node:http'
-import { expect, type Page, test } from '@playwright/test'
+import { expect, type Locator, type Page, test } from '@playwright/test'
 import {
   adminSignIn,
   createMeeting,
+  expectVideoPlaying,
   getStreamId,
   joinRoom,
   openSettings,
@@ -49,9 +50,50 @@ async function openRecordingControls(page: Page) {
   await expect(page.getByTestId('recording-controls')).toBeVisible()
 }
 
+function playbackFailures(page: Page) {
+  const failures: string[] = []
+  page.on('response', response => {
+    const request = response.request()
+    if (request.method() !== 'GET' || response.status() < 400) return
+    const url = new URL(response.url())
+    if (url.pathname.includes('/playback/')) {
+      failures.push(`${response.status()} ${url.pathname}`)
+    }
+  })
+  return failures
+}
+
+async function expectMediaPlaying(media: Locator, kind: 'audio' | 'video') {
+  await expect(media).toBeVisible()
+  await expect
+    .poll(
+      () => media.evaluate((element: HTMLMediaElement) => element.duration),
+      {
+        timeout: 30_000,
+      }
+    )
+    .toBeGreaterThan(0)
+  await media.evaluate((element: HTMLMediaElement) => {
+    void element.play().catch(() => {})
+  })
+  if (kind === 'video') {
+    await expectVideoPlaying(media)
+    return
+  }
+  const startedAt = await media.evaluate(
+    (element: HTMLMediaElement) => element.currentTime
+  )
+  await expect
+    .poll(() =>
+      media.evaluate((element: HTMLMediaElement) => element.currentTime)
+    )
+    .toBeGreaterThan(startedAt)
+}
+
 test('owner records a meeting and plays the recording back', async ({
   page,
 }) => {
+  const failedMediaRequests = playbackFailures(page)
   const roomId = await createMeeting(page)
   await joinRoom(page, 'Recorder')
   const streamId = await getStreamId(page)
@@ -77,26 +119,22 @@ test('owner records a meeting and plays the recording back', async ({
   await expect(recordings).toContainText('Recorder')
 
   await page.getByTestId('record-play').click()
-  const player = page.getByTestId('dash-player')
-  await expect(player).toBeVisible()
-  const video = player.locator('video')
-  await expect
-    .poll(() => video.evaluate((el: HTMLVideoElement) => el.duration ?? 0), {
-      timeout: 30_000,
-    })
-    .toBeGreaterThan(0)
-
-  // playback errors (e.g. missing manifest) surface in the player
+  await expectMediaPlaying(page.getByTestId('dash-video'), 'video')
   await expect(page.getByTestId('dash-player-error')).toHaveCount(0)
 
-  // Admin deletion removes the recording everywhere: the WOOM store entry,
-  // the live777 index row, and the media files in storage.
   await adminSignIn(page)
   const adminItem = page
     .getByTestId('admin-record-item')
     .filter({ hasText: roomId })
   await adminItem.getByTestId('admin-record-expand').click()
   await adminItem.getByTestId('admin-tab-recordings').click()
+  await adminItem.getByTestId('admin-recording-play').click()
+  await expectMediaPlaying(adminItem.getByTestId('dash-video'), 'video')
+  await expect(adminItem.getByTestId('dash-player-error')).toHaveCount(0)
+  expect(failedMediaRequests).toEqual([])
+
+  // Admin deletion removes the recording everywhere: the WOOM store entry,
+  // the live777 index row, and the media files in storage.
   await adminItem.getByTestId('admin-recording-delete').click()
   await adminItem.getByTestId('admin-recording-delete').click()
   await expect(adminItem.getByTestId('admin-recording-item')).toHaveCount(0)
@@ -122,6 +160,7 @@ test('owner records a meeting and plays the recording back', async ({
 test('owner records audio without a video track and plays it back', async ({
   page,
 }) => {
+  const failedMediaRequests = playbackFailures(page)
   const roomId = await createMeeting(page)
   await joinRoom(page, 'Audio recorder')
   const streamId = await getStreamId(page)
@@ -150,16 +189,21 @@ test('owner records audio without a video track and plays it back', async ({
   await page.getByTestId('record-expand').click()
   await expect(page.getByTestId('record-recording-kind')).toHaveText('Audio')
   await page.getByTestId('record-play').click()
-  const player = page.getByTestId('dash-player')
-  const audio = player.locator('audio')
-  await expect(audio).toBeVisible()
-  await expect(player.locator('video')).toHaveCount(0)
-  await expect
-    .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration ?? 0), {
-      timeout: 30_000,
-    })
-    .toBeGreaterThan(0)
+  await expect(page.getByTestId('dash-video')).toHaveCount(0)
+  await expectMediaPlaying(page.getByTestId('dash-audio'), 'audio')
   await expect(page.getByTestId('dash-player-error')).toHaveCount(0)
+
+  await adminSignIn(page)
+  const adminItem = page
+    .getByTestId('admin-record-item')
+    .filter({ hasText: roomId })
+  await adminItem.getByTestId('admin-record-expand').click()
+  await adminItem.getByTestId('admin-tab-recordings').click()
+  await adminItem.getByTestId('admin-recording-play').click()
+  await expect(adminItem.getByTestId('dash-video')).toHaveCount(0)
+  await expectMediaPlaying(adminItem.getByTestId('dash-audio'), 'audio')
+  await expect(adminItem.getByTestId('dash-player-error')).toHaveCount(0)
+  expect(failedMediaRequests).toEqual([])
 })
 
 const MINUTES_PORT = 4100

@@ -5,12 +5,9 @@ import {
   ApiError,
   createCleanup,
   createMinutes,
-  createPlaybackTicket,
   getRoom,
   getRoomRecords,
   type MeetingRecord,
-  playbackUrl,
-  type RecordingInfo,
   setApiToken,
   startAudioTranscription,
 } from '../lib/api'
@@ -23,8 +20,8 @@ import {
 } from '../lib/i18n'
 import { getStorage } from '../lib/storage'
 import MeetingUsage from './meeting-usage.vue'
-import DashPlayer from './player/dash-player.vue'
 import RecordAiOptions from './record-ai-options.vue'
+import RecordingPlayback from './recording-playback.vue'
 import SvgChevron from './svg/chevron.vue'
 import Loading from './svg/loading.vue'
 
@@ -220,43 +217,6 @@ const transcribeAudio = async (record: MeetingRecord) => {
   }
 }
 
-/** at most one recording plays at a time, keyed by meetingNo + recordDir */
-const playbackKey = ref('')
-const playbackSrc = ref('')
-const playbackAudioOnly = ref(false)
-const playbackLoading = ref('')
-const playbackError = ref<unknown>('')
-
-const playRecording = async (
-  record: MeetingRecord,
-  recording: RecordingInfo
-) => {
-  const key = `${record.meetingNo}:${recording.recordDir}`
-  if (playbackKey.value === key) {
-    playbackKey.value = ''
-    playbackSrc.value = ''
-    return
-  }
-  if (playbackLoading.value) return
-  playbackLoading.value = key
-  playbackError.value = ''
-  try {
-    const ticket = await createPlaybackTicket(props.roomId, record.meetingNo)
-    playbackSrc.value = playbackUrl(
-      props.roomId,
-      record.meetingNo,
-      recording.recordDir,
-      ticket.ticket
-    )
-    playbackAudioOnly.value = recording.kind === 'audio'
-    playbackKey.value = key
-  } catch (e) {
-    playbackError.value = e
-  } finally {
-    playbackLoading.value = ''
-  }
-}
-
 const formatStart = (secs: number) => formatDate(secs)
 
 const formatDuration = (record: MeetingRecord) =>
@@ -341,29 +301,12 @@ onUnmounted(() => {
             <p v-else class="text-muted">{{ t('no_transcript') }}</p>
           </div>
 
-          <div v-if="record.recordings.length" class="flex flex-col gap-2" data-testid="record-recordings">
-            <p class="text-xs font-medium text-muted">{{ t('recordings') }}</p>
-            <div
-              v-for="recording in record.recordings"
-              :key="recording.recordDir"
-              class="flex items-center gap-2 text-sm"
-              data-testid="record-recording"
-            >
-              <span class="text-foreground">{{ recording.name || t('unknown') }}</span>
-              <span class="text-xs text-muted" data-testid="record-recording-kind">{{ recording.transcriptionOnly ? t('minutes_audio_temporary') : recording.kind === 'audio' ? t('audio_recording') : t('video_recording') }}</span>
-              <span class="text-xs text-muted">{{ formatStart(recording.startedAt) }}</span>
-              <button
-                class="btn-primary px-3 py-1 text-xs ml-auto"
-                :disabled="!!playbackLoading"
-                data-testid="record-play"
-                @click="playRecording(record, recording)"
-              >
-                {{ playbackKey === `${record.meetingNo}:${recording.recordDir}` ? t('stop') : t('play') }}
-              </button>
-            </div>
-            <p v-if="playbackError" class="text-xs text-danger" data-testid="record-playback-error">{{ errorText(playbackError) }}</p>
-            <DashPlayer v-if="playbackSrc" :key="playbackKey" :src="playbackSrc" :audio-only="playbackAudioOnly" />
-          </div>
+          <RecordingPlayback
+            v-if="record.recordings.length"
+            :room-id="roomId"
+            :meeting-no="record.meetingNo"
+            :recordings="record.recordings"
+          />
 
           <p v-if="record.transcriptionAudioDeletedAt" class="text-xs text-muted" data-testid="record-transcription-audio-deleted">{{ t('minutes_audio_deleted') }}</p>
           <RecordAiOptions v-model="recordModels[record.meetingNo]" :transcription="canTranscribe(record)" />

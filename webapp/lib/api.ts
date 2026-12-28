@@ -729,6 +729,20 @@ function adminPlaybackUrl(
   return `/api/admin/records/${meetingNo}/playback/${recordDir}/manifest.mpd?ticket=${encodeURIComponent(ticket)}`
 }
 
+async function createRecordingPlaybackUrl(
+  roomId: string,
+  meetingNo: string,
+  recordDir: string,
+  admin = false
+): Promise<string> {
+  if (admin) {
+    const { ticket } = await createAdminPlaybackTicket(meetingNo)
+    return adminPlaybackUrl(meetingNo, recordDir, ticket)
+  }
+  const { ticket } = await createPlaybackTicket(roomId, meetingNo)
+  return playbackUrl(roomId, meetingNo, recordDir, ticket)
+}
+
 async function deleteAdminRecording(
   meetingNo: string,
   recordDir: string
@@ -764,14 +778,12 @@ export type {
 export {
   ApiError,
   adminLogin,
-  adminPlaybackUrl,
   adminToken,
   createAdminCleanup,
   createAdminMinutes,
-  createAdminPlaybackTicket,
   createCleanup,
   createMinutes,
-  createPlaybackTicket,
+  createRecordingPlaybackUrl,
   deleteAdminRecord,
   deleteAdminRecording,
   endMeeting,
@@ -792,7 +804,6 @@ export {
   newUser,
   openRoomEvents,
   patchRoom,
-  playbackUrl,
   StreamState,
   sendMessage,
   setAdminToken,
