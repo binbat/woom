@@ -73,6 +73,11 @@ interface JoinResponse {
   name: string
 }
 
+interface ScreenRegistration {
+  meetingNo: string
+  streamId: string
+}
+
 /** One participant stream recorded during a meeting (Live777 DASH output) */
 interface RecordingInfo {
   streamId: string
@@ -331,13 +336,27 @@ async function joinMeeting(
   return res.json()
 }
 
+async function registerScreen(
+  id: string,
+  streamId: string
+): Promise<ScreenRegistration> {
+  const res = await fetch(`/room/${id}/screen`, {
+    headers: authHeaders(),
+    method: 'POST',
+    body: JSON.stringify({ streamId }),
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
+  return res.json()
+}
+
 async function leaveMeeting(id: string, streamId?: string): Promise<void> {
-  await fetch(`/room/${id}/leave`, {
+  const res = await fetch(`/room/${id}/leave`, {
     headers: authHeaders(),
     method: 'POST',
     body: streamId ? JSON.stringify({ streamId }) : undefined,
     keepalive: true,
   })
+  if (!res.ok) throw new ApiError(res.status, await res.text())
 }
 
 /** keepalive variant for page-unload cleanup */
@@ -773,6 +792,7 @@ export type {
   RoomDetail,
   RoomEvent,
   RoomSnapshot,
+  ScreenRegistration,
   Stream,
 }
 export {
@@ -804,6 +824,7 @@ export {
   newUser,
   openRoomEvents,
   patchRoom,
+  registerScreen,
   StreamState,
   sendMessage,
   setAdminToken,

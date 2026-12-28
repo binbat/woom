@@ -22,6 +22,7 @@ import {
 import { t } from '../lib/i18n'
 import { log, setLogMeeting } from '../lib/log'
 import { getStorageUserId } from '../lib/storage'
+import { isScreenStream, screenStreamId } from '../lib/stream'
 import {
   audioRecordingAt,
   enabledPresentation,
@@ -35,9 +36,11 @@ import {
   pendingCreateRecording,
   presentationStream,
   recordingAt,
+  registerPresentation,
   roomInfo,
   roomParticipants,
   type UserStatus,
+  unregisterPresentation,
 } from '../store/atoms'
 import { setting } from '../store/setting'
 import Captions from './captions.vue'
@@ -56,6 +59,7 @@ import SvgDone from './svg/done.vue'
 import SvgEnd from './svg/end.vue'
 import SvgMembers from './svg/members.vue'
 import connectCableEvents from './use/cableEvents'
+import useScreenShareClient from './use/screenShare'
 import useWhipClient from './use/whip'
 
 const MAX_VISIBLE_TILES = 9
@@ -68,9 +72,21 @@ const copyStatus = ref(false)
 
 const localUserId = getStorageUserId()
 const selfStreamId = localStreamId.value
+const selfScreenStreamId = screenStreamId(selfStreamId)
 const remoteUserStatus = ref<Record<string, UserStatus>>({})
+const remoteScreenStatus = ref<Record<string, UserStatus>>({})
 
 const whip = useWhipClient(selfStreamId)
+const screenShare = useScreenShareClient(selfStreamId)
+
+watch(
+  [() => whip.value.userStatus.name, () => whip.value.userStatus.avatar],
+  ([name, avatar]) => {
+    screenShare.value.setUserName(name)
+    screenShare.value.setUserAvatar(avatar ?? '')
+  },
+  { immediate: true }
+)
 
 const streamOwner = (id: string) => remoteUserStatus.value[id]?.userId || id
 
@@ -88,8 +104,7 @@ const orderedRemoteIds = computed(() =>
     .sort((a, b) => {
       const rank = (id: string) => {
         if (roomInfo.value.presenter === streamOwner(id)) return 0
-        if (remoteUserStatus.value[id].screen) return 1
-        return 2
+        return 1
       }
       return (
         rank(a.id) - rank(b.id) ||
@@ -102,10 +117,30 @@ const orderedRemoteIds = computed(() =>
 // Only the layout preference persists. Pins belong to this meeting instance.
 const pinnedStreamId = ref('')
 const tileStreams = shallowRef<Record<string, MediaStream>>({})
+const screenTileStreams = shallowRef<Record<string, MediaStream>>({})
 const emptyStream = new MediaStream()
 const setTileStream = (id: string, stream: MediaStream) => {
   tileStreams.value = { ...tileStreams.value, [id]: stream }
 }
+const setScreenTileStream = (id: string, stream: MediaStream) => {
+  screenTileStreams.value = { ...screenTileStreams.value, [id]: stream }
+}
+watch(
+  [() => screenShare.value.userStatus.screen, () => screenShare.value.stream],
+  ([active, stream]) => {
+    setScreenTileStream(selfScreenStreamId, stream)
+    if (active) {
+      registerPresentation(selfScreenStreamId, {
+        streamId: selfScreenStreamId,
+        name: `${whip.value.userStatus.name}_Presentation`,
+        stream,
+      })
+    } else {
+      unregisterPresentation(selfScreenStreamId)
+    }
+  },
+  { immediate: true }
+)
 const togglePin = (id: string) => {
   if (pinnedStreamId.value === id) {
     pinnedStreamId.value = ''
@@ -133,6 +168,22 @@ const showPresentation = computed(
 const showMain = computed(
   () => showPresentation.value || setting.layout === 'speaker'
 )
+const remoteScreenIds = computed(() => Object.keys(remoteScreenStatus.value))
+const visibleScreenTileIds = computed(() => {
+  if (showPresentation.value) return []
+  const local = screenShare.value.userStatus.screen ? [selfScreenStreamId] : []
+  const remote = remoteScreenIds.value.filter(
+    id => (screenTileStreams.value[id]?.getVideoTracks().length ?? 0) > 0
+  )
+  return [...local, ...remote]
+})
+const screenTileName = (id: string) => {
+  const name =
+    id === selfScreenStreamId
+      ? whip.value.userStatus.name
+      : remoteScreenStatus.value[id]?.name
+  return `${name ?? ''}_Presentation`
+}
 const focusedStreamId = computed(() => {
   if (setting.layout !== 'speaker' || showPresentation.value) return ''
   if (pinnedStreamId.value) return pinnedStreamId.value
@@ -155,6 +206,18 @@ const focusedStream = computed(
   () => tileStreams.value[focusedStreamId.value] ?? emptyStream
 )
 const mainPlaybackElement = shallowRef<HTMLVideoElement>()
+const screenPlaybackElements = shallowRef<
+  Record<string, HTMLVideoElement | undefined>
+>({})
+const setScreenPlaybackElement = (
+  id: string,
+  element: HTMLVideoElement | undefined
+) => {
+  screenPlaybackElements.value = {
+    ...screenPlaybackElements.value,
+    [id]: element,
+  }
+}
 const visibleRemoteIds = computed(() => {
   const ids = orderedRemoteIds.value.slice(0, MAX_VISIBLE_TILES - 1)
   const focused = focusedStreamId.value
@@ -183,7 +246,10 @@ const galleryLayout = computed(() => {
   if (!width || !height) return { width: 'min(20rem, 100%)', maxWidth: '100%' }
 
   const count =
-    visibleRemoteIds.value.length + 1 + (hiddenRemoteIds.value.length ? 1 : 0)
+    visibleRemoteIds.value.length +
+    1 +
+    visibleScreenTileIds.value.length +
+    (hiddenRemoteIds.value.length ? 1 : 0)
   const minColumns = width < 640 && count > 3 ? 2 : 1
   const maxColumns = Math.min(count, width < 640 ? 2 : 5)
   const gap = rem
@@ -266,7 +332,6 @@ const activeCount = computed(
 
 const videoOverrides = ref<Record<string, boolean>>({})
 const isRemoteVideoEnabled = (id: string) => {
-  if (remoteUserStatus.value[id]?.screen) return true
   const override = videoOverrides.value[id]
   if (override !== undefined) return override
   if (id === focusedStreamId.value) return true
@@ -285,6 +350,10 @@ const mainPlaybackStreamId = computed(() => {
   if (showPresentation.value) return presentationStream.value.streamId
   return focusedVideoEnabled.value ? focusedStreamId.value : ''
 })
+const screenPlaybackElement = (id: string) =>
+  mainPlaybackStreamId.value === id
+    ? mainPlaybackElement.value
+    : screenPlaybackElements.value[id]
 const isRemoteVideoOverridden = (id: string) =>
   videoOverrides.value[id] !== undefined
 const toggleRemoteVideo = (id: string) => {
@@ -383,6 +452,7 @@ const callEnd = () => {
   invalidate()
   meetingJoined.value = false
   whip.value.setSyncUserStatus(() => {})
+  void screenShare.value.stop()
   void whip.value.stop()
   void leaveMeeting(props.meetingId, selfStreamId).catch(e => {
     log('warn', 'leave_meeting_failed', String(e), {
@@ -444,15 +514,18 @@ const applySnapshot = (data: RoomSnapshot) => {
     }
   }
   streamsAll.value = data.streams || {}
-  remoteUserStatus.value = Object.keys(data.streams || {})
-    .filter(i => i !== selfStreamId && !!i)
-    .reduce(
-      (map, i) => {
-        map[i] = data.streams[i]
-        return map
-      },
-      {} as Record<string, Stream>
-    )
+  const participants: Record<string, Stream> = {}
+  const presentations: Record<string, Stream> = {}
+  Object.entries(data.streams || {}).forEach(([id, status]) => {
+    if (!id || id === selfStreamId || id === selfScreenStreamId) return
+    if (isScreenStream(id)) {
+      if (status.screen) presentations[id] = status
+    } else {
+      participants[id] = status
+    }
+  })
+  remoteUserStatus.value = participants
+  remoteScreenStatus.value = presentations
 }
 
 const copyMeetingLink = () => {
@@ -462,7 +535,11 @@ const copyMeetingLink = () => {
 }
 
 const cleanup = () => {
-  if (active) leaveMeetingKeepalive(props.meetingId, selfStreamId)
+  if (!active) return
+  leaveMeetingKeepalive(props.meetingId, selfStreamId)
+  if (screenShare.value.registered) {
+    leaveMeetingKeepalive(props.meetingId, selfScreenStreamId)
+  }
 }
 
 const handleOffline = () => {
@@ -525,6 +602,7 @@ const restoreMeeting = (): Promise<void> => {
         throw new Error('presence rejected')
       }
       if (!isCurrent(generation)) return
+      await screenShare.value.heartbeat()
       const dead = [
         StreamState.Failed,
         StreamState.Closed,
@@ -557,6 +635,7 @@ const heartbeatPresence = async () => {
     whip.value.userStatus,
     selfStreamId
   )
+  await screenShare.value.heartbeat()
   if (isCurrent(generation) && !present) await restoreMeeting()
 }
 
@@ -714,6 +793,8 @@ onUnmounted(() => {
   audioRecordingAt.value = null
   minutesRecordingAt.value = null
   whip.value.setSyncUserStatus(() => {})
+  unregisterPresentation(selfScreenStreamId)
+  void screenShare.value.stop()
   void whip.value.stop()
 })
 </script>
@@ -771,8 +852,8 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="relative flex-1 min-h-0 flex gap-4 p-4 overflow-hidden" :class="showMain ? 'flex-col short-wide:flex-row lg:flex-row justify-center-safe' : 'flex-col'" data-testid="video-stage">
-          <!-- Main video is a muted view of an existing tile stream. Tiles retain
-               ownership of signaling and audio across every layout change. -->
+          <!-- Main video is a muted view of a stream owned by a persistent
+               player or presentation subscription across layout changes. -->
           <div v-if="showMain" class="flex-1 min-w-0 min-h-0 w-full flex items-center justify-center overflow-hidden">
             <Player
               v-if="showPresentation"
@@ -811,14 +892,18 @@ onUnmounted(() => {
           <div ref="videoGrid" :class="showMain
             ? 'flex short-wide:flex-col lg:flex-col flex-row gap-3 shrink-0 overflow-auto short-wide:w-40 lg:w-40'
             : 'flex-1 min-h-0 w-full self-center flex flex-wrap items-center justify-center content-center-safe gap-4 overflow-y-auto'" :style="{ maxWidth: showMain ? undefined : galleryLayout.maxWidth }" data-testid="video-grid">
-            <WhipPlayer class="shrink-0" :style="{ width: tileWidth }" :stream-id="selfStreamId" width="100%" :pinned="pinnedStreamId === selfStreamId" :show-screen="!showPresentation" @toggle-pin="togglePin(selfStreamId)" @stream-change="setTileStream(selfStreamId, $event)" />
-            <WhepPlayer v-for="i in visibleRemoteIds" :key="i" class="shrink-0" :style="{ width: tileWidth }" :stream-id="i" :user-status="remoteUserStatus[i]" width="100%" :video-enabled="isRemoteVideoEnabled(i)" :video-overridden="isRemoteVideoOverridden(i) || focusedStreamId === i" :main-playback-element="mainPlaybackStreamId === i ? mainPlaybackElement : undefined" @toggle-video="toggleRemoteVideo(i)" :pinned="pinnedStreamId === i" :show-screen="!showPresentation" @toggle-pin="togglePin(i)" @stream-change="setTileStream(i, $event)" />
+            <WhipPlayer class="shrink-0" :style="{ width: tileWidth }" :stream-id="selfStreamId" width="100%" :pinned="pinnedStreamId === selfStreamId" @toggle-pin="togglePin(selfStreamId)" @stream-change="setTileStream(selfStreamId, $event)" />
+            <div v-for="i in visibleScreenTileIds" :key="i" class="shrink-0" :style="{ width: tileWidth }" data-testid="video-tile" :data-stream-id="i">
+              <Player :stream="screenTileStreams[i] ?? emptyStream" :muted="true" width="100%" :audio="false" :video="true" :self="false" :screen="true" :name="screenTileName(i)" :show-mic-indicator="false" @playback-element="setScreenPlaybackElement(i, $event)" />
+            </div>
+            <WhepPlayer v-for="i in visibleRemoteIds" :key="i" class="shrink-0" :style="{ width: tileWidth }" :stream-id="i" :user-status="remoteUserStatus[i]" width="100%" :video-enabled="isRemoteVideoEnabled(i)" :video-overridden="isRemoteVideoOverridden(i) || focusedStreamId === i" :main-playback-element="mainPlaybackStreamId === i ? mainPlaybackElement : undefined" @toggle-video="toggleRemoteVideo(i)" :pinned="pinnedStreamId === i" @toggle-pin="togglePin(i)" @stream-change="setTileStream(i, $event)" />
 
             <div v-if="hiddenRemoteIds.length" class="aspect-ratio-[4/3] shrink-0 flex flex-col justify-center items-center rounded-2xl bg-control ring-1 ring-line" :style="{ width: tileWidth }" :title="hiddenRemoteIds.map(i => remoteUserStatus[i].name).join(', ')" data-testid="overflow-tile">
               <p class="text-3xl font-bold text-foreground">+{{ hiddenRemoteIds.length }}</p>
               <p class="mt-1 text-sm text-muted">{{ hiddenRemoteIds.length === 1 ? t('other') : t('others') }}</p>
             </div>
           </div>
+          <WhepPlayer v-for="i in remoteScreenIds" :key="i" presentation-only :stream-id="i" :user-status="remoteScreenStatus[i]" width="100%" :video-enabled="true" :video-overridden="false" :main-playback-element="screenPlaybackElement(i)" @stream-change="setScreenTileStream(i, $event)" />
           <AudioOnlyRemote v-for="i in hiddenRemoteIds" :key="i" :stream-id="i" :user-status="remoteUserStatus[i]" />
           <Captions :captions="captions" />
         </div>

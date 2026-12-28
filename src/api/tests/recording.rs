@@ -766,6 +766,67 @@ async fn recording_starts_for_late_publishers() {
 }
 
 #[tokio::test]
+async fn screen_streams_skip_audio_capture_and_record_video_without_audio() {
+    let upstream_state = RecorderUpstream::default().available();
+    let upstream = serve(recorder_router(upstream_state.clone())).await;
+    let (server, state) = spawn_recording_app(&upstream.origin).await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+    let screen_stream = join_screen(&client, &server, &room_id, &owner, &owner_stream).await;
+
+    assert_eq!(
+        set_audio_recording(&client, &server, &room_id, &owner, true)
+            .await
+            .status(),
+        ReqwestStatus::OK
+    );
+    publish(&client, &server, &owner, &owner_stream).await;
+    publish(&client, &server, &owner, &screen_stream).await;
+    assert_eq!(
+        upstream_state.starts.lock().unwrap().as_slice(),
+        std::slice::from_ref(&owner_stream)
+    );
+
+    assert_eq!(
+        set_minutes_recording(&client, &server, &room_id, &owner, true)
+            .await
+            .status(),
+        ReqwestStatus::OK
+    );
+    assert_eq!(
+        upstream_state.starts.lock().unwrap().as_slice(),
+        &[owner_stream.clone(), owner_stream.clone()]
+    );
+
+    let started = start_recording(&client, &server, &room_id, &owner).await;
+    assert_eq!(started.status(), ReqwestStatus::OK);
+    let modes = upstream_state.start_modes.lock().unwrap().clone();
+    let mut latest = modes[modes.len() - 2..].to_vec();
+    latest.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut expected = vec![
+        (owner_stream.clone(), true, true),
+        (screen_stream.clone(), false, true),
+    ];
+    expected.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(latest, expected);
+
+    let snapshot = state.store.snapshot(&room_id).await.unwrap();
+    let recordings = state
+        .store
+        .meeting_recordings(&snapshot.meeting_no.unwrap())
+        .await;
+    let screen = recordings
+        .iter()
+        .find(|entry| entry.stream_id == screen_stream && entry.ended_at.is_none())
+        .unwrap();
+    assert_eq!(screen.kind, crate::model::RecordingKind::Video);
+    assert!(!screen.minutes);
+    assert!(!screen.transcription_only);
+}
+
+#[tokio::test]
 async fn audio_and_video_recording_switches_are_independent() {
     let upstream_state = RecorderUpstream::default().available();
     let upstream = serve(recorder_router(upstream_state.clone())).await;

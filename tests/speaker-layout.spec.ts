@@ -158,6 +158,7 @@ test('shared screens follow layout and pin choices, and leaving clears the pin',
     await joinMeetingFromWelcome(bob, room)
     await joinRoom(bob, 'Bob')
     const aliceId = await getStreamId(alice)
+    const bobId = await getStreamId(bob)
     await bob.getByTestId('toggle-screen').click()
     await expectVideoPlaying(
       alice.getByTestId('presentation-player').getByTestId('video-remote')
@@ -165,7 +166,9 @@ test('shared screens follow layout and pin choices, and leaving clears the pin',
     await alice.getByTestId('layout-select').selectOption('grid')
     await expect(alice.getByTestId('presentation-player')).toHaveCount(0)
     await expectVideoPlaying(
-      alice.getByTestId('video-grid').getByTestId('video-remote')
+      (await participantTile(alice, `${bobId}-screen`)).getByTestId(
+        'video-remote'
+      )
     )
     await alice.getByTestId('layout-select').selectOption('speaker')
     await expectVideoPlaying(
@@ -190,7 +193,6 @@ test('shared screens follow layout and pin choices, and leaving clears the pin',
       alice.getByTestId('presentation-player').getByTestId('video-remote')
     )
     await bob.getByTestId('toggle-screen').click()
-    const bobId = await getStreamId(bob)
     await alice.getByTestId('focus-participant').selectOption(bobId)
     await expect(alice.getByTestId('speaker-player')).toHaveAttribute(
       'data-stream-id',

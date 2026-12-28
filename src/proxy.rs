@@ -8,6 +8,7 @@ use futures_util::{stream, StreamExt};
 
 use crate::{
     api::{AppState, UserId},
+    model::is_screen_stream,
     store::MediaGrant,
 };
 
@@ -626,7 +627,7 @@ pub async fn forward(
                         let purpose = if crate::cable::events_room_id(&session.stream_id).is_some()
                         {
                             "events"
-                        } else if session.stream_id.ends_with("-screen") {
+                        } else if is_screen_stream(&session.stream_id) {
                             "screen"
                         } else {
                             "camera"

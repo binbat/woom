@@ -1,5 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+const SCREEN_STREAM_SUFFIX: &str = "-screen";
+
+pub fn screen_stream_id(stream_id: &str) -> String {
+    format!("{stream_id}{SCREEN_STREAM_SUFFIX}")
+}
+
+pub fn is_screen_stream(stream_id: &str) -> bool {
+    stream_id.ends_with(SCREEN_STREAM_SUFFIX)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaSession {
