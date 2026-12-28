@@ -431,7 +431,7 @@ mod tests {
             name: "Speaker".into(),
             record_dir: "speaker/1".into(),
             started_at: 0,
-            ended_at: Some(1),
+            duration_secs: Some(1),
         };
         assert_eq!(
             transcribe_recording(&state, &recording, 0, "", None)
@@ -538,7 +538,7 @@ mod tests {
                     name: id.into(),
                     record_dir: format!("{id}/1"),
                     started_at: start,
-                    ended_at: Some(113),
+                    duration_secs: Some(113 - start),
                 })
                 .collect();
             let (text, segments) = transcribe_recordings(&state, &record).await.unwrap();
@@ -583,6 +583,8 @@ mod tests {
             live777_url: base_url.trim_end_matches("/v1").to_string(),
             live777_token: String::new(),
             log_read_token: None,
+            agent_token: None,
+            agent_public_url: None,
             caption_token: None,
             ai: woom_ai::Config {
                 qwen_url: Some(base_url.to_string()),

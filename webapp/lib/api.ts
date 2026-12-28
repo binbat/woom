@@ -33,7 +33,7 @@ interface Meeting {
   meetingNo: string
   roomId: string
   startedAt: number
-  endedAt?: number
+  durationSecs?: number
   maxConcurrent: number
   asrKeywords?: string[]
   generatedAsrKeywords?: string[]
@@ -89,14 +89,14 @@ interface RecordingInfo {
   /** Live777 storage path prefix holding manifest.mpd and the segments */
   recordDir: string
   startedAt: number
-  endedAt?: number
+  durationSecs?: number
 }
 
 interface MeetingRecord {
   meetingNo: string
   roomId: string
   startedAt: number
-  endedAt: number
+  durationSecs: number
   maxConcurrent: number
   participants: Participant[]
   messages: Message[]
@@ -560,7 +560,7 @@ interface AdminRecordSummary {
   /** current topic of the room; null when the room no longer exists */
   roomTopic: string | null
   startedAt: number
-  endedAt: number
+  durationSecs: number
   maxConcurrent: number
   participantCount: number
   messageCount: number

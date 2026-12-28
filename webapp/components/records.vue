@@ -220,7 +220,7 @@ const transcribeAudio = async (record: MeetingRecord) => {
 const formatStart = (secs: number) => formatDate(secs)
 
 const formatDuration = (record: MeetingRecord) =>
-  localizedDuration(record.endedAt - record.startedAt)
+  localizedDuration(record.durationSecs)
 
 onMounted(async () => {
   // owner-only and room-scoped: nothing is fetched on the bare welcome page

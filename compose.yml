@@ -2,7 +2,9 @@ x-woom-environment: &woom-environment
   WOOM__DATABASE__URL: postgresql://woom:woom@postgres:5432/woom
   WOOM__LIVEMAN__URL: http://live777:7777
   WOOM__LIVEMAN__TOKEN: ${WOOM__LIVEMAN__TOKEN:-}
+  WOOM__API__PUBLIC_URL: ${WOOM__API__PUBLIC_URL:-}
   WOOM__AUTH__SECRET: ${WOOM__AUTH__SECRET:-}
+  WOOM__AUTH__AGENT_TOKEN: ${WOOM__AUTH__AGENT_TOKEN:-}
   WOOM__AUTH__CAPTION_TOKEN: ${WOOM__AUTH__CAPTION_TOKEN:-}
   WOOM__AI__TOKEN: ${WOOM__AI__TOKEN:-}
 

@@ -108,6 +108,7 @@ impl Default for LivemanConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct AuthConfig {
     pub secret: String,
+    pub agent_token: String,
     pub caption_token: String,
     pub log_read_token: String,
 }

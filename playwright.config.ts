@@ -17,13 +17,16 @@ const aiUrl = process.env.E2E_AI_URL || 'http://localhost:6005'
 const aiToken = 'e2e-ai-gateway-9f6c2a84d17b43e0a5c98f21e6d04b7a'
 const secret = 'e2e-9f6c2a84d17b43e0a5c98f21e6d04b7a'
 const captionToken = 'e2e-caption-9f6c2a84d17b43e0a5c98f21e6d04b7a'
+const agentToken = 'e2e-agent-9f6c2a84d17b43e0a5c98f21e6d04b7a'
 const commonEnv = {
   WOOM__DATABASE__URL: databaseUrl,
   WOOM__LIVEMAN__URL: livemanUrl,
   WOOM__AI__URL: aiUrl,
   WOOM__AI__TOKEN: aiToken,
   WOOM__AUTH__SECRET: secret,
+  WOOM__AUTH__AGENT_TOKEN: agentToken,
   WOOM__AUTH__CAPTION_TOKEN: captionToken,
+  WOOM__API__PUBLIC_URL: baseURL,
   WOOM__ADMIN__USER: 'admin',
   WOOM__ADMIN__PASSWORD: 'e2e-admin-9f6c2a84d17b43e0a5c98f21e6d04b7a',
   WOOM__EVENTS__CABLE: process.env.E2E_EVENTS_CABLE ?? 'false',

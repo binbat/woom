@@ -63,7 +63,7 @@ pub struct Meeting {
     pub meeting_no: String,
     pub room_id: String,
     pub started_at: i64,
-    pub ended_at: Option<i64>,
+    pub duration_secs: Option<i64>,
     pub max_concurrent: usize,
     #[serde(default)]
     pub asr_keywords: Vec<String>,
@@ -223,7 +223,7 @@ pub struct RecordingInfo {
     pub started_at: i64,
     /// `None` while the recording is (or was believed) still in flight;
     /// Live777 finalizes the files asynchronously when a stream stops
-    pub ended_at: Option<i64>,
+    pub duration_secs: Option<i64>,
 }
 
 /// Recording ASR chunk aligned to the meeting clock (milliseconds from start).
@@ -250,7 +250,7 @@ pub struct Record {
     pub meeting_no: String,
     pub room_id: String,
     pub started_at: i64,
-    pub ended_at: i64,
+    pub duration_secs: i64,
     pub max_concurrent: usize,
     pub participants: Vec<Participant>,
     pub messages: Vec<Message>,

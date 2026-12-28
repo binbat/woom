@@ -1,0 +1,577 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "WOOM Agent Meeting API",
+    "version": "1.0.0",
+    "description": "Meeting room management, WHIP publisher credentials and lifecycle SSE for automation clients."
+  },
+  "servers": [
+    {
+      "url": "https://woom.example.com"
+    }
+  ],
+  "security": [
+    {
+      "agentBearer": []
+    }
+  ],
+  "paths": {
+    "/api/rooms": {
+      "post": {
+        "operationId": "createRoom",
+        "summary": "Create a reusable meeting number",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRoomRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Room created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Room"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/rooms/{roomId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RoomId"
+        }
+      ],
+      "get": {
+        "operationId": "getRoom",
+        "summary": "Get a room and its active meeting",
+        "responses": {
+          "200": {
+            "description": "Room state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Room"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/rooms/{roomId}/meetings": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RoomId"
+        }
+      ],
+      "post": {
+        "operationId": "startMeeting",
+        "summary": "Start a meeting and create its owner publisher",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublisherRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Meeting and publisher created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingPublisher"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The room already has an active meeting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rooms/{roomId}/events": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RoomId"
+        },
+        {
+          "$ref": "#/components/parameters/LastEventId"
+        }
+      ],
+      "get": {
+        "operationId": "subscribeRoomEvents",
+        "summary": "Subscribe to all meeting instances in a room",
+        "responses": {
+          "200": {
+            "description": "Lifecycle SSE stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "examples": [
+                    "id: 12345\nevent: meeting.ended\ndata: {\"roomId\":\"123-456-789\",\"meetingId\":\"04ff2b7d-e33f-45f8-a64f-c26b1e76f3d0\",\"startedAt\":1760000000,\"durationSecs\":1000}\n\n"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meetings/events": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/LastEventId"
+        }
+      ],
+      "get": {
+        "operationId": "subscribeMeetingEvents",
+        "summary": "Subscribe to lifecycle events for all meeting instances",
+        "responses": {
+          "200": {
+            "description": "Lifecycle SSE stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meetings/{meetingId}/publishers": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/MeetingId"
+        }
+      ],
+      "post": {
+        "operationId": "createPublisher",
+        "summary": "Join an active meeting and create a WHIP publisher",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublisherRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Publisher created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingPublisher"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/meetings/{meetingId}/publishers/{streamId}/heartbeat": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/MeetingId"
+        },
+        {
+          "$ref": "#/components/parameters/StreamId"
+        }
+      ],
+      "post": {
+        "operationId": "heartbeatPublisher",
+        "summary": "Refresh publisher liveness",
+        "security": [
+          {
+            "userBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Liveness refreshed"
+          },
+          "403": {
+            "description": "The user does not own this stream",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meetings/{meetingId}/publishers/{streamId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/MeetingId"
+        },
+        {
+          "$ref": "#/components/parameters/StreamId"
+        }
+      ],
+      "delete": {
+        "operationId": "leavePublisher",
+        "summary": "Leave and revoke a publisher",
+        "security": [
+          {
+            "userBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Publisher left or was already absent"
+          }
+        }
+      }
+    },
+    "/api/meetings/{meetingId}/end": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/MeetingId"
+        }
+      ],
+      "post": {
+        "operationId": "endMeeting",
+        "summary": "End a meeting instance idempotently",
+        "responses": {
+          "204": {
+            "description": "Meeting ended or was already ended"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "agentBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Static token from auth.agent_token"
+      },
+      "userBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Publisher user JWT returned by meeting or publisher creation"
+      }
+    },
+    "parameters": {
+      "RoomId": {
+        "name": "roomId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]{3}-[0-9]{3}-[0-9]{3}$"
+        }
+      },
+      "MeetingId": {
+        "name": "meetingId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "StreamId": {
+        "name": "streamId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "LastEventId": {
+        "name": "Last-Event-ID",
+        "in": "header",
+        "required": false,
+        "description": "Replay events after this global outbox sequence",
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Invalid Agent token",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Resource not found",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "CreateRoomRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "topic": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "ai": {
+            "type": "object",
+            "description": "Optional WOOM AI model selection"
+          }
+        }
+      },
+      "PublisherRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "audio": {
+            "type": "boolean",
+            "default": true
+          },
+          "video": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "Meeting": {
+        "type": "object",
+        "required": [
+          "meetingId",
+          "startedAt",
+          "durationSecs"
+        ],
+        "properties": {
+          "meetingId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix timestamp in seconds"
+          },
+          "durationSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0,
+            "description": "Null while the meeting is active"
+          }
+        }
+      },
+      "Room": {
+        "type": "object",
+        "required": [
+          "roomId",
+          "topic",
+          "locked",
+          "createdAt",
+          "meeting"
+        ],
+        "properties": {
+          "roomId": {
+            "type": "string",
+            "pattern": "^[0-9]{3}-[0-9]{3}-[0-9]{3}$"
+          },
+          "topic": {
+            "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "meeting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Meeting"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "Publisher": {
+        "type": "object",
+        "required": [
+          "userId",
+          "streamId",
+          "name",
+          "token",
+          "whipUrl",
+          "heartbeatUrl",
+          "heartbeatIntervalSecs"
+        ],
+        "properties": {
+          "userId": {
+            "type": "string"
+          },
+          "streamId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string",
+            "description": "User JWT for WHIP, heartbeat and leave"
+          },
+          "whipUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "heartbeatUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "heartbeatIntervalSecs": {
+            "type": "integer",
+            "minimum": 1,
+            "example": 15
+          }
+        }
+      },
+      "MeetingPublisher": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "roomId",
+              "publisher"
+            ],
+            "properties": {
+              "roomId": {
+                "type": "string"
+              },
+              "publisher": {
+                "$ref": "#/components/schemas/Publisher"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/Meeting"
+          }
+        ]
+      },
+      "LifecycleEvent": {
+        "type": "object",
+        "required": [
+          "roomId",
+          "meetingId",
+          "startedAt"
+        ],
+        "properties": {
+          "roomId": {
+            "type": "string"
+          },
+          "meetingId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "durationSecs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Present on meeting.ended"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

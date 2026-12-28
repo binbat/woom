@@ -237,6 +237,8 @@ async fn spawn_recording_app_with_store(
         live777_url: upstream_url.to_string(),
         live777_token: "upstream-token".to_string(),
         log_read_token: None,
+        agent_token: Some(TEST_AGENT_TOKEN.into()),
+        agent_public_url: Some("http://agent.test".into()),
         caption_token: None,
         ai: woom_ai::Config {
             qwen_url: Some(format!("{upstream_url}/v1")),
@@ -522,7 +524,7 @@ async fn recording_streams_follow_publishers_and_stop_on_leave_and_end() {
             entry["recordDir"],
             format!("{}/1762842203", entry["streamId"].as_str().unwrap())
         );
-        assert!(entry["endedAt"].is_number());
+        assert!(entry["durationSecs"].is_number());
         assert_eq!(entry["name"], "test-user");
     }
 
@@ -597,7 +599,7 @@ async fn recording_jobs_refresh_state_and_retry_failed_stops() {
         .meeting_no;
     let open = worker_state.store.meeting_recordings(&meeting_no).await;
     assert_eq!(open.len(), 1);
-    assert!(open[0].ended_at.is_none());
+    assert!(open[0].duration_secs.is_none());
 
     upstream_state.fail_first_stop.store(true, Ordering::SeqCst);
     let left = bearer(
@@ -621,7 +623,7 @@ async fn recording_jobs_refresh_state_and_retry_failed_stops() {
     state.store.refresh().await.unwrap();
     let record = state.store.record_by_meeting_no(&meeting_no).await.unwrap();
     assert_eq!(record.recordings.len(), 1);
-    assert!(record.recordings[0].ended_at.is_some());
+    assert!(record.recordings[0].duration_secs.is_some());
     worker_state.begin_drain();
     tokio::time::timeout(std::time::Duration::from_secs(5), tasks)
         .await
@@ -695,7 +697,7 @@ async fn recording_reconcile_does_not_stop_after_worker_restart() {
     assert!(!open[0].minutes);
     assert!(!open[0].transcription_only);
     assert_eq!(open[0].stream_id, stream_id);
-    assert!(open[0].ended_at.is_none());
+    assert!(open[0].duration_secs.is_none());
     assert!(state.store.room_has_media_sessions(&room_id).await);
     let sessions: Vec<_> = state
         .store
@@ -819,7 +821,7 @@ async fn screen_streams_skip_audio_capture_and_record_video_without_audio() {
         .await;
     let screen = recordings
         .iter()
-        .find(|entry| entry.stream_id == screen_stream && entry.ended_at.is_none())
+        .find(|entry| entry.stream_id == screen_stream && entry.duration_secs.is_none())
         .unwrap();
     assert_eq!(screen.kind, crate::model::RecordingKind::Video);
     assert!(!screen.minutes);
@@ -939,7 +941,9 @@ async fn audio_and_video_recording_switches_are_independent() {
     assert_eq!(recordings[0]["kind"], "audio");
     assert_eq!(recordings[1]["kind"], "video");
     assert_eq!(recordings[2]["kind"], "audio");
-    assert!(recordings.iter().all(|entry| entry["endedAt"].is_number()));
+    assert!(recordings
+        .iter()
+        .all(|entry| entry["durationSecs"].is_number()));
 }
 
 #[tokio::test]

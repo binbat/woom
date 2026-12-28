@@ -100,6 +100,8 @@ async fn spawn_app_with_providers_and_store(
         live777_url: "http://127.0.0.1:9".to_string(),
         live777_token: "upstream-token".to_string(),
         log_read_token: None,
+        agent_token: Some(TEST_AGENT_TOKEN.into()),
+        agent_public_url: Some("http://agent.test".into()),
         caption_token: Some(TEST_CAPTION_TOKEN.to_string()),
         ai: woom_ai::Config {
             qwen_url: minutes_url.map(str::to_string),

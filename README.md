@@ -102,7 +102,7 @@ Important sections:
 | `[worker]` | Worker health `listen` address |
 | `[database]` | Required shared PostgreSQL `url` |
 | `[liveman]` | Media control-plane `url` and `token` |
-| `[auth]` | Required JWT `secret`, optional caption/log-reader tokens |
+| `[auth]` | Required JWT `secret`, optional Agent/caption/log-reader tokens |
 | `[admin]` | Paired admin `user` and `password` |
 | `[oidc]` | Issuer/client settings; also requires `api.public_url` |
 | `[events]` | Optional Live777 datachannel output with `cable` |
@@ -113,6 +113,11 @@ Important sections:
 `auth.secret` and `ai.token` must contain at least 32 bytes. `database.url` is
 required by every binary. `woom-api`, `woom-worker` and `woom` require
 `auth.secret`; `woom-ai` and caption workers require `ai.token`.
+
+The optional Agent meeting API uses `auth.agent_token` (at least 32 bytes) and
+requires `api.public_url`. It provides room/meeting management, WHIP publisher
+credentials and lifecycle SSE. See [Agent API](docs/agent-api.md) and its
+[OpenAPI 3.1 definition](docs/agent-api.openapi.json).
 
 OIDC is optional. Set all of `oidc.issuer`, `oidc.client_id`,
 `oidc.client_secret` and `api.public_url`. HTTPS is required except for

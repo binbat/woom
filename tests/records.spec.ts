@@ -142,7 +142,7 @@ test.describe('meeting records', () => {
       const list = (await response.json()) as Record<string, unknown>[]
       if (list[0]) {
         const startedAt = list[0].startedAt
-        const endedAt = list[0].endedAt
+        const durationSecs = list[0].durationSecs
         list[0] =
           calls === 1
             ? {
@@ -159,7 +159,7 @@ test.describe('meeting records', () => {
                     name: 'Alice',
                     recordDir: 's/r1',
                     startedAt,
-                    endedAt,
+                    durationSecs,
                   },
                 ],
                 transcriptionAudioDeletedAt: undefined,
@@ -169,7 +169,7 @@ test.describe('meeting records', () => {
                 audioTranscriptionStatus: 'completed',
                 audioTranscript: 'E2E transcribed meeting audio',
                 recordings: [],
-                transcriptionAudioDeletedAt: endedAt,
+                transcriptionAudioDeletedAt: Math.floor(Date.now() / 1000),
               }
       }
       await route.fulfill({ response, json: list })

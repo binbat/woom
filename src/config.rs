@@ -57,6 +57,8 @@ pub struct Config {
     pub live777_url: String,
     pub live777_token: String,
     pub log_read_token: Option<String>,
+    pub agent_token: Option<String>,
+    pub agent_public_url: Option<String>,
     pub caption_token: Option<String>,
     pub ai: woom_ai::Config,
     pub ai_url: Option<String>,
@@ -75,6 +77,8 @@ pub enum ConfigError {
     MissingDatabase,
     WeakSecret,
     WeakLogReadToken,
+    WeakAgentToken,
+    InvalidAgentConfig,
     WeakCaptionToken,
     WeakMinutesConfig,
     InvalidAiConfig,
@@ -94,6 +98,11 @@ impl fmt::Display for ConfigError {
                 "auth.secret must be at least 32 bytes and not a known default"
             ),
             Self::WeakLogReadToken => write!(f, "auth.log_read_token must be at least 32 bytes"),
+            Self::WeakAgentToken => write!(f, "auth.agent_token must be at least 32 bytes"),
+            Self::InvalidAgentConfig => write!(
+                f,
+                "api.public_url must be a valid external URL when auth.agent_token is set"
+            ),
             Self::WeakCaptionToken => write!(f, "auth.caption_token must be at least 32 bytes"),
             Self::InvalidAiConfig => f.write_str("invalid AI service or provider configuration"),
             Self::WeakMinutesConfig => {
@@ -131,6 +140,11 @@ impl fmt::Debug for Config {
                 "log_read_token",
                 &self.log_read_token.as_ref().map(|_| "[REDACTED]"),
             )
+            .field(
+                "agent_token",
+                &self.agent_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("agent_public_url", &self.agent_public_url)
             .field(
                 "caption_token",
                 &self.caption_token.as_ref().map(|_| "[REDACTED]"),
@@ -180,6 +194,17 @@ impl Config {
         };
         let log_read_token =
             optional_token(value.auth.log_read_token, ConfigError::WeakLogReadToken)?;
+        let agent_token = optional_token(value.auth.agent_token, ConfigError::WeakAgentToken)?;
+        let agent_public_url = if agent_token.is_some() {
+            let public_url =
+                non_empty(value.api.public_url.clone()).ok_or(ConfigError::InvalidAgentConfig)?;
+            if !is_allowed_oidc_url(&public_url, false) {
+                return Err(ConfigError::InvalidAgentConfig);
+            }
+            Some(public_url.trim_end_matches('/').to_string())
+        } else {
+            None
+        };
         let caption_token =
             optional_token(value.auth.caption_token, ConfigError::WeakCaptionToken)?;
         let ai = woom_ai::Config::from_unified(value.ai.clone()).map_err(|error| match error {
@@ -213,14 +238,14 @@ impl Config {
             non_empty(value.oidc.issuer),
             non_empty(value.oidc.client_id),
             non_empty(value.oidc.client_secret),
-            non_empty(value.api.public_url),
         ];
         let oidc = if oidc_values.iter().all(Option::is_none) {
             None
         } else {
-            let [Some(issuer), Some(client_id), Some(client_secret), Some(public_url)] =
-                oidc_values
-            else {
+            let [Some(issuer), Some(client_id), Some(client_secret)] = oidc_values else {
+                return Err(ConfigError::InvalidOidcConfig);
+            };
+            let Some(public_url) = non_empty(value.api.public_url) else {
                 return Err(ConfigError::InvalidOidcConfig);
             };
             if !is_allowed_oidc_url(&issuer, true) || !is_allowed_oidc_url(&public_url, false) {
@@ -240,6 +265,8 @@ impl Config {
             live777_url: value.liveman.url,
             live777_token: value.liveman.token,
             log_read_token,
+            agent_token,
+            agent_public_url,
             caption_token,
             ai,
             ai_url: Some(ai_url),
@@ -295,7 +322,34 @@ mod tests {
     }
 
     #[test]
+    fn agent_api_requires_strong_token_and_public_url() {
+        let mut config = unified();
+        config.auth.agent_token = "short".into();
+        assert_eq!(
+            Config::from_unified(config).err(),
+            Some(ConfigError::WeakAgentToken)
+        );
+
+        let mut config = unified();
+        config.auth.agent_token = "agent-token-0123456789abcdef0123456789".into();
+        assert_eq!(
+            Config::from_unified(config.clone()).err(),
+            Some(ConfigError::InvalidAgentConfig)
+        );
+        config.api.public_url = "http://localhost:4000/".into();
+        let config = Config::from_unified(config).unwrap();
+        assert_eq!(
+            config.agent_public_url.as_deref(),
+            Some("http://localhost:4000")
+        );
+    }
+
+    #[test]
     fn oidc_is_all_or_nothing() {
+        let mut config = unified();
+        config.api.public_url = "http://localhost:4000".into();
+        assert!(Config::from_unified(config).is_ok());
+
         let mut config = unified();
         config.oidc.issuer = "https://idp.example.com".into();
         assert_eq!(

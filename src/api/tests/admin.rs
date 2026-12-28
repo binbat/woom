@@ -15,6 +15,8 @@ async fn spawn_admin_app(minutes_url: Option<&str>) -> (TestServer, AppState) {
         live777_url: "http://127.0.0.1:9".to_string(),
         live777_token: "upstream-token".to_string(),
         log_read_token: None,
+        agent_token: Some(TEST_AGENT_TOKEN.into()),
+        agent_public_url: Some("http://agent.test".into()),
         caption_token: Some(TEST_CAPTION_TOKEN.to_string()),
         ai: woom_ai::Config {
             minutes_url: minutes_url.map(str::to_string),
