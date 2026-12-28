@@ -8,6 +8,7 @@ use super::*;
 use crate::model::Message;
 
 mod admin;
+mod agent;
 mod ai_selection;
 mod cable;
 mod caption_audio;
@@ -23,6 +24,7 @@ mod usage;
 const TEST_SECRET: &str = "test-secret-0123456789abcdef0123456789";
 const TEST_LOG_READ_TOKEN: &str = "log-read-token-0123456789abcdef0123456789";
 const TEST_CAPTION_TOKEN: &str = "caption-token-0123456789abcdef0123456789";
+const TEST_AGENT_TOKEN: &str = "agent-token-0123456789abcdef0123456789";
 
 struct TestServer {
     origin: String,
@@ -54,6 +56,8 @@ fn test_config(live777_url: &str) -> Config {
         live777_url: live777_url.to_string(),
         live777_token: "upstream-token".to_string(),
         log_read_token: None,
+        agent_token: Some(TEST_AGENT_TOKEN.into()),
+        agent_public_url: Some("http://agent.test".into()),
         caption_token: None,
         ai: woom_ai::Config {
             minutes_url: None,
@@ -1182,6 +1186,8 @@ async fn event_stream_recovers_a_full_snapshot_after_lag() {
         live777_url: "http://127.0.0.1:9".to_string(),
         live777_token: String::new(),
         log_read_token: None,
+        agent_token: Some(TEST_AGENT_TOKEN.into()),
+        agent_public_url: Some("http://agent.test".into()),
         caption_token: None,
         ai: woom_ai::Config {
             minutes_url: None,

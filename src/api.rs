@@ -22,6 +22,8 @@ use tokio::sync::Mutex;
 use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt};
 use tower_http::trace::TraceLayer;
 
+mod agent;
+
 use crate::{
     cable::{self, CableEvents},
     config::Config,
@@ -248,6 +250,7 @@ pub fn router(state: AppState) -> Router {
         .merge(protected)
         .merge(admin_routes(&state))
         .merge(crate::auth::routes())
+        .merge(agent::routes(&state))
         .route("/user/", post(create_user))
         .route("/api/version", get(app_version))
         .route("/health/live", get(|| async { StatusCode::OK }))
@@ -308,6 +311,8 @@ async fn refresh_store(State(state): State<AppState>, request: Request, next: Ne
         "/session/",
         "/caption",
         "/api/admin",
+        "/api/rooms",
+        "/api/meetings",
     ]
     .iter()
     .any(|prefix| path.starts_with(prefix));
@@ -444,6 +449,8 @@ struct Claims {
     id: String,
     #[serde(default)]
     oidc: bool,
+    #[serde(default)]
+    agent: bool,
     exp: usize,
     iat: usize,
     nbf: usize,
@@ -455,10 +462,29 @@ pub(crate) fn encode_user_token(
     oidc: bool,
     ttl_secs: usize,
 ) -> Result<String, jsonwebtoken::errors::Error> {
+    encode_user_token_with_agent(secret, id, oidc, ttl_secs, false)
+}
+
+pub(crate) fn encode_agent_user_token(
+    secret: &str,
+    id: &str,
+    ttl_secs: usize,
+) -> Result<String, jsonwebtoken::errors::Error> {
+    encode_user_token_with_agent(secret, id, false, ttl_secs, true)
+}
+
+fn encode_user_token_with_agent(
+    secret: &str,
+    id: &str,
+    oidc: bool,
+    ttl_secs: usize,
+    agent: bool,
+) -> Result<String, jsonwebtoken::errors::Error> {
     let now = jsonwebtoken::get_current_timestamp() as usize;
     let claims = Claims {
         id: id.to_string(),
         oidc,
+        agent,
         exp: now.saturating_add(ttl_secs),
         iat: now,
         nbf: now,
@@ -468,8 +494,13 @@ pub(crate) fn encode_user_token(
 }
 
 fn valid_user_claims(cfg: &Config, claims: &Claims) -> bool {
-    !claims.id.is_empty()
-        && claims.oidc == cfg.oidc.is_some()
+    if claims.id.is_empty() {
+        return false;
+    }
+    if claims.agent {
+        return !claims.oidc;
+    }
+    claims.oidc == cfg.oidc.is_some()
         && (!claims.oidc
             || claims.exp.saturating_sub(claims.iat) <= crate::auth::OIDC_ACCESS_TTL_SECS)
 }
@@ -2312,7 +2343,7 @@ struct RecordSummary {
     room_id: String,
     room_topic: Option<String>,
     started_at: i64,
-    ended_at: i64,
+    duration_secs: i64,
     max_concurrent: usize,
     participant_count: usize,
     message_count: usize,
@@ -2330,7 +2361,7 @@ async fn admin_records(State(state): State<AppState>) -> Response {
             room_topic: state.store.room_topic(&record.room_id).await,
             room_id: record.room_id,
             started_at: record.started_at,
-            ended_at: record.ended_at,
+            duration_secs: record.duration_secs,
             max_concurrent: record.max_concurrent,
             participant_count: record.participants.len(),
             message_count: record.messages.len(),

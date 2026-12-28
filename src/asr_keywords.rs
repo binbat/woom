@@ -141,7 +141,7 @@ mod tests {
             meeting_no: "one".into(),
             room_id: "room".into(),
             started_at: 0,
-            ended_at: None,
+            duration_secs: None,
             max_concurrent: 1,
             asr_keywords: vec!["WOOM".into()],
             generated_asr_keywords: vec!["WOOM".into(), "Live777".into()],

@@ -1,10 +1,11 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::model::{Caption, Message, Participant, Presence};
+use crate::model::{Caption, Meeting, Message, Participant, Presence};
 
 pub const SNAPSHOT_MESSAGE_LIMIT: usize = 50;
 const EVENT_BUFFER: usize = 64;
@@ -87,12 +88,63 @@ pub enum EventPayload {
     Caption(CaptionEvent),
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MeetingLifecycleKind {
+    Started,
+    Ended,
+}
+
+impl MeetingLifecycleKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Started => "meeting.started",
+            Self::Ended => "meeting.ended",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingLifecycle {
+    #[serde(rename = "type")]
+    pub kind: MeetingLifecycleKind,
+    pub meeting_id: String,
+    pub started_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<i64>,
+}
+
+impl MeetingLifecycle {
+    pub fn started(meeting: &Meeting) -> Self {
+        Self {
+            kind: MeetingLifecycleKind::Started,
+            meeting_id: meeting.meeting_no.clone(),
+            started_at: meeting.started_at,
+            duration_secs: None,
+        }
+    }
+
+    pub fn ended(meeting: &Meeting) -> Self {
+        Self {
+            kind: MeetingLifecycleKind::Ended,
+            meeting_id: meeting.meeting_no.clone(),
+            started_at: meeting.started_at,
+            duration_secs: meeting.duration_secs,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomEvent {
     pub room_id: String,
     pub revision: u64,
     pub payload: EventPayload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<MeetingLifecycle>,
+    #[serde(default, skip_serializing)]
+    pub sequence: Option<i64>,
 }
 
 impl RoomEvent {
@@ -101,7 +153,14 @@ impl RoomEvent {
             room_id: room_id.to_string(),
             revision: snapshot.revision,
             payload: EventPayload::Snapshot(snapshot),
+            meeting: None,
+            sequence: None,
         }
+    }
+
+    pub fn with_meeting(mut self, meeting: Option<MeetingLifecycle>) -> Self {
+        self.meeting = meeting;
+        self
     }
 
     pub fn message(room_id: &str, revision: u64, message: Message) -> Self {
@@ -113,6 +172,8 @@ impl RoomEvent {
                 revision,
                 message,
             }),
+            meeting: None,
+            sequence: None,
         }
     }
 
@@ -125,6 +186,8 @@ impl RoomEvent {
                 revision,
                 caption,
             }),
+            meeting: None,
+            sequence: None,
         }
     }
 
@@ -145,9 +208,21 @@ impl RoomEvent {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct EventBus {
     rooms: Arc<Mutex<HashMap<String, broadcast::Sender<RoomEvent>>>>,
+    all: broadcast::Sender<RoomEvent>,
+    sequence: Arc<AtomicI64>,
+}
+
+impl Default for EventBus {
+    fn default() -> Self {
+        Self {
+            rooms: Arc::new(Mutex::new(HashMap::new())),
+            all: broadcast::channel(EVENT_BUFFER).0,
+            sequence: Arc::new(AtomicI64::new(0)),
+        }
+    }
 }
 
 impl EventBus {
@@ -159,7 +234,23 @@ impl EventBus {
             .subscribe()
     }
 
-    pub fn publish(&self, event: RoomEvent) {
+    pub fn subscribe_all(&self) -> broadcast::Receiver<RoomEvent> {
+        self.all.subscribe()
+    }
+
+    pub fn current_sequence(&self) -> i64 {
+        self.sequence.load(Ordering::Acquire)
+    }
+
+    pub fn publish(&self, mut event: RoomEvent) {
+        let sequence = event.sequence.unwrap_or_else(|| {
+            self.sequence
+                .fetch_add(1, Ordering::AcqRel)
+                .saturating_add(1)
+        });
+        self.sequence.fetch_max(sequence, Ordering::AcqRel);
+        event.sequence = Some(sequence);
+        let _ = self.all.send(event.clone());
         let sender = self
             .rooms
             .lock()

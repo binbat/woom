@@ -102,7 +102,7 @@ const updateRecordingDeleted = (meetingNo: string, recordDir: string) => {
 
 const formatStart = (secs: number) => formatDate(secs)
 const formatDuration = (summary: AdminRecordSummary) =>
-  localizedDuration(summary.endedAt - summary.startedAt)
+  localizedDuration(summary.durationSecs)
 
 onMounted(load)
 </script>

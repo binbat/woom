@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use sqlx_core::{query::query, row::Row};
 use tokio::sync::RwLock;
 
-use crate::events::{RoomEvent, Snapshot, SNAPSHOT_MESSAGE_LIMIT};
+use crate::events::{MeetingLifecycle, RoomEvent, Snapshot, SNAPSHOT_MESSAGE_LIMIT};
 use crate::helper;
 #[cfg(test)]
 use crate::model::RecordingKind;
@@ -23,7 +23,7 @@ pub const PRESENCE_TTL_SECS: u64 = 45;
 pub const PARTICIPANT_TTL_SECS: u64 = 24 * 60 * 60;
 pub const MAX_MESSAGES_PER_MEETING: usize = 500;
 pub const MAX_CAPTIONS_PER_MEETING: usize = 2000;
-const DATA_VERSION: u32 = 4;
+const DATA_VERSION: u32 = 5;
 const ROOM_ID_ATTEMPTS: usize = 16;
 
 pub fn now_secs() -> i64 {
@@ -387,21 +387,25 @@ impl Inner {
         })
     }
 
-    fn end_meeting(&mut self, room_id: &str, meeting_no: &str, ended_at: i64) {
-        let Some(meeting) = self.data.meetings.get_mut(meeting_no) else {
-            return;
-        };
-        if meeting.ended_at.is_some() {
-            return;
+    fn end_meeting(
+        &mut self,
+        room_id: &str,
+        meeting_no: &str,
+        finished_at: i64,
+    ) -> Option<MeetingLifecycle> {
+        let meeting = self.data.meetings.get_mut(meeting_no)?;
+        if meeting.duration_secs.is_some() {
+            return None;
         }
-        meeting.ended_at = Some(ended_at);
+        let duration_secs = finished_at.saturating_sub(meeting.started_at).max(0);
+        meeting.duration_secs = Some(duration_secs);
         if self.data.current.get(room_id) == Some(&meeting_no.to_string()) {
             self.data.current.remove(room_id);
         }
         if let Some(participants) = self.data.participants.get_mut(meeting_no) {
             for participant in participants {
                 if participant.leave_at.is_none() {
-                    participant.leave_at = Some(ended_at);
+                    participant.leave_at = Some(finished_at);
                 }
                 for stream_id in participant.streams.drain(..) {
                     self.stream_last_seen
@@ -419,17 +423,9 @@ impl Inner {
             // Live777 finalizes the files asynchronously; the store only
             // tracks the meeting-side lifecycle, so open entries close with
             // the meeting.
-            if entry.ended_at.is_none() {
-                entry.ended_at = Some(ended_at);
+            if entry.duration_secs.is_none() {
+                entry.duration_secs = Some(finished_at.saturating_sub(entry.started_at).max(0));
             }
-        }
-        if self
-            .data
-            .records
-            .iter()
-            .any(|record| record.meeting_no == meeting_no)
-        {
-            return;
         }
         let meeting = self
             .data
@@ -437,6 +433,15 @@ impl Inner {
             .get(meeting_no)
             .cloned()
             .expect("meeting exists");
+        let lifecycle = MeetingLifecycle::ended(&meeting);
+        if self
+            .data
+            .records
+            .iter()
+            .any(|record| record.meeting_no == meeting_no)
+        {
+            return Some(lifecycle);
+        }
         let record = Record {
             ai: meeting.ai.clone(),
             ai_version: meeting.ai_version,
@@ -444,7 +449,7 @@ impl Inner {
             meeting_no: meeting.meeting_no.clone(),
             room_id: room_id.to_string(),
             started_at: meeting.started_at,
-            ended_at,
+            duration_secs,
             max_concurrent: meeting.max_concurrent,
             participants: self
                 .data
@@ -471,6 +476,7 @@ impl Inner {
             audio_transcription_error: String::new(),
         };
         self.data.records.push(record);
+        Some(lifecycle)
     }
 }
 
@@ -524,11 +530,18 @@ pub struct Command<T> {
     pub event: Option<RoomEvent>,
 }
 
+enum JoinMode {
+    Current,
+    New,
+    Existing(String),
+}
+
 enum Change {
     None,
     Persist,
     Runtime,
     Snapshot(String),
+    MeetingSnapshot(String, MeetingLifecycle),
     Message(String, Message),
     Caption(String, Caption),
 }
@@ -568,7 +581,7 @@ impl Store {
             match data.version {
                 // Older data files predate some of the archived caption and
                 // AI artifact fields; serde defaults fill them on load.
-                1..=3 => data.version = DATA_VERSION,
+                1..=4 => data.version = DATA_VERSION,
                 version => {
                     return Err(StoreError::InvalidData(format!(
                         "unsupported version {version}, expected {DATA_VERSION}"
@@ -594,7 +607,7 @@ impl Store {
                 .get(meeting_no)
                 .ok_or_else(|| StoreError::InvalidData(format!("missing meeting {meeting_no}")))?;
             if meeting.room_id != *room_id
-                || meeting.ended_at.is_some()
+                || meeting.duration_secs.is_some()
                 || !data.rooms.contains_key(room_id)
             {
                 return Err(StoreError::InvalidData(format!(
@@ -752,7 +765,8 @@ impl Store {
         rows.into_iter()
             .map(|row| {
                 let sequence = row.get("sequence");
-                let event = serde_json::from_value(row.get("event"))?;
+                let mut event: RoomEvent = serde_json::from_value(row.get("event"))?;
+                event.sequence = Some(sequence);
                 Ok((sequence, event))
             })
             .collect()
@@ -784,6 +798,13 @@ impl Store {
                     &room_id,
                     next.snapshot_at(&room_id, revision)?,
                 ))
+            }
+            Change::MeetingSnapshot(room_id, meeting) => {
+                let revision = next.next_revision(&room_id);
+                Some(
+                    RoomEvent::snapshot(&room_id, next.snapshot_at(&room_id, revision)?)
+                        .with_meeting(Some(meeting)),
+                )
             }
             Change::Message(room_id, message) => {
                 let revision = next.next_revision(&room_id);
@@ -1095,11 +1116,24 @@ impl Store {
         owner: &str,
         ai: woom_ai::Selection,
     ) -> Result<Room, StoreError> {
+        self.create_room_with_settings(owner, ai, String::new(), String::new())
+            .await
+    }
+
+    pub async fn create_room_with_settings(
+        &self,
+        owner: &str,
+        ai: woom_ai::Selection,
+        topic: String,
+        password: String,
+    ) -> Result<Room, StoreError> {
         for _ in 0..ROOM_ID_ATTEMPTS {
             let room = Room {
                 ai: ai.clone(),
                 room_id: helper::add_split_symbol(&helper::gen_number_secret(9)),
                 owner: owner.to_string(),
+                topic: topic.clone(),
+                password: password.clone(),
                 created_at: now_secs(),
                 ..Room::default()
             };
@@ -1117,6 +1151,16 @@ impl Store {
 
     pub async fn room_state(&self, room_id: &str) -> Option<RoomState> {
         self.inner.read().await.room_state_at(room_id, now_secs())
+    }
+
+    pub async fn meeting_room_id(&self, meeting_no: &str) -> Option<String> {
+        self.inner
+            .read()
+            .await
+            .data
+            .meetings
+            .get(meeting_no)
+            .map(|meeting| meeting.room_id.clone())
     }
 
     pub async fn snapshot(&self, room_id: &str) -> Result<Snapshot, StoreError> {
@@ -1219,6 +1263,46 @@ impl Store {
         name: Option<String>,
         password: Option<&str>,
     ) -> Result<Command<JoinResult>, StoreError> {
+        self.join_mode(room_id, user_id, name, password, JoinMode::Current)
+            .await
+    }
+
+    pub async fn start_meeting(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        name: Option<String>,
+    ) -> Result<Command<JoinResult>, StoreError> {
+        self.join_mode(room_id, user_id, name, None, JoinMode::New)
+            .await
+    }
+
+    pub async fn join_instance(
+        &self,
+        room_id: &str,
+        meeting_no: &str,
+        user_id: &str,
+        name: Option<String>,
+        password: Option<&str>,
+    ) -> Result<Command<JoinResult>, StoreError> {
+        self.join_mode(
+            room_id,
+            user_id,
+            name,
+            password,
+            JoinMode::Existing(meeting_no.to_string()),
+        )
+        .await
+    }
+
+    async fn join_mode(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        name: Option<String>,
+        password: Option<&str>,
+        mode: JoinMode,
+    ) -> Result<Command<JoinResult>, StoreError> {
         self.persistent_command(|inner| {
             let room = inner
                 .data
@@ -1226,6 +1310,16 @@ impl Store {
                 .get(room_id)
                 .cloned()
                 .ok_or(StoreError::NotFound)?;
+            let current = inner.data.current.get(room_id).cloned();
+            match &mode {
+                JoinMode::New if current.is_some() => {
+                    return Err(StoreError::Conflict("meeting already active"));
+                }
+                JoinMode::Existing(expected) if current.as_deref() != Some(expected) => {
+                    return Err(StoreError::NoMeeting);
+                }
+                _ => {}
+            }
             let already_active = inner.active_in_room(room_id, user_id);
             let is_owner = room.owner == user_id;
             if !already_active
@@ -1237,8 +1331,9 @@ impl Store {
             }
 
             let now = now_secs();
-            let meeting_no = match inner.data.current.get(room_id) {
-                Some(meeting_no) => meeting_no.clone(),
+            let mut started = None;
+            let meeting_no = match current {
+                Some(meeting_no) => meeting_no,
                 None => {
                     let meeting_no = uuid::Uuid::new_v4().to_string();
                     let meeting = Meeting {
@@ -1252,7 +1347,7 @@ impl Store {
                         meeting_no: meeting_no.clone(),
                         room_id: room_id.to_string(),
                         started_at: now,
-                        ended_at: None,
+                        duration_secs: None,
                         max_concurrent: 0,
                         asr_keywords: Vec::new(),
                         generated_asr_keywords: Vec::new(),
@@ -1260,6 +1355,7 @@ impl Store {
                         audio_recording_at: None,
                         minutes_recording_at: None,
                     };
+                    started = Some(MeetingLifecycle::started(&meeting));
                     inner
                         .data
                         .current
@@ -1318,7 +1414,11 @@ impl Store {
                 role,
                 name,
             };
-            Ok((result, Change::Snapshot(room_id.to_string())))
+            let change = started.map_or_else(
+                || Change::Snapshot(room_id.to_string()),
+                |meeting| Change::MeetingSnapshot(room_id.to_string(), meeting),
+            );
+            Ok((result, change))
         })
         .await
     }
@@ -1462,9 +1562,16 @@ impl Store {
                                 .iter()
                                 .any(|participant| participant.leave_at.is_none())
                         });
-                if !has_active {
-                    inner.end_meeting(room_id, &meeting_no, now);
-                }
+                let meeting = if has_active {
+                    None
+                } else {
+                    inner.end_meeting(room_id, &meeting_no, now)
+                };
+                let change = meeting.map_or_else(
+                    || Change::Snapshot(room_id.to_string()),
+                    |meeting| Change::MeetingSnapshot(room_id.to_string(), meeting),
+                );
+                return Ok(((), change));
             }
             Ok(((), Change::Snapshot(room_id.to_string())))
         })
@@ -1480,8 +1587,34 @@ impl Store {
             let Some(meeting_no) = inner.data.current.get(room_id).cloned() else {
                 return Ok(((), Change::None));
             };
-            inner.end_meeting(room_id, &meeting_no, now_secs());
-            Ok(((), Change::Snapshot(room_id.to_string())))
+            let meeting = inner.end_meeting(room_id, &meeting_no, now_secs());
+            let change = meeting.map_or_else(
+                || Change::Snapshot(room_id.to_string()),
+                |meeting| Change::MeetingSnapshot(room_id.to_string(), meeting),
+            );
+            Ok(((), change))
+        })
+        .await
+    }
+
+    pub async fn end_instance(&self, meeting_no: &str) -> Result<Command<()>, StoreError> {
+        self.persistent_command(|inner| {
+            let Some(meeting) = inner.data.meetings.get(meeting_no) else {
+                return Err(StoreError::NotFound);
+            };
+            if meeting.duration_secs.is_some() {
+                return Ok(((), Change::None));
+            }
+            let room_id = meeting.room_id.clone();
+            if inner.data.current.get(&room_id).map(String::as_str) != Some(meeting_no) {
+                return Err(StoreError::NoMeeting);
+            }
+            let meeting = inner.end_meeting(&room_id, meeting_no, now_secs());
+            let change = meeting.map_or_else(
+                || Change::Snapshot(room_id.clone()),
+                |meeting| Change::MeetingSnapshot(room_id.clone(), meeting),
+            );
+            Ok(((), change))
         })
         .await
     }
@@ -1546,10 +1679,16 @@ impl Store {
                         .iter()
                         .any(|participant| participant.leave_at.is_none())
                 });
-            if !has_active {
-                inner.end_meeting(room_id, &meeting_no, now);
-            }
-            Ok(((), Change::Snapshot(room_id.to_string())))
+            let meeting = if has_active {
+                None
+            } else {
+                inner.end_meeting(room_id, &meeting_no, now)
+            };
+            let change = meeting.map_or_else(
+                || Change::Snapshot(room_id.to_string()),
+                |meeting| Change::MeetingSnapshot(room_id.to_string(), meeting),
+            );
+            Ok(((), change))
         })
         .await
     }
@@ -1598,6 +1737,54 @@ impl Store {
             }
             room.mute_all_at = now_millis();
             Ok(((), Change::Snapshot(room_id.to_string())))
+        })
+        .await
+    }
+
+    pub async fn heartbeat(
+        &self,
+        room_id: &str,
+        meeting_no: &str,
+        user_id: &str,
+        stream_id: &str,
+    ) -> Result<Command<()>, StoreError> {
+        self.persistent_command(|inner| {
+            if inner.data.current.get(room_id).map(String::as_str) != Some(meeting_no) {
+                return Err(StoreError::NoMeeting);
+            }
+            let owns_stream = inner
+                .active_participant(meeting_no, user_id)
+                .is_some_and(|participant| participant.streams.iter().any(|id| id == stream_id));
+            if !owns_stream {
+                return Err(StoreError::NotParticipant);
+            }
+            let now = now_secs();
+            inner
+                .last_seen
+                .insert((meeting_no.to_string(), user_id.to_string()), now);
+            inner
+                .stream_last_seen
+                .insert((meeting_no.to_string(), stream_id.to_string()), now);
+            let mut connected = false;
+            if let Some(presence) = inner
+                .presence
+                .get_mut(meeting_no)
+                .and_then(|entries| entries.get_mut(stream_id))
+            {
+                presence.updated_at = now;
+                if presence.value.state != "connected" {
+                    presence.value.state = "connected".into();
+                    connected = true;
+                }
+            }
+            Ok((
+                (),
+                if connected {
+                    Change::Snapshot(room_id.to_string())
+                } else {
+                    Change::Runtime
+                },
+            ))
         })
         .await
     }
@@ -2425,7 +2612,7 @@ impl Store {
                     && open.kind == entry.kind
                     && open.minutes == entry.minutes
                     && open.transcription_only == entry.transcription_only
-                    && open.ended_at.is_none()
+                    && open.duration_secs.is_none()
             });
             if !already_open {
                 entries.push(entry);
@@ -2442,15 +2629,15 @@ impl Store {
         &self,
         meeting_no: &str,
         stream_id: &str,
-        ended_at: i64,
+        finished_at: i64,
     ) -> Result<(), StoreError> {
         self.persistent_command(|inner| {
             if let Some(entries) = inner.data.recordings.get_mut(meeting_no) {
                 for entry in entries
                     .iter_mut()
-                    .filter(|entry| entry.stream_id == stream_id && entry.ended_at.is_none())
+                    .filter(|entry| entry.stream_id == stream_id && entry.duration_secs.is_none())
                 {
-                    entry.ended_at = Some(ended_at);
+                    entry.duration_secs = Some(finished_at.saturating_sub(entry.started_at).max(0));
                 }
             }
             Ok(((), Change::Persist))
@@ -2526,6 +2713,7 @@ impl Store {
         self.postgres_command(|next| {
             let current = next.data.current.clone();
             let mut changed_rooms = Vec::new();
+            let mut lifecycles = HashMap::new();
             for (room_id, meeting_no) in current {
                 let mut changed = false;
                 if let Some(entries) = next.presence.get_mut(&meeting_no) {
@@ -2608,7 +2796,9 @@ impl Store {
                                 .any(|participant| participant.leave_at.is_none())
                         });
                 if !has_active {
-                    next.end_meeting(&room_id, &meeting_no, now);
+                    if let Some(meeting) = next.end_meeting(&room_id, &meeting_no, now) {
+                        lifecycles.insert(room_id.clone(), meeting);
+                    }
                     changed = true;
                 }
                 if changed {
@@ -2618,10 +2808,10 @@ impl Store {
             let mut events = Vec::with_capacity(changed_rooms.len());
             for room_id in changed_rooms {
                 let revision = next.next_revision(&room_id);
-                events.push(RoomEvent::snapshot(
-                    &room_id,
-                    next.snapshot_at(&room_id, revision)?,
-                ));
+                events.push(
+                    RoomEvent::snapshot(&room_id, next.snapshot_at(&room_id, revision)?)
+                        .with_meeting(lifecycles.remove(&room_id)),
+                );
             }
             let changed = !events.is_empty();
             Ok((events.clone(), events, changed))
@@ -2644,6 +2834,7 @@ impl Store {
         let mut next = guard.clone();
         let current = next.data.current.clone();
         let mut changed_rooms = Vec::new();
+        let mut lifecycles = HashMap::new();
         let mut persistent = false;
 
         for (room_id, meeting_no) in current {
@@ -2731,7 +2922,9 @@ impl Store {
                         .any(|participant| participant.leave_at.is_none())
                 });
             if !has_active {
-                next.end_meeting(&room_id, &meeting_no, now);
+                if let Some(meeting) = next.end_meeting(&room_id, &meeting_no, now) {
+                    lifecycles.insert(room_id.clone(), meeting);
+                }
                 persistent = true;
                 changed = true;
             }
@@ -2746,10 +2939,10 @@ impl Store {
         let mut events = Vec::with_capacity(changed_rooms.len());
         for room_id in changed_rooms {
             let revision = next.next_revision(&room_id);
-            events.push(RoomEvent::snapshot(
-                &room_id,
-                next.snapshot_at(&room_id, revision)?,
-            ));
+            events.push(
+                RoomEvent::snapshot(&room_id, next.snapshot_at(&room_id, revision)?)
+                    .with_meeting(lifecycles.remove(&room_id)),
+            );
         }
         if persistent {
             self.persist(next.data.clone()).await?;
@@ -2973,6 +3166,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn meeting_lifecycles_include_durations_for_leave_kick_and_timeout() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        let started = store
+            .join(&room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .event
+            .unwrap()
+            .meeting
+            .unwrap();
+        assert_eq!(started.kind, crate::events::MeetingLifecycleKind::Started);
+        assert!(started.duration_secs.is_none());
+
+        let ended = store
+            .leave(&room_id, "owner", None)
+            .await
+            .unwrap()
+            .event
+            .unwrap()
+            .meeting
+            .unwrap();
+        assert_eq!(ended.kind, crate::events::MeetingLifecycleKind::Ended);
+        let duration = ended.duration_secs.unwrap();
+        assert!(duration >= 0);
+        assert_eq!(
+            store
+                .record_by_meeting_no(&ended.meeting_id)
+                .await
+                .unwrap()
+                .duration_secs,
+            duration
+        );
+
+        store.join(&room_id, "owner", None, None).await.unwrap();
+        store.join(&room_id, "guest", None, None).await.unwrap();
+        store.leave(&room_id, "owner", None).await.unwrap();
+        let kicked = store
+            .kick(&room_id, "owner", "guest")
+            .await
+            .unwrap()
+            .event
+            .unwrap()
+            .meeting
+            .unwrap();
+        assert_eq!(kicked.kind, crate::events::MeetingLifecycleKind::Ended);
+        assert!(kicked.duration_secs.is_some());
+
+        store.join(&room_id, "owner", None, None).await.unwrap();
+        let events = store.sweep(now_secs() + 3601, 45, 3600).await.unwrap();
+        let timed_out = events
+            .into_iter()
+            .find_map(|event| event.meeting)
+            .expect("timeout should end the meeting");
+        assert_eq!(timed_out.kind, crate::events::MeetingLifecycleKind::Ended);
+        assert!(timed_out.duration_secs.is_some());
+    }
+
+    #[tokio::test]
     async fn field_updates_and_mute_do_not_overwrite_each_other() {
         let store = Arc::new(Store::memory());
         let room_id = room_with_owner(&store).await;
@@ -3059,8 +3311,8 @@ mod tests {
             let mut ended = 0;
             for (meeting_no, meeting) in &inner.data.meetings {
                 let is_current = inner.data.current.get(&room_id) == Some(meeting_no);
-                assert_eq!(is_current, meeting.ended_at.is_none());
-                if meeting.ended_at.is_some() {
+                assert_eq!(is_current, meeting.duration_secs.is_none());
+                if meeting.duration_secs.is_some() {
                     ended += 1;
                     assert!(inner.data.participants[meeting_no]
                         .iter()
@@ -3207,7 +3459,7 @@ mod tests {
                 "meetingNo": "meeting-1",
                 "roomId": "123-456-789",
                 "startedAt": 1,
-                "endedAt": 2,
+                "durationSecs": 1,
                 "maxConcurrent": 1,
                 "participants": [{
                     "userId": "owner",
@@ -3272,7 +3524,7 @@ mod tests {
                 "meetingNo": "meeting-1",
                 "roomId": "123-456-789",
                 "startedAt": 1,
-                "endedAt": 2,
+                "durationSecs": 1,
                 "maxConcurrent": 1,
                 "participants": [{
                     "userId": "owner",
@@ -3577,7 +3829,7 @@ mod tests {
             name: "owner".to_string(),
             record_dir: format!("{stream}/1762842203"),
             started_at: 1,
-            ended_at: None,
+            duration_secs: None,
         };
         store
             .add_recording_entry(&meeting_no, entry("s1"))
@@ -3605,7 +3857,7 @@ mod tests {
             .meeting_recordings(&meeting_no)
             .await
             .iter()
-            .all(|entry| entry.ended_at.is_some()));
+            .all(|entry| entry.duration_secs.is_some()));
         assert!(store
             .snapshot(&room_id)
             .await
@@ -3621,7 +3873,7 @@ mod tests {
         assert!(record
             .recordings
             .iter()
-            .all(|entry| entry.ended_at.is_some()));
+            .all(|entry| entry.duration_secs.is_some()));
         drop(store);
 
         let reopened = Store::open(&path).await.unwrap();
@@ -3826,7 +4078,7 @@ mod tests {
                     "meetingNo": "m1",
                     "roomId": "123-456-789",
                     "startedAt": 1,
-                    "endedAt": null,
+                    "durationSecs": null,
                     "maxConcurrent": 1
                 }
             },

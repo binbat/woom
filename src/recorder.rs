@@ -132,7 +132,7 @@ async fn start_stream(
         name: name.to_string(),
         record_dir: body.record_dir,
         started_at: now_secs(),
-        ended_at: None,
+        duration_secs: None,
     };
     if let Err(error) = state
         .store
@@ -227,7 +227,7 @@ async fn start_for_session_with_lease(
         .meeting_recordings(&meeting_no)
         .await
         .into_iter()
-        .filter(|entry| entry.stream_id == session.stream_id && entry.ended_at.is_none())
+        .filter(|entry| entry.stream_id == session.stream_id && entry.duration_secs.is_none())
         .collect();
     if open
         .first()
@@ -418,7 +418,7 @@ async fn sync_meeting_with_lease(
             .collect()
     };
     for entry in state.store.meeting_recordings(meeting_no).await {
-        if entry.ended_at.is_none()
+        if entry.duration_secs.is_none()
             && !sessions
                 .iter()
                 .any(|session| session.stream_id == entry.stream_id)

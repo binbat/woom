@@ -7,6 +7,7 @@ level = "info"
 
 [api]
 listen = "0.0.0.0:4000"
+# Required by OIDC and the Agent API. Use the externally reachable API origin.
 public_url = ""
 instance_id = ""
 
@@ -23,6 +24,8 @@ token = ""
 [auth]
 # Required for woom-api, woom-worker and woom. Generate with openssl rand -hex 32.
 secret = ""
+# Optional Agent meeting API and SSE. Requires at least 32 bytes and api.public_url.
+agent_token = ""
 # Required only for caption ingestion and woom-caption-worker.
 caption_token = ""
 log_read_token = ""

@@ -56,7 +56,9 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   Empty/`null` clears optional values, and unknown/conflicting paths fail.
   Legacy environment variables are intentionally not read.
 - `database.url` is required. `auth.secret` and `ai.token` must be at least 32
-  bytes for services that use them. `api.listen`, `worker.listen` and
+  bytes for services that use them. The optional Agent meeting API requires
+  `auth.agent_token` (also at least 32 bytes) and `api.public_url`.
+  `api.listen`, `worker.listen` and
   `ai.listen` are socket addresses; `ai.url` is the client endpoint.
   `caption.woom_url` defaults to the local API listener.
 - `src/config.rs` validates and converts shared configuration into the API/worker
@@ -75,10 +77,16 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   shared `woom-schema-v2` PostgreSQL advisory lock so fresh replicas can start
   concurrently. This serializes aggregate writes across replicas; do not
   reintroduce file-backed or process-authoritative state.
+- Meeting, archived-record and recording timelines persist `startedAt` plus
+  `durationSecs`. A null duration means the meeting or recording is still
+  active; archived records always have a duration.
 - `woom_outbox` is written in the same transaction as business state and the
-  per-room monotonically increasing revision. `src/outbox.rs` replays new
-  events on each API replica for local SSE subscribers. Cable delivery is
-  leased per room. Clients deduplicate by revision and recover with snapshots.
+  per-room monotonically increasing revision. Meeting snapshots can carry
+  lifecycle metadata for Agent SSE at `/api/rooms/{roomId}/events` and
+  `/api/meetings/events`; their SSE IDs use the global outbox sequence and
+  support `Last-Event-ID` replay. `src/outbox.rs` replays new events on each API
+  replica for local SSE subscribers. Cable delivery is leased per room. WebApp
+  clients deduplicate by room revision and recover with snapshots.
 - Media sessions, failed revocations, presence, translation preferences and
   room-node assignments are shared through the Store. `/session/*` therefore
   works across API replicas and recording reconciliation survives restarts.
