@@ -11,7 +11,7 @@ import Player from './player.vue'
 
 const props = defineProps<{
   pinned?: boolean
-  showScreen?: boolean
+  presentationOnly?: boolean
   streamId: string
   userStatus: Stream
   width: string
@@ -28,10 +28,7 @@ const emit = defineEmits<{
 const whep = useWhepClient(props.streamId)
 const tilePlaybackElement = shallowRef<HTMLVideoElement>()
 const tileVideoVisible = computed(
-  () =>
-    props.videoEnabled &&
-    props.userStatus.video &&
-    (!props.userStatus.screen || props.showScreen)
+  () => !props.presentationOnly && props.videoEnabled && props.userStatus.video
 )
 const playbackElement = computed(
   () =>
@@ -121,7 +118,8 @@ watch(
 </script>
 
 <template>
-  <div class="relative flex flex-col" data-testid="video-tile" :data-stream-id="streamId">
+  <span v-if="presentationOnly" class="hidden" data-testid="presentation-source" :data-stream-id="streamId" />
+  <div v-else class="relative flex flex-col" data-testid="video-tile" :data-stream-id="streamId">
     <Player :stream="whep.stream" :muted="false" :width="width" :audio="userStatus.audio" :video="tileVideoVisible" :self="false" :name="userStatus.name" :avatar="userStatus.avatar" :show-avatar-name="videoEnabled" :disabled-tip="!videoEnabled && userStatus.video ? t('audio_only') : undefined" @playback-element="tilePlaybackElement = $event" />
     <Pin :pinned="pinned" :name="userStatus.name" @toggle="emit('togglePin')" />
     <Detail :stream-id="streamId" :conn-status="whep.connStatus" :user-status="userStatus" :restart="whep.restart" />

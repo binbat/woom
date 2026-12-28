@@ -15,8 +15,8 @@ use crate::helper;
 #[cfg(test)]
 use crate::model::RecordingKind;
 use crate::model::{
-    Caption, CaptionRoom, CaptionSpeaker, MediaSession, Meeting, Message, Participant, Presence,
-    Record, RecordingInfo, RecordingMode, Role, Room,
+    is_screen_stream, screen_stream_id, Caption, CaptionRoom, CaptionSpeaker, MediaSession,
+    Meeting, Message, Participant, Presence, Record, RecordingInfo, RecordingMode, Role, Room,
 };
 
 pub const PRESENCE_TTL_SECS: u64 = 45;
@@ -497,6 +497,12 @@ pub struct JoinResult {
     pub stream_id: String,
     pub role: Role,
     pub name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ScreenStreamResult {
+    pub meeting_no: String,
+    pub stream_id: String,
 }
 
 /// A generated artifact cached on an archived `Record`.
@@ -1313,6 +1319,69 @@ impl Store {
                 name,
             };
             Ok((result, Change::Snapshot(room_id.to_string())))
+        })
+        .await
+    }
+
+    pub async fn register_screen(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        primary_stream_id: &str,
+    ) -> Result<Command<ScreenStreamResult>, StoreError> {
+        self.persistent_command(|inner| {
+            let room = inner
+                .data
+                .rooms
+                .get(room_id)
+                .cloned()
+                .ok_or(StoreError::NotFound)?;
+            if !room.presenter.is_empty() && room.presenter != user_id && room.owner != user_id {
+                return Err(StoreError::Forbidden);
+            }
+            if is_screen_stream(primary_stream_id) {
+                return Err(StoreError::Invalid(
+                    "a screen stream cannot own another screen stream",
+                ));
+            }
+            let meeting_no = inner
+                .data
+                .current
+                .get(room_id)
+                .cloned()
+                .ok_or(StoreError::NoMeeting)?;
+            let stream_id = screen_stream_id(primary_stream_id);
+            let participants = inner
+                .data
+                .participants
+                .get_mut(&meeting_no)
+                .ok_or(StoreError::NoMeeting)?;
+            let participant = participants
+                .iter_mut()
+                .find(|participant| {
+                    participant.user_id == user_id && participant.leave_at.is_none()
+                })
+                .ok_or(StoreError::NotParticipant)?;
+            if !participant.streams.iter().any(|id| id == primary_stream_id) {
+                return Err(StoreError::NotParticipant);
+            }
+            if !participant.streams.iter().any(|id| id == &stream_id) {
+                participant.streams.push(stream_id.clone());
+            }
+            let now = now_secs();
+            inner
+                .last_seen
+                .insert((meeting_no.clone(), user_id.to_string()), now);
+            inner
+                .stream_last_seen
+                .insert((meeting_no.clone(), stream_id.clone()), now);
+            Ok((
+                ScreenStreamResult {
+                    meeting_no,
+                    stream_id,
+                },
+                Change::Snapshot(room_id.to_string()),
+            ))
         })
         .await
     }

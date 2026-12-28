@@ -1,7 +1,7 @@
 //! Live777 recorder integration. WOOM drives retained audio/video recording
 //! and temporary minutes audio per meeting by starting/stopping Live777's recorder
-//! for every publishing participant. Live777 `auto_streams` is not used because
-//! WOOM stream ids are per-user UUIDs that map to rooms only through WOOM state.
+//! for every publishing stream. Live777 `auto_streams` is not used because
+//! WOOM participant and derived screen ids map to rooms only through WOOM state.
 //!
 //! Stop signals follow media-session revocation: API hooks enqueue stops for
 //! revoked WHIP sessions (leave, kick, meeting end, sweep). Leased workers
@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::api::AppState;
 use crate::execution::Lease;
-use crate::model::{RecordingInfo, RecordingKind};
+use crate::model::{is_screen_stream, RecordingInfo, RecordingKind};
 use crate::proxy::MediaSession;
 use crate::store::now_secs;
 
@@ -81,11 +81,12 @@ async fn start_stream(
     selection: (RecordingKind, bool, bool),
 ) -> Option<RecordingInfo> {
     let (kind, minutes, transcription_only) = selection;
+    let record_audio = kind == RecordingKind::Audio || !is_screen_stream(stream_id);
     // Live777 derives its index id from this numeric directory. Keep it unique
     // across rapid mode changes so deleting one segment cannot affect another.
     let request = serde_json::json!({
         "base_dir": format!("{stream_id}/{}", next_record_id()),
-        "audio": true,
+        "audio": record_audio,
         "video": kind == RecordingKind::Video,
     });
     let response = match live777(state, Method::POST, &format!("/api/record/{stream_id}"))
@@ -117,7 +118,7 @@ async fn start_stream(
         tracing::warn!("Live777 record start for {stream_id} returned no record_dir");
         return None;
     }
-    if !body.audio || body.video != (kind == RecordingKind::Video) {
+    if body.audio != record_audio || body.video != (kind == RecordingKind::Video) {
         tracing::warn!("Live777 accepted a different recording track selection");
         stop_stream(state, stream_id).await;
         return None;
@@ -208,8 +209,11 @@ async fn start_for_session_with_lease(
         return;
     }
     let minutes = meeting.minutes_recording_at.is_some();
+    let screen = is_screen_stream(&session.stream_id);
     let desired = if meeting.recording_at.is_some() {
-        Some((RecordingKind::Video, minutes, false))
+        Some((RecordingKind::Video, minutes && !screen, false))
+    } else if screen {
+        None
     } else if meeting.audio_recording_at.is_some() {
         Some((RecordingKind::Audio, minutes, false))
     } else if minutes {

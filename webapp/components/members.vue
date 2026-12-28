@@ -39,7 +39,7 @@ const presenceOf = (p: Participant): Partial<Stream> | undefined => {
   if (!entries.length) return undefined
   return {
     audio: entries.some(([, s]) => s.audio),
-    video: entries.some(([, s]) => s.video),
+    video: entries.some(([, s]) => s.video && !s.screen),
     screen: entries.some(([, s]) => s.screen),
     avatar: entries.find(([, s]) => s.avatar)?.[1].avatar,
   }

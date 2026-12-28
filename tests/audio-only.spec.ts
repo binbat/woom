@@ -154,7 +154,7 @@ test('defaults excess remote video to audio and allows opt-in and presentation',
     await expectVideoPlaying(
       host.getByTestId('presentation-player').getByTestId('video-remote')
     )
-    await expectOffer(audioOnlyId, true)
+    await expectOffer(audioOnlyId, false)
 
     await share.click()
     await expect(share).toHaveAttribute('data-active', 'false')

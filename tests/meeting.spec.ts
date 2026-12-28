@@ -220,7 +220,7 @@ test.describe('single user meeting', () => {
     await expect(micTest).toHaveCount(0)
   })
 
-  test('mirrors local camera previews but not screen sharing', async ({
+  test('keeps the camera mirrored alongside unmirrored screen sharing', async ({
     page,
   }) => {
     await mockDisplayMedia(page)
@@ -237,7 +237,8 @@ test.describe('single user meeting', () => {
     const toggle = page.getByTestId('toggle-screen')
     await toggle.click()
     await expect(toggle).toHaveAttribute('data-active', 'true')
-    await expect(selfVideo).toHaveCSS('transform', 'none')
+    await expect(selfVideo).toHaveCSS('transform', mirrored)
+    await expectVideoPlaying(selfVideo)
     const presentation = page
       .getByTestId('presentation-player')
       .getByTestId('video-remote')
@@ -247,6 +248,7 @@ test.describe('single user meeting', () => {
     await toggle.click()
     await expect(toggle).toHaveAttribute('data-active', 'false')
     await expect(selfVideo).toHaveCSS('transform', mirrored)
+    await expectVideoPlaying(selfVideo)
   })
 
   test('join existing meeting by id', async ({ page }) => {

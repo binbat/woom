@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import copy from 'copy-to-clipboard'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Device, deviceNone, deviceScreen } from '../lib/device'
+import { Device, deviceNone } from '../lib/device'
 import { errorText, t } from '../lib/i18n'
 import { getStorageUserId } from '../lib/storage'
 import { isMobile, isScreenShareSupported } from '../lib/util'
@@ -28,6 +28,7 @@ import SvgSetting from './svg/setting.vue'
 import SvgSpeaker from './svg/speaker.vue'
 import SvgSwitchCamera from './svg/switch-camera.vue'
 import SvgVideo from './svg/video.vue'
+import useScreenShareClient from './use/screenShare'
 import useWhipClient from './use/whip'
 
 const props = defineProps<{
@@ -114,6 +115,7 @@ watch(deviceError, value => {
 })
 
 const whip = useWhipClient(props.streamId)
+const screenShare = useScreenShareClient(props.streamId)
 const virtualBackgroundEnabled = computed(
   () => whip.value.virtualBackgroundEnabled
 )
@@ -340,10 +342,18 @@ const screenResolutions = [
 ] as const
 
 watch(
-  [() => roomInfo.value.presenter, () => whip.value.userStatus.screen],
-  ([presenter]) => {
-    if (presenter && presenter !== localUserId) {
-      void whip.value.revokeScreenSharing()
+  [
+    () => roomInfo.value.presenter,
+    () => screenShare.value.starting,
+    () => screenShare.value.registered,
+  ],
+  ([presenter, starting, registered]) => {
+    if (
+      presenter &&
+      presenter !== localUserId &&
+      (starting || registered || screenShare.value.userStatus.screen)
+    ) {
+      void screenShare.value.stop()
     }
   },
   { immediate: true }
@@ -353,12 +363,12 @@ const toggleEnableScreen = async () => {
   loadingScreen.value = true
   deviceError.value = ''
   try {
-    if (whip.value.userStatus.screen) {
-      await whip.value.stopScreenSharing()
+    if (screenShare.value.userStatus.screen) {
+      await screenShare.value.stop()
     } else {
       const height = Number.parseInt(setting.screenShareResolution, 10)
       const constraints = Number.isNaN(height) ? {} : { height }
-      await whip.value.setCurrentDeviceVideo(deviceScreen.deviceId, constraints)
+      await screenShare.value.setStream(meetingId.value, constraints)
     }
   } catch (e) {
     reportDeviceError(e)
@@ -369,9 +379,10 @@ const toggleEnableScreen = async () => {
 
 const canShareScreen = computed(
   () =>
-    !whip.value.videoUnavailable &&
-    (whip.value.userStatus.screen ||
-      (isScreenShareSupported &&
+    !props.prejoin &&
+    (screenShare.value.userStatus.screen ||
+      (!screenShare.value.videoUnavailable &&
+        isScreenShareSupported &&
         (!roomInfo.value.presenter ||
           roomInfo.value.presenter === localUserId)))
 )
@@ -380,8 +391,7 @@ const showCameraSwitch = computed(
   () =>
     isMobile &&
     !whip.value.videoUnavailable &&
-    whip.value.currentDeviceVideo !== deviceNone.deviceId &&
-    !whip.value.userStatus.screen
+    whip.value.currentDeviceVideo !== deviceNone.deviceId
 )
 const onSwitchCamera = async () => {
   loadingVideo.value = true
@@ -397,13 +407,13 @@ const onSwitchCamera = async () => {
 
 const onChangeScreenShareResolution = async (resolution: string) => {
   setting.screenShareResolution = resolution
-  if (!whip.value.userStatus.screen) return
+  if (!screenShare.value.userStatus.screen) return
   loadingScreen.value = true
   deviceError.value = ''
   try {
     const height = Number.parseInt(resolution, 10)
     const constraints = Number.isNaN(height) ? {} : { height }
-    await whip.value.setCurrentDeviceVideo(deviceScreen.deviceId, constraints)
+    await screenShare.value.updateStream(constraints)
   } catch (e) {
     reportDeviceError(e)
   } finally {
@@ -543,7 +553,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     </div>
 
     <div class="control-group" :class="{ hidden: compact }">
-      <button class="icon-btn" :aria-label="t(virtualBackgroundEnabled ? 'disable_virtual_background' : 'enable_virtual_background')" :data-tooltip="t(virtualBackgroundEnabled ? 'disable_virtual_background' : 'enable_virtual_background')" data-testid="toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video || whip.userStatus.screen" @click="onToggleBackground">
+      <button class="icon-btn" :aria-label="t(virtualBackgroundEnabled ? 'disable_virtual_background' : 'enable_virtual_background')" :data-tooltip="t(virtualBackgroundEnabled ? 'disable_virtual_background' : 'enable_virtual_background')" data-testid="toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video" @click="onToggleBackground">
         <Loading v-if="loadingBackground" />
         <SvgBackgroundCancel v-else-if="virtualBackgroundEnabled" />
         <SvgBackground v-else />
@@ -553,15 +563,15 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     <div v-if="!setting.screenShareButtonShowed" class="control-group" :class="{ hidden: compact }">
       <button
         class="icon-btn"
-        :aria-label="t(whip.userStatus.screen ? 'stop_sharing' : 'share_screen')"
-        :data-tooltip="t(whip.userStatus.screen ? 'stop_sharing' : 'share_screen')"
+        :aria-label="t(screenShare.userStatus.screen ? 'stop_sharing' : 'share_screen')"
+        :data-tooltip="t(screenShare.userStatus.screen ? 'stop_sharing' : 'share_screen')"
         data-testid="toggle-screen"
-        :data-active="whip.userStatus.screen ? 'true' : 'false'"
-        :disabled="loadingScreen || !canShareScreen"
+        :data-active="screenShare.userStatus.screen ? 'true' : 'false'"
+        :disabled="loadingScreen || screenShare.starting || !canShareScreen"
         @click="toggleEnableScreen()"
       >
         <Loading v-if="loadingScreen" />
-        <SvgPresentCancel v-else-if="whip.userStatus.screen" />
+        <SvgPresentCancel v-else-if="screenShare.userStatus.screen" />
         <SvgPresentToAll v-else />
       </button>
       <div class="relative grid place-items-center w-4 h-10" :class="{ hidden: compact }">
@@ -571,7 +581,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           :aria-label="t('select_screen_share_resolution')"
           :data-tooltip="t('select_screen_share_resolution')"
           data-testid="screen-resolution"
-          :disabled="loadingScreen || !canShareScreen"
+          :disabled="loadingScreen || screenShare.starting || !canShareScreen"
           @change="onChangeScreenShareResolution(selectValue($event))"
         >
           <option v-for="r in screenResolutions" :key="r.label" :value="r.value">{{ r.label === '1080p' ? r.label : t(r.label) }}</option>
@@ -614,18 +624,18 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           <SvgSwitchCamera />
           <span class="flex-1">{{ t('switch_camera') }}</span>
         </button>
-        <button class="meeting-menu-item" :aria-pressed="virtualBackgroundEnabled" data-testid="mobile-toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video || whip.userStatus.screen" @click="onToggleBackground">
+        <button class="meeting-menu-item" :aria-pressed="virtualBackgroundEnabled" data-testid="mobile-toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video" @click="onToggleBackground">
           <Loading v-if="loadingBackground" />
           <SvgBackgroundCancel v-else-if="virtualBackgroundEnabled" />
           <SvgBackground v-else />
           <span class="flex-1">{{ t('virtual_background') }}</span>
           <span class="text-xs text-muted">{{ virtualBackgroundEnabled ? t('on') : t('off') }}</span>
         </button>
-        <button v-if="!setting.screenShareButtonShowed && isScreenShareSupported" class="meeting-menu-item" data-testid="mobile-toggle-screen" :data-active="whip.userStatus.screen ? 'true' : 'false'" :disabled="loadingScreen || !canShareScreen" @click="toggleEnableScreen(); mobileActionsOpen = false">
+        <button v-if="!setting.screenShareButtonShowed && isScreenShareSupported" class="meeting-menu-item" data-testid="mobile-toggle-screen" :data-active="screenShare.userStatus.screen ? 'true' : 'false'" :disabled="loadingScreen || screenShare.starting || !canShareScreen" @click="toggleEnableScreen(); mobileActionsOpen = false">
           <Loading v-if="loadingScreen" />
-          <SvgPresentCancel v-else-if="whip.userStatus.screen" />
+          <SvgPresentCancel v-else-if="screenShare.userStatus.screen" />
           <SvgPresentToAll v-else />
-          <span class="flex-1">{{ whip.userStatus.screen ? t('stop_sharing') : t('share_screen') }}</span>
+          <span class="flex-1">{{ screenShare.userStatus.screen ? t('stop_sharing') : t('share_screen') }}</span>
         </button>
         <button class="meeting-menu-item" data-testid="mobile-settings-toggle" @click="mobileActionsOpen = false; isSetting = true">
           <SvgSetting />

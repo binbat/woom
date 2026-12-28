@@ -9,6 +9,7 @@ import {
   createMeeting,
   expectVideoPlaying,
   getApiToken,
+  getStreamId,
   joinMeetingFromWelcome,
   joinRoom,
   mockDisplayMedia,
@@ -895,7 +896,121 @@ test.describe('device and media lifecycle', () => {
     await expect(toggle).toBeEnabled()
   })
 
-  test('camera playback returns on both sides after repeated screen shares', async ({
+  test('camera and screen share keep independent states', async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000)
+    const aliceContext = await browser.newContext()
+    const bobContext = await browser.newContext()
+    const alice = await aliceContext.newPage()
+    const bob = await bobContext.newPage()
+    const publishPaths: string[] = []
+    alice.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (request.method() === 'POST' && path.startsWith('/whip/')) {
+        publishPaths.push(path)
+      }
+    })
+    try {
+      await mockDisplayMedia(alice)
+      const roomId = await createMeeting(alice)
+      await joinRoom(alice, 'Alice')
+      const primaryStreamId = await getStreamId(alice)
+      await joinMeetingFromWelcome(bob, roomId)
+      await joinRoom(bob, 'Bob')
+
+      const aliceCamera = alice
+        .getByTestId('video-grid')
+        .getByTestId('video-self')
+      const bobCamera = bob
+        .locator(
+          `[data-testid="video-tile"][data-stream-id="${primaryStreamId}"]`
+        )
+        .getByTestId('video-remote')
+      const cameraToggle = alice.getByTestId('toggle-video')
+      const screenToggle = alice.getByTestId('toggle-screen')
+      const alicePresentation = alice
+        .getByTestId('presentation-player')
+        .getByTestId('video-remote')
+      const bobPresentation = bob
+        .getByTestId('presentation-player')
+        .getByTestId('video-remote')
+      await Promise.all([
+        expectVideoPlaying(aliceCamera),
+        expectVideoPlaying(bobCamera),
+      ])
+
+      await cameraToggle.click()
+      await expect(cameraToggle).toHaveAttribute('data-active', 'false')
+      await expect(aliceCamera).toBeHidden()
+      await expect(bobCamera).toBeHidden()
+
+      await screenToggle.click()
+      await expect(screenToggle).toHaveAttribute('data-active', 'true')
+      await Promise.all([
+        expectVideoPlaying(alicePresentation),
+        expectVideoPlaying(bobPresentation),
+      ])
+      expect(publishPaths).toContain(`/whip/${primaryStreamId}`)
+      expect(publishPaths).toContain(`/whip/${primaryStreamId}-screen`)
+      await expect(cameraToggle).toHaveAttribute('data-active', 'false')
+      await expect(aliceCamera).toBeHidden()
+      await expect(bobCamera).toBeHidden()
+
+      await screenToggle.click()
+      await expect(screenToggle).toHaveAttribute('data-active', 'false')
+      await expect(alice.getByTestId('presentation-player')).toHaveCount(0)
+      await expect(bob.getByTestId('presentation-player')).toHaveCount(0)
+      await expect(cameraToggle).toHaveAttribute('data-active', 'false')
+      await expect(aliceCamera).toBeHidden()
+      await expect(bobCamera).toBeHidden()
+
+      await cameraToggle.click()
+      await expect(cameraToggle).toHaveAttribute('data-active', 'true')
+      await Promise.all([
+        expectVideoPlaying(aliceCamera),
+        expectVideoPlaying(bobCamera),
+      ])
+      await screenToggle.click()
+      await expect(screenToggle).toHaveAttribute('data-active', 'true')
+      await Promise.all([
+        expectVideoPlaying(alicePresentation),
+        expectVideoPlaying(bobPresentation),
+        expectVideoPlaying(aliceCamera),
+        expectVideoPlaying(bobCamera),
+      ])
+
+      await cameraToggle.click()
+      await expect(cameraToggle).toHaveAttribute('data-active', 'false')
+      await expect(aliceCamera).toBeHidden()
+      await expect(bobCamera).toBeHidden()
+      await Promise.all([
+        expectVideoPlaying(alicePresentation),
+        expectVideoPlaying(bobPresentation),
+      ])
+
+      await cameraToggle.click()
+      await expect(cameraToggle).toHaveAttribute('data-active', 'true')
+      await Promise.all([
+        expectVideoPlaying(alicePresentation),
+        expectVideoPlaying(bobPresentation),
+        expectVideoPlaying(aliceCamera),
+        expectVideoPlaying(bobCamera),
+      ])
+      await screenToggle.click()
+      await expect(screenToggle).toHaveAttribute('data-active', 'false')
+      await expect(cameraToggle).toHaveAttribute('data-active', 'true')
+      await Promise.all([
+        expectVideoPlaying(aliceCamera),
+        expectVideoPlaying(bobCamera),
+      ])
+    } finally {
+      await aliceContext.close()
+      await bobContext.close()
+    }
+  })
+
+  test('camera playback continues on both sides during repeated screen shares', async ({
     browser,
   }) => {
     const aliceContext = await browser.newContext()
@@ -967,6 +1082,8 @@ test.describe('device and media lifecycle', () => {
             bobPresentation.getByTestId('video-remote'),
             screenRatio
           ),
+          expectSourcePlaying(aliceCamera, cameraRatio),
+          expectSourcePlaying(bobCamera, cameraRatio),
         ])
 
         await toggle.click()

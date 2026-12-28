@@ -161,8 +161,125 @@ async fn join(
         .to_string()
 }
 
+async fn join_screen(
+    client: &reqwest::Client,
+    server: &TestServer,
+    room_id: &str,
+    user: &TestUser,
+    stream_id: &str,
+) -> String {
+    let response = bearer(
+        client.post(format!("{}/room/{room_id}/screen", server.origin)),
+        user,
+    )
+    .json(&json!({ "streamId": stream_id }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), ReqwestStatus::OK);
+    response.json::<Value>().await.unwrap()["streamId"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
 async fn response_text(response: reqwest::Response) -> String {
     response.text().await.unwrap()
+}
+
+#[tokio::test]
+async fn screen_stream_registration_is_scoped_idempotent_and_leaves_primary_active() {
+    let (server, state) = spawn_app("http://127.0.0.1:9").await;
+    let client = reqwest::Client::new();
+    let owner = new_user(&client, &server).await;
+    let guest = new_user(&client, &server).await;
+    let room_id = new_room(&client, &server, &owner).await;
+    let owner_stream = join(&client, &server, &room_id, &owner).await;
+    let guest_stream = join(&client, &server, &room_id, &guest).await;
+
+    let foreign = bearer(
+        client.post(format!("{}/room/{room_id}/screen", server.origin)),
+        &guest,
+    )
+    .json(&json!({ "streamId": owner_stream }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(foreign.status(), ReqwestStatus::FORBIDDEN);
+
+    let screen_stream = join_screen(&client, &server, &room_id, &guest, &guest_stream).await;
+    assert_eq!(screen_stream, format!("{guest_stream}-screen"));
+    assert_eq!(
+        join_screen(&client, &server, &room_id, &guest, &guest_stream).await,
+        screen_stream
+    );
+    let snapshot = state.store.snapshot(&room_id).await.unwrap();
+    let participant = snapshot
+        .participants
+        .iter()
+        .find(|participant| participant.user_id == guest.stream_id)
+        .unwrap();
+    assert_eq!(
+        participant.streams,
+        vec![guest_stream.clone(), screen_stream.clone()]
+    );
+
+    let presence = bearer(
+        client.patch(format!("{}/room/{room_id}/presence", server.origin)),
+        &guest,
+    )
+    .json(&json!({
+        "streamId": screen_stream,
+        "name": "Guest",
+        "state": "connected",
+        "audio": false,
+        "video": true,
+        "screen": true
+    }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(presence.status(), ReqwestStatus::NO_CONTENT);
+
+    let left_screen = bearer(
+        client.post(format!("{}/room/{room_id}/leave", server.origin)),
+        &guest,
+    )
+    .json(&json!({ "streamId": screen_stream }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(left_screen.status(), ReqwestStatus::NO_CONTENT);
+    let snapshot = state.store.snapshot(&room_id).await.unwrap();
+    assert!(snapshot.meeting_no.is_some());
+    assert!(!snapshot.streams.contains_key(&screen_stream));
+    let participant = snapshot
+        .participants
+        .iter()
+        .find(|participant| participant.user_id == guest.stream_id)
+        .unwrap();
+    assert_eq!(participant.leave_at, None);
+    assert_eq!(participant.streams, vec![guest_stream.clone()]);
+
+    let appointed = bearer(
+        client.patch(format!("{}/room/{room_id}", server.origin)),
+        &owner,
+    )
+    .json(&json!({ "presenter": owner.stream_id }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(appointed.status(), ReqwestStatus::OK);
+    let revoked = bearer(
+        client.post(format!("{}/room/{room_id}/screen", server.origin)),
+        &guest,
+    )
+    .json(&json!({ "streamId": guest_stream }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(revoked.status(), ReqwestStatus::FORBIDDEN);
+    join_screen(&client, &server, &room_id, &owner, &owner_stream).await;
 }
 
 #[tokio::test]

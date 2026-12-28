@@ -190,6 +190,7 @@ pub fn router(state: AppState) -> Router {
         .route("/room/", post(create_room))
         .route("/room/{roomId}", get(show_room).patch(update_room))
         .route("/room/{roomId}/join", post(join_meeting))
+        .route("/room/{roomId}/screen", post(register_screen))
         .route("/room/{roomId}/leave", post(leave_meeting))
         .route("/room/{roomId}/end", post(end_meeting))
         .route("/room/{roomId}/mute", post(mute_all))
@@ -858,6 +859,36 @@ async fn join_meeting(
         Ok(command) => {
             publish(&state, &command).await;
             join_response(command.value)
+        }
+        Err(error) => store_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterScreenRequest {
+    stream_id: String,
+}
+
+async fn register_screen(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    axum::Extension(user): axum::Extension<UserId>,
+    Json(body): Json<RegisterScreenRequest>,
+) -> Response {
+    let _guard = state.write_gate.lock().await;
+    match state
+        .store
+        .register_screen(&room_id, &user.0, &body.stream_id)
+        .await
+    {
+        Ok(command) => {
+            publish(&state, &command).await;
+            Json(json!({
+                "meetingNo": command.value.meeting_no,
+                "streamId": command.value.stream_id,
+            }))
+            .into_response()
         }
         Err(error) => store_error(error),
     }
