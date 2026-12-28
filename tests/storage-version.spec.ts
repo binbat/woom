@@ -136,3 +136,62 @@ test('preserves localStorage when version endpoint is unavailable', async ({
     .poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe('zh-CN')
 })
+
+test('preserves a new session created after the first version check fails', async ({
+  page,
+}) => {
+  let firstCheck = true
+  await page.route('**/api/version', async route => {
+    if (firstCheck) {
+      firstCheck = false
+      await new Promise(resolve => setTimeout(resolve, 3500))
+      await route.fulfill({ status: 503 })
+      return
+    }
+    await route.continue()
+  })
+  await page.goto('/')
+  await expect(page.getByTestId('new-meeting')).toBeVisible()
+  await page.evaluate(() => {
+    localStorage.setItem('token', 'fresh-token')
+    localStorage.setItem('stream', 'fresh-user')
+    localStorage.setItem('name', 'fresh-user')
+  })
+
+  await page.reload()
+
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('token')))
+    .toBe('fresh-token')
+  expect(await page.evaluate(() => localStorage.getItem('stream'))).toBe(
+    'fresh-user'
+  )
+  expect(await page.evaluate(() => localStorage.getItem('name'))).toBe(
+    'fresh-user'
+  )
+  expect(
+    await page.evaluate(() => localStorage.getItem('woom-version'))
+  ).not.toBeNull()
+})
+
+test('clears a pre-version identity on the first successful check', async ({
+  page,
+  request,
+}) => {
+  const versionRes = await request.get('/api/version')
+  const { version } = (await versionRes.json()) as { version: string }
+  await page.goto('/')
+  await page.evaluate(() => {
+    localStorage.removeItem('woom-version')
+    localStorage.setItem('token', 'pre-version-token')
+    localStorage.setItem('stream', 'pre-version-user')
+  })
+
+  await page.reload()
+
+  expect(await page.evaluate(() => localStorage.getItem('token'))).toBeNull()
+  expect(await page.evaluate(() => localStorage.getItem('stream'))).toBeNull()
+  expect(await page.evaluate(() => localStorage.getItem('woom-version'))).toBe(
+    version
+  )
+})
