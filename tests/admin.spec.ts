@@ -90,7 +90,7 @@ test('admin console gates on credentials and survives a reload', async ({
   await expect(page.getByTestId('admin-login')).toBeVisible()
 })
 
-test('admin lists, inspects, replays and deletes meeting records', async ({
+test('admin lists, inspects and deletes meeting records', async ({
   page,
   request,
 }) => {
@@ -109,6 +109,16 @@ test('admin lists, inspects, replays and deletes meeting records', async ({
   await page.getByTestId('admin-record-expand').click()
   const transcript = page.getByTestId('admin-transcript')
   await expect(transcript).toContainText('admin console transcript')
+  await expect(transcript).toContainText('admin console chat')
+  await expect(page.getByTestId('admin-transcript-entry')).toHaveCount(2)
+  await expect(page.getByTestId('admin-transcript-time')).toHaveCount(2)
+  const entryKinds = page.getByTestId('admin-transcript-kind')
+  await expect(entryKinds).toHaveCount(2)
+  await expect(entryKinds.filter({ hasText: 'speech' })).toHaveCount(1)
+  await expect(entryKinds.filter({ hasText: 'chat' })).toHaveCount(1)
+  await expect(page.getByTestId('admin-tab-chat')).toHaveCount(0)
+  await expect(page.getByTestId('admin-tab-replay')).toHaveCount(0)
+  await expect(page.getByTestId('replay-toggle')).toHaveCount(0)
   expect(usageRequests).toBe(0)
 
   await expect(page.getByTestId('admin-tab-usage')).toHaveText('Usage')
@@ -123,20 +133,13 @@ test('admin lists, inspects, replays and deletes meeting records', async ({
   await expect(transcript).toHaveCount(0)
   expect(usageRequests).toBe(1)
 
-  await page.getByTestId('admin-tab-chat').click()
-  await expect(page.getByTestId('admin-chat')).toContainText(
-    'admin console chat'
-  )
-  await expect(page.getByTestId('meeting-usage')).toHaveCount(0)
-
-  await page.getByTestId('admin-tab-chat').press('End')
-  await expect(page.getByTestId('admin-tab-replay')).toHaveAttribute(
+  await page.getByTestId('admin-tab-usage').press('Home')
+  await expect(page.getByTestId('admin-tab-transcript')).toHaveAttribute(
     'aria-selected',
     'true'
   )
-  await expect(page.getByTestId('admin-replay')).toBeVisible()
   await expect(page.getByTestId('meeting-usage')).toHaveCount(0)
-  await expect(page.getByTestId('replay-entry')).toHaveCount(2)
+  await expect(transcript).toBeVisible()
 
   // no text provider in the e2e environment: the action reports "not enabled"
   await page.getByTestId('admin-tab-minutes').click()

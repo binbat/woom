@@ -9,12 +9,12 @@ import {
 } from '../lib/api'
 import { type MessageKey, t } from '../lib/i18n'
 import AdminRecordArtifacts from './admin-record-artifacts.vue'
-import AdminReplay from './admin-replay.vue'
+import AdminTranscript from './admin-transcript.vue'
 import MeetingUsage from './meeting-usage.vue'
 import RecordingPlayback from './recording-playback.vue'
 import Loading from './svg/loading.vue'
 
-type Tab = 'transcript' | 'chat' | 'minutes' | 'recordings' | 'usage' | 'replay'
+type Tab = 'transcript' | 'minutes' | 'recordings' | 'usage'
 
 const props = defineProps<{
   record: MeetingRecord
@@ -39,11 +39,9 @@ const deletingRecording = ref(false)
 
 const tabs: { id: Tab; label: MessageKey }[] = [
   { id: 'transcript', label: 'transcript' },
-  { id: 'chat', label: 'chat' },
   { id: 'minutes', label: 'minutes' },
   { id: 'recordings', label: 'recordings' },
   { id: 'usage', label: 'usage' },
-  { id: 'replay', label: 'text_replay' },
 ]
 
 const onTabKeydown = (event: KeyboardEvent, index: number) => {
@@ -135,19 +133,7 @@ const remove = async () => {
       role="tabpanel"
       :aria-labelledby="`admin-tab-${record.meetingNo}-${tab}`"
     >
-      <div v-if="tab === 'transcript'" class="rounded-xl bg-surface px-3 py-2 text-sm flex flex-col gap-1" data-testid="admin-transcript">
-        <template v-if="record.captions.length">
-          <p v-for="caption in record.captions" :key="caption.id" class="text-foreground break-words whitespace-pre-wrap">{{ caption.name }}: {{ caption.text }}</p>
-        </template>
-        <p v-else class="text-muted">{{ t('no_transcript') }}</p>
-      </div>
-
-      <div v-else-if="tab === 'chat'" class="rounded-xl bg-surface px-3 py-2 text-sm flex flex-col gap-1" data-testid="admin-chat">
-        <template v-if="record.messages.length">
-          <p v-for="message in record.messages" :key="message.id" class="text-foreground break-words whitespace-pre-wrap">{{ message.name }}: {{ message.content }}</p>
-        </template>
-        <p v-else class="text-muted">{{ t('no_chat_messages') }}</p>
-      </div>
+      <AdminTranscript v-if="tab === 'transcript'" :record="record" />
 
       <AdminRecordArtifacts
         v-else-if="tab === 'minutes'"
@@ -185,7 +171,6 @@ const remove = async () => {
         :collapsible="false"
         admin
       />
-      <AdminReplay v-else-if="tab === 'replay'" :record="record" />
     </div>
 
     <div class="flex justify-end border-t border-line pt-3">
