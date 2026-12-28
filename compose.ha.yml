@@ -4,7 +4,7 @@ x-live777-image: &live777-image
     context: ./docker
     dockerfile: Dockerfile.live777
     additional_contexts:
-      live777: https://github.com/binbat/live777.git#44b0fe5d2bc75828cb7f5b758fb48a8565613ff6
+      live777: https://github.com/binbat/live777.git#fef1537d5c2a1b23d723fa6b4bbe87bf4626b635
 
 x-woom-environment: &woom-environment
   WOOM__DATABASE__URL: postgresql://woom:woom@postgres:5432/woom
