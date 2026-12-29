@@ -73,7 +73,8 @@ test('double tapping a tile pins it as the speaker', async ({ page }) => {
 })
 
 test('swiping down the sheet handle dismisses the panel', async ({ page }) => {
-  await page.setViewportSize(LANDSCAPE_PHONE)
+  // bottom sheets are the portrait (and desktop-short-window) panel form
+  await page.setViewportSize({ width: 375, height: 812 })
   await createMeeting(page)
   await joinRoom(page, 'Alice')
 
@@ -104,6 +105,41 @@ test('swiping down the sheet handle dismisses the panel', async ({ page }) => {
   // tapping the handle closes the sheet as well
   await handle.click()
   await expect(panel).toHaveCount(0)
+})
+
+test('landscape panels dock as a right-side drawer', async ({ page }) => {
+  await page.setViewportSize(LANDSCAPE_PHONE)
+  await createMeeting(page)
+  await joinRoom(page, 'Alice')
+
+  const panel = page.getByTestId('members-panel')
+  await page.getByTestId('members-toggle').click()
+  await expect(panel).toBeVisible()
+  await expect(page.getByTestId('sheet-drag-handle')).toHaveCount(0)
+
+  // full-height drawer anchored to the right edge, under 2/3 of the width
+  const box = await panel.boundingBox()
+  if (!box) throw new Error('Members drawer is missing')
+  expect(box.x + box.width).toBeGreaterThanOrEqual(LANDSCAPE_PHONE.width - 1)
+  expect(box.height).toBeGreaterThanOrEqual(LANDSCAPE_PHONE.height - 1)
+  expect(box.width).toBeLessThanOrEqual(LANDSCAPE_PHONE.width * 0.65)
+  await expect(panel.getByTestId('member-row').first()).toBeVisible()
+
+  // swipe right dismisses the drawer
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 140, y, { steps: 8 })
+  await page.mouse.up()
+  await expect(panel).toHaveCount(0)
+
+  // tapping the scrim closes the chat drawer as well
+  await page.getByTestId('chat-toggle').click()
+  const chatPanel = page.getByTestId('chat-panel')
+  await expect(chatPanel).toBeVisible()
+  await page.getByTestId('panel-scrim').click()
+  await expect(chatPanel).toHaveCount(0)
 })
 
 test('swiping the speaker view cycles the focused participant', async ({

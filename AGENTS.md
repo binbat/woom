@@ -79,7 +79,9 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   reintroduce file-backed or process-authoritative state.
 - Meeting, archived-record and recording timelines persist `startedAt` plus
   `durationSecs`. A null duration means the meeting or recording is still
-  active; archived records always have a duration.
+  active; archived records always have a duration. Legacy `endedAt` snapshots
+  are converted on load using `endedAt - startedAt` (clamped to zero), while
+  active entries stay null and an existing `durationSecs` takes precedence.
 - `woom_outbox` is written in the same transaction as business state and the
   per-room monotonically increasing revision. Meeting snapshots can carry
   lifecycle metadata for Agent SSE at `/api/rooms/{roomId}/events` and
@@ -140,8 +142,9 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   (`phone-landscape`, max-height 500px) the status row and control bar overlay
   the video stage; a stage tap toggles them, a tile double-tap pins, a
   horizontal swipe on the speaker view cycles focus, and phones auto-hide the
-  chrome. `webapp/components/mobile-sheet.vue` sheets dismiss by swiping or
-  tapping their drag handle.
+  chrome. Chat/members open as a right-side drawer there (scrim tap or
+  swipe-right dismisses); elsewhere `webapp/components/mobile-sheet.vue`
+  sheets dismiss by swiping or tapping their drag handle.
 - `src/cable.rs` optionally injects outbox events into `{roomId}-events`.
   Datachannel cables do not bridge inter-node RTP cascades. Cable is an output
   transport, not the caption or event system of record.
