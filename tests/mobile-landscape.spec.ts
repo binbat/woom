@@ -117,10 +117,17 @@ test('landscape panels dock as a right-side drawer', async ({ page }) => {
   await expect(panel).toBeVisible()
   await expect(page.getByTestId('sheet-drag-handle')).toHaveCount(0)
 
+  // wait out the slide-in animation: the drawer settles flush to the right
+  await expect
+    .poll(async () =>
+      Math.round((await panel.boundingBox())?.x ?? Number.NaN)
+    )
+    .toBe(LANDSCAPE_PHONE.width - 320)
+
   // full-height drawer anchored to the right edge, under 2/3 of the width
   const box = await panel.boundingBox()
   if (!box) throw new Error('Members drawer is missing')
-  expect(box.x + box.width).toBeGreaterThanOrEqual(LANDSCAPE_PHONE.width - 1)
+  expect(box.x + box.width).toBeLessThanOrEqual(LANDSCAPE_PHONE.width + 1)
   expect(box.height).toBeGreaterThanOrEqual(LANDSCAPE_PHONE.height - 1)
   expect(box.width).toBeLessThanOrEqual(LANDSCAPE_PHONE.width * 0.65)
   await expect(panel.getByTestId('member-row').first()).toBeVisible()

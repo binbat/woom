@@ -45,18 +45,21 @@ const onDrawerPointerMove = (event: PointerEvent) => {
   const dx = event.clientX - dragStartX
   const dy = event.clientY - dragStartY
   if (!dragging) {
-    if (dx > 12 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      dragging = true
-      ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
-    } else if (Math.abs(dy) > 12) {
+    if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
       pending = false
+      return
     }
-    return
+    if (dx < 12 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+    dragging = true
+    ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   }
+  // coalesced moves can collapse the whole gesture into one event, so the
+  // engaging move must also count towards the drag distance
   dragX.value = Math.max(0, dx)
 }
-const onDrawerPointerEnd = () => {
-  if (dragging && dragX.value > DISMISS_DRAG_PX) emit('close')
+const onDrawerPointerEnd = (event: PointerEvent) => {
+  const dx = event.clientX - dragStartX
+  if (dragging && Math.max(dragX.value, dx) > DISMISS_DRAG_PX) emit('close')
   dragX.value = 0
   dragging = false
   pending = false
