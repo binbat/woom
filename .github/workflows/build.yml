@@ -37,13 +37,16 @@ jobs:
       os: ${{ steps.os.outputs.value }}
     steps:
       - id: os
+        env:
+          INPUT_OS: ${{ inputs.os }}
         run: |
           # Callers choose explicitly (the deploy workflow pins ubuntu: it is
           # the fastest and cheapest runner, and macOS queue capacity flakes
           # with queued jobs cancelled after 15 minutes). Pull requests build
-          # on ubuntu; weekly and manual runs build the full matrix.
-          if [ -n "${{ inputs.os }}" ]; then
-            echo "value=${{ inputs.os }}" >> "$GITHUB_OUTPUT"
+          # on ubuntu; weekly and manual runs build the full matrix. The env
+          # var keeps the input's quotes intact for fromJSON.
+          if [ -n "$INPUT_OS" ]; then
+            echo "value=$INPUT_OS" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event_name }}" = "pull_request" ]; then
             echo 'value=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
           else
