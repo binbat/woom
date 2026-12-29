@@ -64,6 +64,8 @@
 body {
   margin: 0;
   padding: 0;
+  /* meeting app: no double-tap zoom, gestures are handled by components */
+  touch-action: manipulation;
   color: var(--color-foreground);
   background-color: var(--page-background);
   background-image:
