@@ -136,7 +136,12 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   screens take the main stage unless grid is selected or a participant is
   pinned. Do not reparent/remount tiles to change layouts. Local preview is
   mirrored except for rear cameras and screen sharing. Hidden overflow remotes
-  retain audio-only WHEP subscriptions.
+  retain audio-only WHEP subscriptions. On short landscape screens
+  (`phone-landscape`, max-height 500px) the status row and control bar overlay
+  the video stage; a stage tap toggles them, a tile double-tap pins, a
+  horizontal swipe on the speaker view cycles focus, and phones auto-hide the
+  chrome. `webapp/components/mobile-sheet.vue` sheets dismiss by swiping or
+  tapping their drag handle.
 - `src/cable.rs` optionally injects outbox events into `{roomId}-events`.
   Datachannel cables do not bridge inter-node RTP cascades. Cable is an output
   transport, not the caption or event system of record.

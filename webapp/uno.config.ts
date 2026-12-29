@@ -50,6 +50,14 @@ export default defineConfig({
         parent: '@media (min-width: 640px) and (max-height: 700px)',
       }
     },
+    matcher => {
+      const prefix = 'phone-landscape:'
+      if (!matcher.startsWith(prefix)) return
+      return {
+        matcher: matcher.slice(prefix.length),
+        parent: '@media (orientation: landscape) and (max-height: 500px)',
+      }
+    },
   ],
   presets: [
     presetUno(),
