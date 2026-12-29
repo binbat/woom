@@ -1,5 +1,5 @@
-// Export only media counters and codec metadata. SDP and ICE credentials must
-// never enter browser diagnostics.
+// Keep diagnostics limited to media counters and codec metadata. SDP and ICE
+// credentials must never enter browser diagnostics.
 export interface RtpSample {
   direction: 'inbound' | 'outbound'
   kind: string
@@ -84,6 +84,58 @@ export function videoOfferDiagnostics(sdp = '') {
     receiverVideoCodecs: capabilities(videoCodecs(globalThis.RTCRtpReceiver)),
     offeredCodecs,
   }
+}
+
+export function enableOpusVbrAndDtx(sdp: string): string {
+  return sdp
+    .split(/(?=^m=)/m)
+    .map(section => {
+      if (!section.startsWith('m=audio ')) return section
+      const lines = section.split('\n')
+      const opusPayloads = new Set<string>()
+      const fmtpPayloads = new Set<string>()
+      const content = (line: string) =>
+        line.endsWith('\r') ? line.slice(0, -1) : line
+      for (const rawLine of lines) {
+        const line = content(rawLine)
+        const rtpmap = line.match(/^a=rtpmap:(\d{1,3})\s+opus\/48000\/2$/i)
+        if (rtpmap) opusPayloads.add(rtpmap[1])
+        const fmtp = line.match(/^a=fmtp:(\d{1,3})\s+/i)
+        if (fmtp) fmtpPayloads.add(fmtp[1])
+      }
+      return lines
+        .flatMap(rawLine => {
+          const line = content(rawLine)
+          const carriageReturn = rawLine.endsWith('\r') ? '\r' : ''
+          const fmtp = line.match(/^a=fmtp:(\d{1,3})\s+(.*)$/i)
+          if (fmtp && opusPayloads.has(fmtp[1])) {
+            const parameters = fmtp[2]
+              .split(';')
+              .map(parameter => parameter.trim())
+              .filter(
+                parameter =>
+                  parameter && !/^(?:cbr|usedtx)\s*=/i.test(parameter)
+              )
+            return [
+              `a=fmtp:${fmtp[1]} ${[...parameters, 'cbr=0', 'usedtx=1'].join(';')}${carriageReturn}`,
+            ]
+          }
+          const rtpmap = line.match(/^a=rtpmap:(\d{1,3})\s+opus\/48000\/2$/i)
+          if (
+            rtpmap &&
+            opusPayloads.has(rtpmap[1]) &&
+            !fmtpPayloads.has(rtpmap[1])
+          ) {
+            return [
+              rawLine,
+              `a=fmtp:${rtpmap[1]} cbr=0;usedtx=1${carriageReturn}`,
+            ]
+          }
+          return [rawLine]
+        })
+        .join('\n')
+    })
+    .join('')
 }
 
 export function preferPublishCodecs(
