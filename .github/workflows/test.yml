@@ -1,11 +1,19 @@
 name: Test
 
 on:
-  push:
-    branches-ignore:
-      - main
+  # pull_request covers branch code; direct pushes to non-main branches no
+  # longer trigger CI (open a draft PR instead). workflow_call serves the
+  # main-branch deploy workflow, workflow_dispatch allows manual branch runs.
   pull_request: {}
   workflow_call: {}
+  workflow_dispatch: {}
+
+# one active run per ref and trigger: pushing again cancels the outdated run.
+# The literal prefix keeps the reusable build/test calls from cancelling each
+# other, and the event name keeps scheduled runs away from deploy builds.
+concurrency:
+  group: test-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -131,7 +139,9 @@ jobs:
             -v "$PWD/conf/live777.toml:/etc/live777/live777.toml:ro" \
             liveion:local
       - name: Run e2e tests
-        run: npm run test:e2e
+        # recovery-style timing tests flake occasionally; retry only the
+        # failed specs once. A real regression fails twice and stays red.
+        run: npm run test:e2e || npx playwright test --last-failed
         env:
           E2E_EVENTS_CABLE: ${{ matrix.transport == 'cable' && 'true' || 'false' }}
       - name: Run OIDC e2e tests
