@@ -11,6 +11,11 @@ permissions:
 jobs:
   build:
     uses: ./.github/workflows/build.yml
+    with:
+      # deploys ship a Linux container; ubuntu is the fastest and cheapest
+      # runner, and macOS queue capacity flakes (queued jobs are cancelled
+      # after 15 minutes, repeatedly skipping deploys)
+      os: '["ubuntu-latest"]'
 
   test:
     uses: ./.github/workflows/test.yml

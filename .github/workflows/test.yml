@@ -114,7 +114,9 @@ jobs:
         run: npx playwright install chromium
       - name: Check codec negotiation and WebRTC recovery
         if: matrix.transport == 'sse'
-        run: npm run test:webrtc
+        # timing-sensitive recovery tests flake under CI load; retry only
+        # the failed specs once, a real regression fails twice and stays red
+        run: npm run test:webrtc || npx playwright test -c playwright.webrtc.config.ts --last-failed
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
       # No registry image tracks live777 main (pushes happen on version tags

@@ -5,7 +5,15 @@ on:
   # longer trigger CI (open a draft PR instead). workflow_call serves the
   # main-branch deploy workflow, workflow_dispatch allows manual branch runs.
   pull_request: {}
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      os:
+        description: >-
+          JSON array of runner labels for the build matrix. Empty selects
+          the default for the trigger (ubuntu for pull requests, the full
+          matrix otherwise).
+        type: string
+        default: ''
   workflow_dispatch: {}
   schedule:
     # Monday 19:23 UTC: full-matrix cross-platform verification
@@ -30,18 +38,17 @@ jobs:
     steps:
       - id: os
         run: |
-          # pull requests and main deploy builds run on ubuntu only: it is
+          # Callers choose explicitly (the deploy workflow pins ubuntu: it is
           # the fastest and cheapest runner, and macOS queue capacity flakes
-          # (queued jobs are cancelled after 15 minutes, repeatedly breaking
-          # deploys). The full matrix runs weekly and on workflow_dispatch.
-          case "${{ github.event_name }}" in
-            pull_request | workflow_call)
-              echo 'value=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo 'value=["macos-latest", "ubuntu-latest", "windows-latest"]' >> "$GITHUB_OUTPUT"
-              ;;
-          esac
+          # with queued jobs cancelled after 15 minutes). Pull requests build
+          # on ubuntu; weekly and manual runs build the full matrix.
+          if [ -n "${{ inputs.os }}" ]; then
+            echo "value=${{ inputs.os }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo 'value=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'value=["macos-latest", "ubuntu-latest", "windows-latest"]' >> "$GITHUB_OUTPUT"
+          fi
 
   build:
     needs: os-matrix
