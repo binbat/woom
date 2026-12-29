@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const SCREEN_STREAM_SUFFIX: &str = "-screen";
 
@@ -224,6 +225,57 @@ pub struct RecordingInfo {
     /// `None` while the recording is (or was believed) still in flight;
     /// Live777 finalizes the files asynchronously when a stream stops
     pub duration_secs: Option<i64>,
+}
+
+pub(crate) fn migrate_legacy_durations(value: &mut Value) {
+    if let Some(data) = value.get_mut("data") {
+        migrate_data_durations(data);
+    } else {
+        migrate_data_durations(value);
+    }
+}
+
+fn migrate_data_durations(data: &mut Value) {
+    if let Some(records) = data.get_mut("records").and_then(Value::as_array_mut) {
+        for record in records {
+            migrate_duration(record);
+            if let Some(entries) = record.get_mut("recordings").and_then(Value::as_array_mut) {
+                for entry in entries {
+                    migrate_duration(entry);
+                }
+            }
+        }
+    }
+    if let Some(meetings) = data.get_mut("meetings").and_then(Value::as_object_mut) {
+        for meeting in meetings.values_mut() {
+            migrate_duration(meeting);
+        }
+    }
+    if let Some(recordings) = data.get_mut("recordings").and_then(Value::as_object_mut) {
+        for entries in recordings.values_mut().filter_map(Value::as_array_mut) {
+            for entry in entries {
+                migrate_duration(entry);
+            }
+        }
+    }
+}
+
+fn migrate_duration(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    let ended_at = object.get("endedAt").and_then(Value::as_i64);
+    if !object.contains_key("durationSecs") {
+        if let (Some(ended_at), Some(started_at)) =
+            (ended_at, object.get("startedAt").and_then(Value::as_i64))
+        {
+            object.insert(
+                "durationSecs".into(),
+                Value::from(ended_at.saturating_sub(started_at).max(0)),
+            );
+        }
+    }
+    object.remove("endedAt");
 }
 
 /// Recording ASR chunk aligned to the meeting clock (milliseconds from start).

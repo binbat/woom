@@ -15,8 +15,9 @@ use crate::helper;
 #[cfg(test)]
 use crate::model::RecordingKind;
 use crate::model::{
-    is_screen_stream, screen_stream_id, Caption, CaptionRoom, CaptionSpeaker, MediaSession,
-    Meeting, Message, Participant, Presence, Record, RecordingInfo, RecordingMode, Role, Room,
+    is_screen_stream, migrate_legacy_durations, screen_stream_id, Caption, CaptionRoom,
+    CaptionSpeaker, MediaSession, Meeting, Message, Participant, Presence, Record, RecordingInfo,
+    RecordingMode, Role, Room,
 };
 
 pub const PRESENCE_TTL_SECS: u64 = 45;
@@ -573,7 +574,11 @@ impl Store {
         }
 
         let mut data = match tokio::fs::read(path).await {
-            Ok(bytes) => serde_json::from_slice::<Data>(&bytes)?,
+            Ok(bytes) => {
+                let mut value = serde_json::from_slice::<serde_json::Value>(&bytes)?;
+                migrate_legacy_durations(&mut value);
+                serde_json::from_value::<Data>(value)?
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Data::default(),
             Err(error) => return Err(error.into()),
         };
@@ -723,7 +728,9 @@ impl Store {
             .fetch_one(pool)
             .await?;
         let version = row.get::<i64, _>("version") as u64;
-        let stored: StoredInner = serde_json::from_value(row.get("payload"))?;
+        let mut payload = row.get("payload");
+        migrate_legacy_durations(&mut payload);
+        let stored: StoredInner = serde_json::from_value(payload)?;
         let mut guard = self.inner.write().await;
         // Apply only when the snapshot we read is strictly newer than the
         // in-memory state. A concurrent `postgres_command` may have advanced the
@@ -828,7 +835,9 @@ impl Store {
         let row = query("SELECT version, payload FROM woom_state WHERE id = 1 FOR UPDATE")
             .fetch_one(&mut *transaction)
             .await?;
-        let stored: StoredInner = serde_json::from_value(row.get("payload"))?;
+        let mut payload = row.get("payload");
+        migrate_legacy_durations(&mut payload);
+        let stored: StoredInner = serde_json::from_value(payload)?;
         let mut next = Inner::from(stored);
         let (value, events, changed) = command(&mut next)?;
         if !changed {
@@ -3049,6 +3058,201 @@ mod tests {
 
     async fn room_with_owner(store: &Store) -> String {
         store.create_room("owner").await.unwrap().room_id
+    }
+
+    fn legacy_duration_data() -> serde_json::Value {
+        serde_json::json!({
+            "version": 4,
+            "rooms": {
+                "123-456-789": {
+                    "roomId": "123-456-789",
+                    "owner": "owner",
+                    "topic": "",
+                    "password": "",
+                    "locked": false,
+                    "presenter": "",
+                    "muteAllAt": 0,
+                    "createdAt": 1
+                }
+            },
+            "meetings": {
+                "ended": {
+                    "meetingNo": "ended",
+                    "roomId": "123-456-789",
+                    "startedAt": 10,
+                    "endedAt": 25,
+                    "maxConcurrent": 2
+                },
+                "active": {
+                    "meetingNo": "active",
+                    "roomId": "123-456-789",
+                    "startedAt": 20,
+                    "endedAt": null,
+                    "maxConcurrent": 1
+                },
+                "alreadyMigrated": {
+                    "meetingNo": "alreadyMigrated",
+                    "roomId": "123-456-789",
+                    "startedAt": 30,
+                    "durationSecs": 12,
+                    "endedAt": 999,
+                    "maxConcurrent": 1
+                }
+            },
+            "current": { "123-456-789": "active" },
+            "participants": {
+                "ended": [],
+                "active": [{
+                    "userId": "owner",
+                    "name": "Owner",
+                    "role": "owner",
+                    "joinAt": 20,
+                    "leaveAt": null
+                }]
+            },
+            "messages": {},
+            "recordings": {
+                "ended": [{
+                    "streamId": "camera",
+                    "kind": "video",
+                    "userId": "owner",
+                    "name": "Owner",
+                    "recordDir": "camera/1",
+                    "startedAt": 11,
+                    "endedAt": 19
+                }],
+                "active": [{
+                    "streamId": "screen",
+                    "kind": "video",
+                    "userId": "owner",
+                    "name": "Owner",
+                    "recordDir": "screen/1",
+                    "startedAt": 21,
+                    "endedAt": null
+                }]
+            },
+            "records": [{
+                "meetingNo": "archived",
+                "roomId": "123-456-789",
+                "startedAt": 2,
+                "endedAt": 8,
+                "maxConcurrent": 1,
+                "participants": [],
+                "messages": [],
+                "recordings": [{
+                    "streamId": "old",
+                    "kind": "video",
+                    "userId": "owner",
+                    "name": "Owner",
+                    "recordDir": "old/1",
+                    "startedAt": 3,
+                    "endedAt": 7
+                }]
+            }]
+        })
+    }
+
+    async fn assert_legacy_durations(store: &Store) {
+        let guard = store.inner.read().await;
+        assert_eq!(guard.data.meetings["ended"].duration_secs, Some(15));
+        assert_eq!(guard.data.meetings["active"].duration_secs, None);
+        assert_eq!(
+            guard.data.meetings["alreadyMigrated"].duration_secs,
+            Some(12)
+        );
+        assert_eq!(guard.data.recordings["ended"][0].duration_secs, Some(8));
+        assert_eq!(guard.data.recordings["active"][0].duration_secs, None);
+        assert_eq!(guard.data.records[0].duration_secs, 6);
+        assert_eq!(guard.data.records[0].recordings[0].duration_secs, Some(4));
+    }
+
+    #[tokio::test]
+    async fn legacy_ended_at_fields_are_migrated_on_open() {
+        let directory = TestDir::new();
+        let path = directory.data_file();
+        tokio::fs::write(
+            &path,
+            serde_json::to_vec_pretty(&legacy_duration_data()).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let store = Store::open(&path).await.unwrap();
+        assert_legacy_durations(&store).await;
+
+        store.create_room("owner").await.unwrap();
+        let on_disk: serde_json::Value =
+            serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
+        assert_eq!(on_disk["meetings"]["ended"]["durationSecs"], 15);
+        assert!(on_disk["meetings"]["ended"].get("endedAt").is_none());
+        assert_eq!(on_disk["meetings"]["alreadyMigrated"]["durationSecs"], 12);
+        assert!(on_disk["meetings"]["alreadyMigrated"]
+            .get("endedAt")
+            .is_none());
+        assert_eq!(
+            on_disk["meetings"]["active"]["durationSecs"],
+            serde_json::Value::Null
+        );
+        assert!(on_disk["meetings"]["active"].get("endedAt").is_none());
+        assert_eq!(on_disk["recordings"]["ended"][0]["durationSecs"], 8);
+        assert!(on_disk["recordings"]["ended"][0].get("endedAt").is_none());
+        assert_eq!(on_disk["records"][0]["durationSecs"], 6);
+        assert!(on_disk["records"][0].get("endedAt").is_none());
+        assert_eq!(on_disk["records"][0]["recordings"][0]["durationSecs"], 4);
+        assert!(on_disk["records"][0]["recordings"][0]
+            .get("endedAt")
+            .is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires WOOM_TEST_DATABASE_URL"]
+    async fn postgres_legacy_ended_at_fields_are_migrated_on_refresh() {
+        let url = std::env::var("WOOM_TEST_DATABASE_URL").unwrap();
+        let store = Store::connect(&url).await.unwrap();
+        let mut payload = serde_json::to_value(StoredInner::default()).unwrap();
+        payload["data"] = legacy_duration_data();
+        query("UPDATE woom_state SET payload = $1, version = version + 1 WHERE id = 1")
+            .bind(payload)
+            .execute(store.postgres.as_ref().unwrap())
+            .await
+            .unwrap();
+        store.refresh().await.unwrap();
+        assert_legacy_durations(&store).await;
+
+        store.create_room("owner").await.unwrap();
+        let row = query("SELECT payload FROM woom_state WHERE id = 1")
+            .fetch_one(store.postgres.as_ref().unwrap())
+            .await
+            .unwrap();
+        let stored: serde_json::Value = row.get("payload");
+        let stored_data = &stored["data"];
+        assert_eq!(stored_data["meetings"]["ended"]["durationSecs"], 15);
+        assert!(stored_data["meetings"]["ended"].get("endedAt").is_none());
+        assert_eq!(
+            stored_data["meetings"]["alreadyMigrated"]["durationSecs"],
+            12
+        );
+        assert!(stored_data["meetings"]["alreadyMigrated"]
+            .get("endedAt")
+            .is_none());
+        assert_eq!(
+            stored_data["meetings"]["active"]["durationSecs"],
+            serde_json::Value::Null
+        );
+        assert!(stored_data["meetings"]["active"].get("endedAt").is_none());
+        assert_eq!(stored_data["recordings"]["ended"][0]["durationSecs"], 8);
+        assert!(stored_data["recordings"]["ended"][0]
+            .get("endedAt")
+            .is_none());
+        assert_eq!(stored_data["records"][0]["durationSecs"], 6);
+        assert!(stored_data["records"][0].get("endedAt").is_none());
+        assert_eq!(
+            stored_data["records"][0]["recordings"][0]["durationSecs"],
+            4
+        );
+        assert!(stored_data["records"][0]["recordings"][0]
+            .get("endedAt")
+            .is_none());
     }
 
     #[tokio::test]
