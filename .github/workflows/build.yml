@@ -1,11 +1,18 @@
 name: Build
 
 on:
-  push:
-    branches-ignore:
-      - main
+  # pull_request covers branch code; direct pushes to non-main branches no
+  # longer trigger CI (open a draft PR instead). workflow_call serves the
+  # main-branch deploy workflow, workflow_dispatch allows manual branch runs.
   pull_request: {}
   workflow_call: {}
+  workflow_dispatch: {}
+
+# one active run per ref: pushing again cancels the outdated run. The literal
+# prefix keeps the reusable build/test calls from cancelling each other.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
