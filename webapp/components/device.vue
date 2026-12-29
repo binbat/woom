@@ -166,29 +166,8 @@ const probeMedia = async (constraints: MediaStreamConstraints) => {
   })
 }
 
-const updateDeviceList = async (skipProbe = false) => {
+const updateDeviceList = async (startDefaultDevices = false) => {
   try {
-    if (!skipProbe) {
-      try {
-        await probeMedia({ audio: true, video: true })
-        audioDenied.value = false
-        videoDenied.value = false
-      } catch {
-        try {
-          await probeMedia({ audio: true })
-          audioDenied.value = false
-        } catch (e) {
-          if (isNotAllowed(e)) audioDenied.value = true
-        }
-        try {
-          await probeMedia({ video: true })
-          videoDenied.value = false
-        } catch (e) {
-          if (isNotAllowed(e)) videoDenied.value = true
-        }
-      }
-    }
-
     const devices = (await navigator.mediaDevices.enumerateDevices()).filter(
       i => !!i.deviceId
     )
@@ -202,21 +181,30 @@ const updateDeviceList = async (skipProbe = false) => {
     if (deviceSpeaker.value === deviceNone.deviceId && speakers[0]) {
       deviceSpeaker.value = speakers[0].deviceId
     }
-    if (whip.value.currentDeviceAudio === deviceNone.deviceId && audios[0]) {
+    if (
+      startDefaultDevices &&
+      !audioDenied.value &&
+      whip.value.currentDeviceAudio === deviceNone.deviceId &&
+      audios[0]
+    ) {
       try {
         await whip.value.setCurrentDeviceAudio(audios[0].deviceId)
-      } catch {
+      } catch (e) {
+        if (isNotAllowed(e)) audioDenied.value = true
         /* permission can be granted later from the device controls */
       }
     }
     if (
+      startDefaultDevices &&
+      !videoDenied.value &&
       !whip.value.videoUnavailable &&
       whip.value.currentDeviceVideo === deviceNone.deviceId &&
       videos[0]
     ) {
       try {
         await whip.value.setCurrentDeviceVideo(videos[0].deviceId)
-      } catch {
+      } catch (e) {
+        if (isNotAllowed(e)) videoDenied.value = true
         /* permission can be granted later from the device controls */
       }
     }

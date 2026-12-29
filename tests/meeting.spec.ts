@@ -292,4 +292,80 @@ test.describe('single user meeting', () => {
     await expect(page.getByTestId('prepare-permission-guide')).toBeVisible()
     await expect(page.getByTestId('prepare-request-permission')).toBeVisible()
   })
+
+  test('does not repeatedly request denied permissions on device changes', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const state = { requests: [] as string[], enumerations: 0 }
+      Object.assign(window, { __deniedMediaRequests: state })
+      const devices = [
+        {
+          deviceId: 'microphone-under-test',
+          kind: 'audioinput',
+          label: '',
+          groupId: 'test',
+          toJSON() {
+            return this
+          },
+        },
+        {
+          deviceId: 'camera-under-test',
+          kind: 'videoinput',
+          label: '',
+          groupId: 'test',
+          toJSON() {
+            return this
+          },
+        },
+      ] as MediaDeviceInfo[]
+      navigator.mediaDevices.enumerateDevices = async () => {
+        state.enumerations++
+        return devices
+      }
+      navigator.mediaDevices.getUserMedia = async constraints => {
+        state.requests.push(
+          [constraints?.audio ? 'audio' : '', constraints?.video ? 'video' : '']
+            .filter(Boolean)
+            .join('+')
+        )
+        if (state.requests.length < 20) {
+          setTimeout(() => {
+            navigator.mediaDevices.dispatchEvent(new Event('devicechange'))
+          })
+        }
+        throw new DOMException('Permission denied', 'NotAllowedError')
+      }
+    })
+    const readState = () =>
+      page.evaluate(() => {
+        return (
+          window as unknown as Window & {
+            __deniedMediaRequests: {
+              requests: string[]
+              enumerations: number
+            }
+          }
+        ).__deniedMediaRequests
+      })
+
+    await createMeeting(page)
+    await expect(page.getByTestId('prepare-permission-guide')).toBeVisible()
+    await expect
+      .poll(async () => (await readState()).requests)
+      .toEqual(['audio+video', 'audio', 'video'])
+
+    const enumerations = (await readState()).enumerations
+    await page.evaluate(() => {
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange'))
+    })
+    await expect
+      .poll(async () => (await readState()).enumerations)
+      .toBeGreaterThan(enumerations)
+    expect((await readState()).requests).toEqual([
+      'audio+video',
+      'audio',
+      'video',
+    ])
+  })
 })
