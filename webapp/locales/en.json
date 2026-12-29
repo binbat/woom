@@ -75,6 +75,7 @@
   "hang_up": "Hang up",
   "member_count": "Members ({count})",
   "close_members": "Close members",
+  "close_panel": "Close panel",
   "mute_all": "Mute All",
   "me_suffix": "(Me)",
   "owner": "Owner",

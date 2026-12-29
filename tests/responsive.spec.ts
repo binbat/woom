@@ -200,8 +200,8 @@ test('recording indicators stay in the status row at short and 4K sizes', async 
   await page.getByTestId('settings-close').click()
 
   for (const viewport of [
-    { width: 812, height: 375 },
-    { width: 3840, height: 2160 },
+    { width: 812, height: 375, overlay: true },
+    { width: 3840, height: 2160, overlay: false },
   ]) {
     await page.setViewportSize(viewport)
     if (viewport.width < 1024) {
@@ -221,12 +221,18 @@ test('recording indicators stay in the status row at short and 4K sizes', async 
     expect(indicators.y + indicators.height).toBeLessThanOrEqual(
       status.y + status.height + 1
     )
-    expect(
-      indicators.x + indicators.width <= tile.x + 1 ||
-        indicators.x >= tile.x + tile.width - 1 ||
-        indicators.y + indicators.height <= tile.y + 1 ||
-        indicators.y >= tile.y + tile.height - 1
-    ).toBe(true)
+    if (viewport.overlay) {
+      // short landscape: the status row overlays the stage, so tiles extend
+      // beneath it and reclaim its height
+      expect(tile.y).toBeLessThan(status.y + status.height)
+    } else {
+      expect(
+        indicators.x + indicators.width <= tile.x + 1 ||
+          indicators.x >= tile.x + tile.width - 1 ||
+          indicators.y + indicators.height <= tile.y + 1 ||
+          indicators.y >= tile.y + tile.height - 1
+      ).toBe(true)
+    }
   }
 })
 

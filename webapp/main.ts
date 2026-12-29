@@ -9,6 +9,9 @@ import './lib/log'
 import { syncStorageVersion } from './lib/version'
 import { initSetting } from './store/setting'
 
+// iOS Safari ignores user-scalable=no; block pinch zoom explicitly
+document.addEventListener('gesturestart', event => event.preventDefault())
+
 // PWA: installable app shell (production only; dev proxies would fight the SW cache)
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   if (document.readyState === 'complete') {

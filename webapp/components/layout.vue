@@ -23,6 +23,7 @@ import { t } from '../lib/i18n'
 import { log, setLogMeeting } from '../lib/log'
 import { getStorageUserId } from '../lib/storage'
 import { isScreenStream, screenStreamId } from '../lib/stream'
+import { isMobile } from '../lib/util'
 import {
   audioRecordingAt,
   enabledPresentation,
@@ -59,6 +60,7 @@ import SvgDone from './svg/done.vue'
 import SvgEnd from './svg/end.vue'
 import SvgMembers from './svg/members.vue'
 import connectCableEvents from './use/cableEvents'
+import useMediaQuery from './use/mediaQuery'
 import useScreenShareClient from './use/screenShare'
 import useWhipClient from './use/whip'
 
@@ -376,6 +378,110 @@ const toggleMembers = () => {
   if (membersOpen.value) chatOpen.value = false
 }
 
+// On short landscape screens the status row and control bar overlay the
+// video stage instead of consuming its height. A tap on the stage toggles
+// them, a double tap on a tile pins it, and on phones they auto-hide.
+const CHROME_HIDE_DELAY_MS = 4000
+const DOUBLE_TAP_MS = 350
+const SPEAKER_SWIPE_MIN_PX = 48
+
+const phoneLandscape = useMediaQuery(
+  '(orientation: landscape) and (max-height: 500px)'
+)
+const chromeHidden = ref(false)
+let chromeTimer: number | undefined
+
+const clearChromeTimer = () => {
+  if (chromeTimer !== undefined) {
+    window.clearTimeout(chromeTimer)
+    chromeTimer = undefined
+  }
+}
+const scheduleChromeHide = () => {
+  clearChromeTimer()
+  if (!isMobile || !phoneLandscape.value || chatOpen.value || membersOpen.value)
+    return
+  chromeTimer = window.setTimeout(() => {
+    chromeTimer = undefined
+    chromeHidden.value = true
+  }, CHROME_HIDE_DELAY_MS)
+}
+const toggleChrome = () => {
+  chromeHidden.value = !chromeHidden.value
+  if (chromeHidden.value) {
+    clearChromeTimer()
+  } else {
+    scheduleChromeHide()
+  }
+}
+watch([phoneLandscape, chatOpen, membersOpen], ([landscape, chat, members]) => {
+  if (!landscape || chat || members) {
+    chromeHidden.value = false
+    clearChromeTimer()
+    return
+  }
+  scheduleChromeHide()
+})
+const pokeChrome = () => {
+  if (!chromeHidden.value) scheduleChromeHide()
+}
+
+let lastStageTapAt = 0
+let lastStageTapId = ''
+let stageTapTimer: number | undefined
+
+const onStageTap = (event: MouseEvent) => {
+  if (!phoneLandscape.value) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button, a, input, select, textarea')) return
+  const streamId =
+    target?.closest('[data-stream-id]')?.getAttribute('data-stream-id') ?? ''
+  const now = Date.now()
+  if (stageTapTimer !== undefined) {
+    window.clearTimeout(stageTapTimer)
+    stageTapTimer = undefined
+  }
+  if (
+    streamId &&
+    streamId === lastStageTapId &&
+    now - lastStageTapAt < DOUBLE_TAP_MS
+  ) {
+    lastStageTapAt = 0
+    if (streamId === selfStreamId || remoteUserStatus.value[streamId])
+      togglePin(streamId)
+    return
+  }
+  lastStageTapAt = now
+  lastStageTapId = streamId
+  stageTapTimer = window.setTimeout(() => {
+    stageTapTimer = undefined
+    toggleChrome()
+  }, DOUBLE_TAP_MS - 50)
+}
+
+// horizontal swipe on the speaker view cycles the focused participant
+let speakerSwipe: { pointerId: number; x: number; y: number } | null = null
+const onSpeakerPointerDown = (event: PointerEvent) => {
+  speakerSwipe =
+    event.pointerType === 'touch' &&
+    setting.layout === 'speaker' &&
+    !showPresentation.value
+      ? { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
+      : null
+}
+const onSpeakerPointerUp = (event: PointerEvent) => {
+  if (!speakerSwipe || event.pointerId !== speakerSwipe.pointerId) return
+  const dx = event.clientX - speakerSwipe.x
+  const dy = event.clientY - speakerSwipe.y
+  speakerSwipe = null
+  if (Math.abs(dx) < SPEAKER_SWIPE_MIN_PX) return
+  if (Math.abs(dx) < Math.abs(dy) * 1.5) return
+  const ids = [selfStreamId, ...orderedRemoteIds.value]
+  const current = ids.indexOf(focusedStreamId.value)
+  const next = ids[(current + (dx < 0 ? 1 : -1) + ids.length) % ids.length]
+  if (next) pinnedStreamId.value = next
+}
+
 let active = true
 let lifecycle = 0
 let events: EventSource | undefined
@@ -437,6 +543,11 @@ const invalidate = () => {
   cable = undefined
   window.clearTimeout(eventsRetry)
   window.clearInterval(heartbeat)
+  clearChromeTimer()
+  if (stageTapTimer !== undefined) {
+    window.clearTimeout(stageTapTimer)
+    stageTapTimer = undefined
+  }
   window.removeEventListener('beforeunload', cleanup)
   window.removeEventListener('unload', cleanup)
   window.removeEventListener('offline', handleOffline)
@@ -801,20 +912,29 @@ onUnmounted(() => {
 
 <template>
   <div
-    class="flex h-dvh flex-col overflow-hidden"
+    class="relative flex h-dvh flex-col overflow-hidden"
     :style="{
       paddingTop: 'env(safe-area-inset-top, 0px)',
       paddingRight: 'env(safe-area-inset-right, 0px)',
       paddingLeft: 'env(safe-area-inset-left, 0px)',
     }"
     data-testid="meeting-shell"
+    @pointerdown.capture="pokeChrome"
   >
     <div class="flex-1 min-h-0 flex overflow-hidden">
       <div class="flex min-w-0 flex-1 flex-col">
-        <div class="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-2" data-testid="layout-controls">
+        <div
+          class="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-2 phone-landscape:pointer-events-none phone-landscape:absolute phone-landscape:left-0 phone-landscape:top-0 phone-landscape:z-20 phone-landscape:bg-gradient-to-b phone-landscape:from-black/70 phone-landscape:to-transparent phone-landscape:px-3 phone-landscape:pb-6 phone-landscape:pt-1.5 phone-landscape:transition-opacity phone-landscape:duration-300"
+          :class="[
+            chromeHidden ? 'phone-landscape:invisible phone-landscape:opacity-0' : '',
+            // keep the strip clear of the filmstrip column in speaker view
+            showMain ? 'phone-landscape:right-44' : 'phone-landscape:right-0',
+          ]"
+          data-testid="layout-controls"
+        >
           <button
             type="button"
-            class="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-line bg-control px-2.5 py-1.5 text-xs text-accent transition-colors hover:bg-control-hover lg:hidden"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-line bg-control px-2.5 py-1.5 text-xs text-accent transition-colors hover:bg-control-hover phone-landscape:pointer-events-auto lg:hidden"
             :aria-label="t('copy_meeting_link')"
             :data-tooltip="t(copyStatus ? 'copied' : 'copy_meeting_link')"
             data-testid="mobile-meeting-id-copy"
@@ -842,7 +962,7 @@ onUnmounted(() => {
               {{ t('audio_recording_badge') }}
             </div>
           </div>
-          <div class="ml-auto flex items-center gap-2">
+          <div class="ml-auto flex items-center gap-2 phone-landscape:pointer-events-auto">
             <LayoutSelect />
             <select v-if="setting.layout === 'speaker'" :value="pinnedStreamId" class="input-control min-w-0 max-w-48 px-2 py-1.5 text-sm" :aria-label="t('focus_participant')" :data-tooltip="t('focus_participant')" data-testid="focus-participant" @change="pinnedStreamId = ($event.target as HTMLSelectElement).value">
               <option value="">{{ t('automatic_focus') }}</option>
@@ -851,10 +971,10 @@ onUnmounted(() => {
             </select>
           </div>
         </div>
-        <div class="relative flex-1 min-h-0 flex gap-4 p-4 overflow-hidden" :class="showMain ? 'flex-col short-wide:flex-row lg:flex-row justify-center-safe' : 'flex-col'" data-testid="video-stage">
+        <div class="relative flex-1 min-h-0 flex gap-4 p-4 overflow-hidden phone-landscape:gap-2 phone-landscape:p-2" :class="showMain ? 'flex-col short-wide:flex-row lg:flex-row justify-center-safe' : 'flex-col'" data-testid="video-stage" @click="onStageTap">
           <!-- Main video is a muted view of a stream owned by a persistent
                player or presentation subscription across layout changes. -->
-          <div v-if="showMain" class="flex-1 min-w-0 min-h-0 w-full flex items-center justify-center overflow-hidden">
+          <div v-if="showMain" class="flex-1 min-w-0 min-h-0 w-full touch-pan-y flex items-center justify-center overflow-hidden" data-testid="main-stage" @pointerdown="onSpeakerPointerDown" @pointerup="onSpeakerPointerUp">
             <Player
               v-if="showPresentation"
               data-testid="presentation-player"
@@ -916,10 +1036,14 @@ onUnmounted(() => {
       </MeetingPanel>
     </div>
 
-    <p v-if="whip.mediaNegotiationFailed" class="px-4 pb-2 text-center text-sm text-danger" role="alert" data-testid="media-negotiation-failed">{{ t('media_negotiation_failed') }}</p>
-    <p v-else-if="whip.videoUnavailable" class="px-4 pb-2 text-center text-sm text-warning" role="status" data-testid="video-negotiation-unavailable">{{ t('video_negotiation_unavailable') }}</p>
-    <div class="flex justify-center px-2 pb-4 sm:px-4" :style="{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom, 0px))' }">
-      <div class="panel flex w-full flex-nowrap items-center justify-center gap-1 px-2 py-2 sm:gap-3 sm:px-4 lg:w-auto lg:overflow-x-auto" data-testid="meeting-controls">
+    <p v-if="whip.mediaNegotiationFailed" class="px-4 pb-2 text-center text-sm text-danger phone-landscape:absolute phone-landscape:inset-x-0 phone-landscape:bottom-16 phone-landscape:z-20 phone-landscape:px-2 phone-landscape:pb-0" role="alert" data-testid="media-negotiation-failed">{{ t('media_negotiation_failed') }}</p>
+    <p v-else-if="whip.videoUnavailable" class="px-4 pb-2 text-center text-sm text-warning phone-landscape:absolute phone-landscape:inset-x-0 phone-landscape:bottom-16 phone-landscape:z-20 phone-landscape:px-2 phone-landscape:pb-0" role="status" data-testid="video-negotiation-unavailable">{{ t('video_negotiation_unavailable') }}</p>
+    <div
+      class="flex justify-center px-2 pb-4 sm:px-4 phone-landscape:pointer-events-none phone-landscape:absolute phone-landscape:inset-x-0 phone-landscape:bottom-0 phone-landscape:z-20 phone-landscape:px-2 phone-landscape:pb-1 phone-landscape:transition-opacity phone-landscape:duration-300"
+      :class="chromeHidden ? 'phone-landscape:invisible phone-landscape:opacity-0' : ''"
+      :style="{ paddingBottom: phoneLandscape ? 'max(0.375rem, env(safe-area-inset-bottom, 0px))' : 'max(1rem, env(safe-area-inset-bottom, 0px))' }"
+    >
+      <div class="panel flex w-full flex-nowrap items-center justify-center gap-1 px-2 py-2 sm:gap-3 sm:px-4 phone-landscape:pointer-events-auto lg:w-auto lg:overflow-x-auto" data-testid="meeting-controls">
         <button class="hidden lg:flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-transparent px-3 py-2 text-accent transition-colors hover:bg-control-hover" :aria-label="t('copy_meeting_link')" :data-tooltip="t(copyStatus ? 'copied' : 'copy_meeting_link')" data-testid="meeting-id-copy" @click="copyMeetingLink">
           <code class="font-mono text-sm tracking-wider" data-testid="meeting-id">{{ meetingId }}</code>
           <SvgDone v-if="copyStatus" class="size-4 text-success" />

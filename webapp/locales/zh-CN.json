@@ -75,6 +75,7 @@
   "hang_up": "挂断",
   "member_count": "成员（{count}）",
   "close_members": "关闭成员列表",
+  "close_panel": "关闭面板",
   "mute_all": "全体静音",
   "me_suffix": "（我）",
   "owner": "主持人",
