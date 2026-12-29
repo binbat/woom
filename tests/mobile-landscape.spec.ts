@@ -119,9 +119,7 @@ test('landscape panels dock as a right-side drawer', async ({ page }) => {
 
   // wait out the slide-in animation: the drawer settles flush to the right
   await expect
-    .poll(async () =>
-      Math.round((await panel.boundingBox())?.x ?? Number.NaN)
-    )
+    .poll(async () => Math.round((await panel.boundingBox())?.x ?? Number.NaN))
     .toBe(LANDSCAPE_PHONE.width - 320)
 
   // full-height drawer anchored to the right edge, under 2/3 of the width
