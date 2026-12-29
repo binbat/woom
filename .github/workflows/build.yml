@@ -7,11 +7,15 @@ on:
   pull_request: {}
   workflow_call: {}
   workflow_dispatch: {}
+  schedule:
+    # Monday 19:23 UTC: full-matrix cross-platform verification
+    - cron: '23 19 * * 1'
 
-# one active run per ref: pushing again cancels the outdated run. The literal
-# prefix keeps the reusable build/test calls from cancelling each other.
+# one active run per ref and trigger: pushing again cancels the outdated run.
+# The literal prefix keeps the reusable build/test calls from cancelling each
+# other, and the event name keeps scheduled runs away from deploy builds.
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 permissions:
@@ -26,16 +30,18 @@ jobs:
     steps:
       - id: os
         run: |
-          # pull requests build on ubuntu only: it is the fastest and
-          # cheapest runner, and macOS queue capacity flakes (queued jobs
-          # are cancelled after 15 minutes). The full matrix still runs on
-          # main via the deploy workflow's workflow_call and on manual
-          # workflow_dispatch runs.
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo 'value=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
-          else
-            echo 'value=["macos-latest", "ubuntu-latest", "windows-latest"]' >> "$GITHUB_OUTPUT"
-          fi
+          # pull requests and main deploy builds run on ubuntu only: it is
+          # the fastest and cheapest runner, and macOS queue capacity flakes
+          # (queued jobs are cancelled after 15 minutes, repeatedly breaking
+          # deploys). The full matrix runs weekly and on workflow_dispatch.
+          case "${{ github.event_name }}" in
+            pull_request | workflow_call)
+              echo 'value=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo 'value=["macos-latest", "ubuntu-latest", "windows-latest"]' >> "$GITHUB_OUTPUT"
+              ;;
+          esac
 
   build:
     needs: os-matrix
