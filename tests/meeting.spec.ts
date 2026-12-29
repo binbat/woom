@@ -23,6 +23,7 @@ test.describe('single user meeting', () => {
 
     // hang up returns to the prepare lobby
     await page.getByTestId('hang-up').click()
+    await page.getByTestId('leave-meeting').click()
     await expect(page.getByTestId('join-room')).toBeVisible()
   })
 

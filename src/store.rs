@@ -1562,6 +1562,8 @@ impl Store {
                                 .iter()
                                 .any(|participant| participant.leave_at.is_none())
                         });
+                // Any participant, including the room owner, may leave without
+                // ending the meeting; it ends when the last participant leaves.
                 let meeting = if has_active {
                     None
                 } else {
@@ -3222,6 +3224,71 @@ mod tests {
             .expect("timeout should end the meeting");
         assert_eq!(timed_out.kind, crate::events::MeetingLifecycleKind::Ended);
         assert!(timed_out.duration_secs.is_some());
+    }
+
+    #[tokio::test]
+    async fn owner_leaves_and_rejoins_without_ending_the_meeting() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        store.join(&room_id, "owner", None, None).await.unwrap();
+        store.join(&room_id, "guest", None, None).await.unwrap();
+
+        // The owner leaving does not end the meeting; it runs without a
+        // manager until the owner returns.
+        let event = store
+            .leave(&room_id, "owner", None)
+            .await
+            .unwrap()
+            .event
+            .unwrap();
+        assert!(event.meeting.is_none());
+        assert!(store.snapshot(&room_id).await.unwrap().meeting_no.is_some());
+
+        let rejoined = store
+            .join(&room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(rejoined.role, Role::Owner);
+        assert!(store.snapshot(&room_id).await.unwrap().meeting_no.is_some());
+
+        // The meeting ends when the last participant leaves.
+        store.leave(&room_id, "owner", None).await.unwrap();
+        let ended = store
+            .leave(&room_id, "guest", None)
+            .await
+            .unwrap()
+            .event
+            .unwrap()
+            .meeting
+            .unwrap();
+        assert_eq!(ended.kind, crate::events::MeetingLifecycleKind::Ended);
+        let record = store.record_by_meeting_no(&ended.meeting_id).await.unwrap();
+        assert_eq!(record.participants.len(), 2);
+        assert!(record.participants.iter().all(|p| p.leave_at.is_some()));
+    }
+
+    #[tokio::test]
+    async fn owner_timeout_keeps_the_meeting_running() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        let owner = store
+            .join(&room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .value;
+        store.join(&room_id, "guest", None, None).await.unwrap();
+
+        // Backdate the owner's stream so only the owner sweeps out.
+        store
+            .inner
+            .write()
+            .await
+            .stream_last_seen
+            .insert((owner.meeting_no.clone(), owner.stream_id.clone()), 0);
+        let events = store.sweep(now_secs(), 45, 60).await.unwrap();
+        assert!(events.iter().all(|event| event.meeting.is_none()));
+        assert!(store.snapshot(&room_id).await.unwrap().meeting_no.is_some());
     }
 
     #[tokio::test]

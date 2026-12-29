@@ -82,6 +82,10 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   active; archived records always have a duration. Legacy `endedAt` snapshots
   are converted on load using `endedAt - startedAt` (clamped to zero), while
   active entries stay null and an existing `durationSecs` takes precedence.
+- Meetings have no dedicated host role. Any participant, including the room
+  owner, may leave without ending the meeting; a meeting ends when its last
+  participant leaves or on explicit end. Meetings without the owner present
+  are valid and simply have no manager.
 - `woom_outbox` is written in the same transaction as business state and the
   per-room monotonically increasing revision. Meeting snapshots can carry
   lifecycle metadata for Agent SSE at `/api/rooms/{roomId}/events` and

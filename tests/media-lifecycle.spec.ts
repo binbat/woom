@@ -755,6 +755,7 @@ test.describe('device and media lifecycle', () => {
     await page.getByTestId('join-room').click()
     await expect(page.getByTestId('hang-up')).toBeVisible()
     await page.getByTestId('hang-up').click()
+    await page.getByTestId('leave-meeting').click()
     await expect(page.getByTestId('join-room')).toBeVisible()
     await page.waitForTimeout(11_000)
     expect(publishRequests).toHaveLength(0)
