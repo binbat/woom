@@ -11,6 +11,7 @@ import {
 } from '../../lib/device'
 import { log } from '../../lib/log'
 import {
+  enableOpusVbrAndDtx,
   preferPublishCodecs,
   sampleRtp,
   videoOfferDiagnostics,
@@ -516,9 +517,10 @@ export class WHIPContext extends Context {
           if (session.aborted) {
             throw new DOMException('Publish aborted', 'AbortError')
           }
-          offerSdp = offer.sdp
+          const sdp = enableOpusVbrAndDtx(offer.sdp ?? '')
+          offerSdp = sdp
           phase.value = 'whip_request'
-          return offer
+          return { ...offer, sdp }
         },
         async setLocalDescription(
           description?: RTCLocalSessionDescriptionInit
