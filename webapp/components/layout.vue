@@ -335,7 +335,7 @@ const activeCount = computed(
 )
 
 // The room owner additionally gets the end-for-everyone choice on hang-up.
-const isHost = computed(
+const isOwner = computed(
   () => roomInfo.value.owner !== '' && roomInfo.value.owner === localUserId
 )
 
@@ -582,9 +582,12 @@ const callEnd = () => {
 // Members hang up directly. The owner chooses between leaving (the meeting
 // continues without a manager) and ending the meeting for everyone.
 const hangupChoiceOpen = ref(false)
+const endMeetingPending = ref(false)
+const endMeetingError = ref(false)
 
 const onHangUp = () => {
-  if (isHost.value) {
+  if (isOwner.value) {
+    endMeetingError.value = false
     hangupChoiceOpen.value = true
   } else {
     callEnd()
@@ -596,12 +599,20 @@ const leaveDirectly = () => {
   callEnd()
 }
 
+// On failure the choice stays open with a visible error instead of silently
+// closing; the successful end arrives as a meeting snapshot and ends the call.
 const endForAll = async () => {
-  hangupChoiceOpen.value = false
+  if (endMeetingPending.value) return
+  endMeetingPending.value = true
+  endMeetingError.value = false
   try {
     await endMeeting(props.meetingId)
+    hangupChoiceOpen.value = false
   } catch (e) {
     log('warn', 'end_meeting_failed', String(e), { meetingId: props.meetingId })
+    endMeetingError.value = true
+  } finally {
+    endMeetingPending.value = false
   }
 }
 
@@ -1102,6 +1113,8 @@ onUnmounted(() => {
     </div>
     <HangupChoice
       v-if="hangupChoiceOpen"
+      :ending="endMeetingPending"
+      :end-error="endMeetingError"
       @leave="leaveDirectly"
       @end="endForAll"
       @close="hangupChoiceOpen = false"

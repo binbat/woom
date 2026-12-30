@@ -123,6 +123,7 @@
   "presenter": "演示者",
   "anyone": "任何人",
   "end_meeting": "结束会议",
+  "end_meeting_failed": "结束会议失败，请重试",
   "end": "结束",
   "theme": "主题",
   "language": "语言",
