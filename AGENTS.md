@@ -140,7 +140,11 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   bearer tokens; shared media-session authorization is rechecked on mutation.
 - `webapp/components/layout.vue` keeps auto/grid/speaker layouts. Shared
   screens take the main stage unless grid is selected or a participant is
-  pinned. Do not reparent/remount tiles to change layouts. Local preview is
+  pinned. With simultaneous shares the stage goes to the most recently
+  started one: the server stamps `screenStartedAt` on screen presence (stable
+  across heartbeats) so every client ranks shares identically, and
+  `webapp/store/atoms.ts` picks the newest stamp with a streamId tie-break.
+  Do not reparent/remount tiles to change layouts. Local preview is
   mirrored except for rear cameras and screen sharing. Hidden overflow remotes
   retain audio-only WHEP subscriptions. On short landscape screens
   (`phone-landscape`, max-height 500px) the status row and control bar overlay

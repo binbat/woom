@@ -101,13 +101,18 @@ watch(
 )
 
 watch(
-  [() => props.userStatus.screen, () => whep.value.stream],
+  [
+    () => props.userStatus.screen,
+    () => props.userStatus.screenStartedAt,
+    () => whep.value.stream,
+  ],
   () => {
     if (props.userStatus.screen) {
       registerPresentation(props.streamId, {
         streamId: props.streamId,
         name: `${props.userStatus.name}_Presentation`,
         stream: whep.value.stream,
+        startedAt: props.userStatus.screenStartedAt,
       })
     } else {
       unregisterPresentation(props.streamId)
