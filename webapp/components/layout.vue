@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   ApiError,
   type Caption,
+  endMeeting,
   getRoom,
   leaveMeeting,
   leaveMeetingKeepalive,
@@ -47,6 +48,7 @@ import { setting } from '../store/setting'
 import Captions from './captions.vue'
 import Chat from './chat.vue'
 import DeviceBar from './device.vue'
+import HangupChoice from './hangup-choice.vue'
 import LayoutSelect from './layout-select.vue'
 import MeetingPanel from './meeting-panel.vue'
 import Members from './members.vue'
@@ -332,6 +334,15 @@ const activeCount = computed(
   () => roomParticipants.value.filter(p => !p.leaveAt).length
 )
 
+// The room owner additionally gets the end-for-everyone choice on hang-up.
+const isOwner = computed(
+  () => roomInfo.value.owner !== '' && roomInfo.value.owner === localUserId
+)
+
+// Set by onMounted to the in-flight room detail fetch; the hang-up handler
+// awaits it so the owner choice cannot race the fetch on slow networks.
+let roomDetailReady: Promise<void> | undefined
+
 const videoOverrides = ref<Record<string, boolean>>({})
 const isRemoteVideoEnabled = (id: string) => {
   const override = videoOverrides.value[id]
@@ -570,6 +581,44 @@ const callEnd = () => {
       meetingId: props.meetingId,
     })
   })
+}
+
+// Members hang up directly. The owner chooses between leaving (the meeting
+// continues without a manager) and ending the meeting for everyone.
+const hangupChoiceOpen = ref(false)
+const endMeetingPending = ref(false)
+const endMeetingError = ref(false)
+
+const onHangUp = async () => {
+  await roomDetailReady
+  if (isOwner.value) {
+    endMeetingError.value = false
+    hangupChoiceOpen.value = true
+  } else {
+    callEnd()
+  }
+}
+
+const leaveDirectly = () => {
+  hangupChoiceOpen.value = false
+  callEnd()
+}
+
+// On failure the choice stays open with a visible error instead of silently
+// closing; the successful end arrives as a meeting snapshot and ends the call.
+const endForAll = async () => {
+  if (endMeetingPending.value) return
+  endMeetingPending.value = true
+  endMeetingError.value = false
+  try {
+    await endMeeting(props.meetingId)
+    hangupChoiceOpen.value = false
+  } catch (e) {
+    log('warn', 'end_meeting_failed', String(e), { meetingId: props.meetingId })
+    endMeetingError.value = true
+  } finally {
+    endMeetingPending.value = false
+  }
 }
 
 const applySnapshot = (data: RoomSnapshot) => {
@@ -840,20 +889,23 @@ onMounted(async () => {
   setLogMeeting(props.meetingId)
 
   const generation = lifecycle
-  try {
-    const detail = await getRoom(props.meetingId)
-    if (isCurrent(generation)) {
-      roomInfo.value = { ...roomInfo.value, owner: detail.owner }
-      eventsStream = detail.eventsStream
-      // Seed the mute-all baseline at join from REST. The events transport
-      // delivers its first snapshot later (SSE connect, or cable channel
-      // open + resync); without this, a mute-all fired in that window is
-      // silently absorbed as the baseline instead of muting me.
-      if (lastMuteAllAt === null) lastMuteAllAt = detail.muteAllAt
+  roomDetailReady = (async () => {
+    try {
+      const detail = await getRoom(props.meetingId)
+      if (isCurrent(generation)) {
+        roomInfo.value = { ...roomInfo.value, owner: detail.owner }
+        eventsStream = detail.eventsStream
+        // Seed the mute-all baseline at join from REST. The events transport
+        // delivers its first snapshot later (SSE connect, or cable channel
+        // open + resync); without this, a mute-all fired in that window is
+        // silently absorbed as the baseline instead of muting me.
+        if (lastMuteAllAt === null) lastMuteAllAt = detail.muteAllAt
+      }
+    } catch {
+      /* room may be gone */
     }
-  } catch {
-    /* room may be gone */
-  }
+  })()
+  await roomDetailReady
 
   if (isCurrent(generation)) {
     if (pendingCreateRecording.value?.roomId === props.meetingId) {
@@ -1062,10 +1114,18 @@ onUnmounted(() => {
           <span v-if="unread" class="absolute -top-1 -right-1 inline-grid place-items-center min-w-4 h-4 px-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold" data-testid="chat-unread">{{ unread }}</span>
         </button>
 
-        <button class="inline-grid place-items-center w-11 h-11 rounded-full text-white bg-rose-600 shadow-lg shadow-rose-950/40 transition-colors hover:bg-rose-500 max-lg:order-6 lg:w-14 lg:h-10" data-testid="hang-up" :aria-label="t('hang_up')" :data-tooltip="t('hang_up')" @click="callEnd()">
+        <button class="inline-grid place-items-center w-11 h-11 rounded-full text-white bg-rose-600 shadow-lg shadow-rose-950/40 transition-colors hover:bg-rose-500 max-lg:order-6 lg:w-14 lg:h-10" data-testid="hang-up" :aria-label="t('hang_up')" :data-tooltip="t('hang_up')" @click="onHangUp()">
           <SvgEnd />
         </button>
       </div>
     </div>
+    <HangupChoice
+      v-if="hangupChoiceOpen"
+      :ending="endMeetingPending"
+      :end-error="endMeetingError"
+      @leave="leaveDirectly"
+      @end="endForAll"
+      @close="hangupChoiceOpen = false"
+    />
   </div>
 </template>

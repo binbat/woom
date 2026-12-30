@@ -23,6 +23,26 @@ test.describe('single user meeting', () => {
 
     // hang up returns to the prepare lobby
     await page.getByTestId('hang-up').click()
+    await page.getByTestId('leave-meeting').click()
+    await expect(page.getByTestId('join-room')).toBeVisible()
+  })
+
+  test('failed end-for-all keeps the choice open with a visible error', async ({
+    page,
+  }) => {
+    await page.route('**/room/*/end', route =>
+      route.fulfill({ status: 500, body: 'boom' })
+    )
+    await createMeeting(page)
+    await joinRoom(page, 'Alice')
+
+    await page.getByTestId('hang-up').click()
+    await page.getByTestId('end-meeting-for-all').click()
+    await expect(page.getByTestId('end-meeting-error')).toBeVisible()
+    await expect(page.getByTestId('hangup-choice')).toBeVisible()
+    // Retrying is possible and leaving still works afterwards.
+    await expect(page.getByTestId('end-meeting-for-all')).toBeEnabled()
+    await page.getByTestId('leave-meeting').click()
     await expect(page.getByTestId('join-room')).toBeVisible()
   })
 

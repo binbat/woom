@@ -109,6 +109,7 @@ test('owner records a meeting and plays the recording back', async ({
 
   // leaving (last participant) archives the meeting with its recordings
   await page.getByTestId('hang-up').click()
+  await page.getByTestId('leave-meeting').click()
   const mpdPath = await waitForManifest(page, streamId)
 
   await page.goto(`/${roomId}/records`)
@@ -174,6 +175,7 @@ test('owner records audio without a video track and plays it back', async ({
   await expect(page.getByTestId('audio-recording-indicator')).toBeHidden()
   await page.getByTestId('settings-close').click()
   await page.getByTestId('hang-up').click()
+  await page.getByTestId('leave-meeting').click()
   const mpdPath = await waitForManifest(page, streamId)
 
   const manifest = await getLive777(
@@ -350,6 +352,7 @@ test.describe('AI minutes audio', () => {
 
     await page.getByTestId('settings-close').click()
     await page.getByTestId('hang-up').click()
+    await page.getByTestId('leave-meeting').click()
     await page.goto(`/${roomId}/records`)
     await page.getByTestId('record-expand').click()
     await expect(page.getByTestId('record-audio-transcript')).toContainText(

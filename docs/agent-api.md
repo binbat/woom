@@ -42,6 +42,11 @@ is enabled for browser users.
 Meeting, archived-record and recording persistence uses `startedAt` and
 `durationSecs`. No `endedAt` field is emitted.
 
+Meetings have no dedicated host lifecycle. Any publisher, including the room
+owner, may leave without ending the meeting; a meeting runs until its last
+participant leaves or `POST /api/meetings/{meetingId}/end` ends it
+explicitly. A meeting the owner never joined simply has no manager.
+
 ## Endpoints
 
 | Method | Path | Purpose |

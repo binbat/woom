@@ -46,6 +46,7 @@ test('same browser opens two tabs with distinct streams and shares screen to sel
 
     // Leaving tab 2 must not disconnect tab 1.
     await tab2.getByTestId('hang-up').click()
+    await tab2.getByTestId('leave-meeting').click()
     await expect(tab1.getByTestId('hang-up')).toBeVisible()
     await expect(tab1.getByTestId('video-tile')).toHaveCount(1)
     await expectVideoPlaying(tab1.getByTestId('video-self'))
