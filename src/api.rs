@@ -1642,6 +1642,7 @@ async fn set_presence(
         audio: body.audio,
         video: body.video,
         screen: body.screen,
+        screen_started_at: None,
     };
     let _guard = state.write_gate.lock().await;
     match state

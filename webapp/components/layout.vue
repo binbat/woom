@@ -129,22 +129,6 @@ const setTileStream = (id: string, stream: MediaStream) => {
 const setScreenTileStream = (id: string, stream: MediaStream) => {
   screenTileStreams.value = { ...screenTileStreams.value, [id]: stream }
 }
-watch(
-  [() => screenShare.value.userStatus.screen, () => screenShare.value.stream],
-  ([active, stream]) => {
-    setScreenTileStream(selfScreenStreamId, stream)
-    if (active) {
-      registerPresentation(selfScreenStreamId, {
-        streamId: selfScreenStreamId,
-        name: `${whip.value.userStatus.name}_Presentation`,
-        stream,
-      })
-    } else {
-      unregisterPresentation(selfScreenStreamId)
-    }
-  },
-  { immediate: true }
-)
 const togglePin = (id: string) => {
   if (pinnedStreamId.value === id) {
     pinnedStreamId.value = ''
@@ -313,6 +297,29 @@ const messages = ref<Message[]>([])
 const seenMessages = new Set<string>()
 const captions = ref<Caption[]>([])
 const streamsAll = ref<Record<string, Stream>>({})
+
+watch(
+  [
+    () => screenShare.value.userStatus.screen,
+    () => screenShare.value.stream,
+    // settles the stage order once the server-stamped echo arrives
+    () => streamsAll.value[selfScreenStreamId]?.screenStartedAt,
+  ],
+  ([active, stream, startedAt]) => {
+    setScreenTileStream(selfScreenStreamId, stream)
+    if (active) {
+      registerPresentation(selfScreenStreamId, {
+        streamId: selfScreenStreamId,
+        name: `${whip.value.userStatus.name}_Presentation`,
+        stream,
+        startedAt,
+      })
+    } else {
+      unregisterPresentation(selfScreenStreamId)
+    }
+  },
+  { immediate: true }
+)
 
 // partial caption results share an id and revise in place; bounded so a long
 // meeting cannot grow the list without limit (display expiry is in Captions)

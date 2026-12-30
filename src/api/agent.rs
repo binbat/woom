@@ -277,6 +277,7 @@ async fn set_initial_presence(
         audio: request.audio.unwrap_or(true),
         video: request.video.unwrap_or(false),
         screen: false,
+        screen_started_at: None,
     };
     match state
         .store

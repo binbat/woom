@@ -1840,17 +1840,25 @@ impl Store {
             };
             presence.user_id = user_id.to_string();
             let now = now_secs();
-            inner
-                .presence
-                .entry(meeting_no.clone())
-                .or_default()
-                .insert(
-                    target_stream.clone(),
-                    TimedPresence {
-                        value: presence,
-                        updated_at: now,
-                    },
-                );
+            let stream_presence = inner.presence.entry(meeting_no.clone()).or_default();
+            // Keep the first stamp while a share stays active so heartbeats do
+            // not reorder the stage; a stopped share starts fresh next time.
+            presence.screen_started_at = if presence.screen {
+                stream_presence
+                    .get(&target_stream)
+                    .filter(|existing| existing.value.screen)
+                    .and_then(|existing| existing.value.screen_started_at)
+                    .or(Some(now))
+            } else {
+                None
+            };
+            stream_presence.insert(
+                target_stream.clone(),
+                TimedPresence {
+                    value: presence,
+                    updated_at: now,
+                },
+            );
             inner
                 .last_seen
                 .insert((meeting_no.clone(), user_id.to_string()), now);
@@ -3592,6 +3600,65 @@ mod tests {
             }
             assert_eq!(inner.data.records.len(), ended);
         }
+    }
+
+    #[tokio::test]
+    async fn screen_presence_keeps_first_started_stamp() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        let joined = store
+            .join(&room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .value;
+        let screen = store
+            .register_screen(&room_id, "owner", &joined.stream_id)
+            .await
+            .unwrap()
+            .value
+            .stream_id;
+        let sharing = || Presence {
+            screen: true,
+            ..Presence::default()
+        };
+
+        store
+            .set_presence(&room_id, "owner", Some(&screen), sharing())
+            .await
+            .unwrap();
+        let started = store.snapshot(&room_id).await.unwrap().streams[&screen]
+            .screen_started_at
+            .expect("screen share is stamped");
+
+        // heartbeats keep the first stamp
+        store
+            .set_presence(&room_id, "owner", Some(&screen), sharing())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.snapshot(&room_id).await.unwrap().streams[&screen].screen_started_at,
+            Some(started)
+        );
+
+        // stopping the share clears the stamp
+        store
+            .set_presence(&room_id, "owner", Some(&screen), Presence::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.snapshot(&room_id).await.unwrap().streams[&screen].screen_started_at,
+            None
+        );
+
+        // sharing again starts a fresh stamp
+        store
+            .set_presence(&room_id, "owner", Some(&screen), sharing())
+            .await
+            .unwrap();
+        let restarted = store.snapshot(&room_id).await.unwrap().streams[&screen]
+            .screen_started_at
+            .expect("restarted share is stamped");
+        assert!(restarted >= started);
     }
 
     #[tokio::test]
