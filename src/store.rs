@@ -4451,6 +4451,10 @@ mod tests {
             second.room_state(&room.room_id).await.unwrap().room.owner,
             "owner"
         );
+        // Anchor the replay cursor before the test's own writes: a database
+        // that already holds outbox rows must not push them out of the
+        // 1000-row window read below.
+        let outbox_base = second.outbox_latest_sequence().await.unwrap();
         let meeting = first
             .join(&room.room_id, "owner", None, None)
             .await
@@ -4506,7 +4510,7 @@ mod tests {
                 .unwrap(),
             Some("node-a".into())
         );
-        let events = second.outbox_after(0, 1000).await.unwrap();
+        let events = second.outbox_after(outbox_base, 1000).await.unwrap();
         assert!(events.iter().any(|(_, event)| {
             event.room_id == room.room_id
                 && matches!(&event.payload, crate::events::EventPayload::Message(message) if message.message.content == "shared")
