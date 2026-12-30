@@ -339,6 +339,10 @@ const isOwner = computed(
   () => roomInfo.value.owner !== '' && roomInfo.value.owner === localUserId
 )
 
+// Set by onMounted to the in-flight room detail fetch; the hang-up handler
+// awaits it so the owner choice cannot race the fetch on slow networks.
+let roomDetailReady: Promise<void> | undefined
+
 const videoOverrides = ref<Record<string, boolean>>({})
 const isRemoteVideoEnabled = (id: string) => {
   const override = videoOverrides.value[id]
@@ -585,7 +589,8 @@ const hangupChoiceOpen = ref(false)
 const endMeetingPending = ref(false)
 const endMeetingError = ref(false)
 
-const onHangUp = () => {
+const onHangUp = async () => {
+  await roomDetailReady
   if (isOwner.value) {
     endMeetingError.value = false
     hangupChoiceOpen.value = true
@@ -884,20 +889,23 @@ onMounted(async () => {
   setLogMeeting(props.meetingId)
 
   const generation = lifecycle
-  try {
-    const detail = await getRoom(props.meetingId)
-    if (isCurrent(generation)) {
-      roomInfo.value = { ...roomInfo.value, owner: detail.owner }
-      eventsStream = detail.eventsStream
-      // Seed the mute-all baseline at join from REST. The events transport
-      // delivers its first snapshot later (SSE connect, or cable channel
-      // open + resync); without this, a mute-all fired in that window is
-      // silently absorbed as the baseline instead of muting me.
-      if (lastMuteAllAt === null) lastMuteAllAt = detail.muteAllAt
+  roomDetailReady = (async () => {
+    try {
+      const detail = await getRoom(props.meetingId)
+      if (isCurrent(generation)) {
+        roomInfo.value = { ...roomInfo.value, owner: detail.owner }
+        eventsStream = detail.eventsStream
+        // Seed the mute-all baseline at join from REST. The events transport
+        // delivers its first snapshot later (SSE connect, or cable channel
+        // open + resync); without this, a mute-all fired in that window is
+        // silently absorbed as the baseline instead of muting me.
+        if (lastMuteAllAt === null) lastMuteAllAt = detail.muteAllAt
+      }
+    } catch {
+      /* room may be gone */
     }
-  } catch {
-    /* room may be gone */
-  }
+  })()
+  await roomDetailReady
 
   if (isCurrent(generation)) {
     if (pendingCreateRecording.value?.roomId === props.meetingId) {
