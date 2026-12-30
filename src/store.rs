@@ -1843,12 +1843,13 @@ impl Store {
             let stream_presence = inner.presence.entry(meeting_no.clone()).or_default();
             // Keep the first stamp while a share stays active so heartbeats do
             // not reorder the stage; a stopped share starts fresh next time.
+            // Millisecond resolution: same-second shares must not tie.
             presence.screen_started_at = if presence.screen {
                 stream_presence
                     .get(&target_stream)
                     .filter(|existing| existing.value.screen)
                     .and_then(|existing| existing.value.screen_started_at)
-                    .or(Some(now))
+                    .or(Some(woom_usage::now_ms()))
             } else {
                 None
             };

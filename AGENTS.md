@@ -142,9 +142,10 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   screens take the main stage unless grid is selected or a participant is
   pinned. With simultaneous shares the stage goes to the most recently
   started one: the server stamps `screenStartedAt` on screen presence (stable
-  across heartbeats) so every client ranks shares identically, and
-  `webapp/store/atoms.ts` picks the newest stamp with a streamId tie-break.
-  Do not reparent/remount tiles to change layouts. Local preview is
+  across heartbeats) and layout.vue selects the newest stamp as a pure
+  function of presence data (streamId tie-break), so every client agrees on
+  the stage without any component registration order. Do not reparent/remount
+  tiles to change layouts. Local preview is
   mirrored except for rear cameras and screen sharing. Hidden overflow remotes
   retain audio-only WHEP subscriptions. On short landscape screens
   (`phone-landscape`, max-height 500px) the status row and control bar overlay

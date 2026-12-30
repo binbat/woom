@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { Stream, StreamState } from '../../lib/api'
 import { t } from '../../lib/i18n'
-import { registerPresentation, unregisterPresentation } from '../../store/atoms'
 import SvgVideo from '../svg/video.vue'
 import useWhepClient from '../use/whep'
 import Detail from './detail.vue'
@@ -89,34 +88,12 @@ watch(
 // useWhepClient reference counting so tile <-> overflow handoffs keep live audio.
 onBeforeUnmount(() => {
   whep.value.setPlaybackElement(null)
-  unregisterPresentation(props.streamId)
 })
 
 watch(
   () => props.userStatus,
   userStatus => {
     whep.value.setRemoteStatus(userStatus)
-  },
-  { immediate: true }
-)
-
-watch(
-  [
-    () => props.userStatus.screen,
-    () => props.userStatus.screenStartedAt,
-    () => whep.value.stream,
-  ],
-  () => {
-    if (props.userStatus.screen) {
-      registerPresentation(props.streamId, {
-        streamId: props.streamId,
-        name: `${props.userStatus.name}_Presentation`,
-        stream: whep.value.stream,
-        startedAt: props.userStatus.screenStartedAt,
-      })
-    } else {
-      unregisterPresentation(props.streamId)
-    }
   },
   { immediate: true }
 )

@@ -166,7 +166,7 @@ interface Stream {
   audio: boolean
   video: boolean
   screen: boolean
-  /** server-stamped start time (secs) of an active screen share */
+  /** server-stamped start time (ms) of an active screen share */
   screenStartedAt?: number
 }
 

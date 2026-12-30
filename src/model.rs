@@ -128,8 +128,9 @@ pub struct Presence {
     pub audio: bool,
     pub video: bool,
     pub screen: bool,
-    /// Server-stamped start of the active screen share, stable across
-    /// heartbeats so every client ranks simultaneous shares identically.
+    /// Server-stamped start of the active screen share in milliseconds,
+    /// stable across heartbeats so every client ranks simultaneous shares
+    /// identically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_started_at: Option<i64>,
 }

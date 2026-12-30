@@ -1150,4 +1150,52 @@ test.describe('device and media lifecycle', () => {
       await bobContext.close()
     }
   })
+
+  // The stage must be a deterministic function of share start order: the
+  // newest share takes it on every client, including late joiners whose SSE
+  // snapshot arrives in arbitrary stream order.
+  test('newest share takes the stage for present and late-joining viewers', async ({
+    browser,
+  }) => {
+    const aliceContext = await browser.newContext()
+    const bobContext = await browser.newContext()
+    const carolContext = await browser.newContext()
+    const alice = await aliceContext.newPage()
+    const bob = await bobContext.newPage()
+    const carol = await carolContext.newPage()
+    try {
+      await mockDisplayMedia(alice)
+      await mockDisplayMedia(bob)
+      const roomId = await createMeeting(alice)
+      await joinRoom(alice, 'Alice')
+      await joinMeetingFromWelcome(bob, roomId)
+      await joinRoom(bob, 'Bob')
+      const aliceScreen = `${await getStreamId(alice)}-screen`
+      const bobScreen = `${await getStreamId(bob)}-screen`
+      const aliceStage = alice.getByTestId('presentation-player')
+      const bobStage = bob.getByTestId('presentation-player')
+      const carolStage = carol.getByTestId('presentation-player')
+
+      await alice.getByTestId('toggle-screen').click()
+      await expect(aliceStage).toHaveAttribute('data-stream-id', aliceScreen)
+      await expect(bobStage).toHaveAttribute('data-stream-id', aliceScreen)
+
+      await bob.getByTestId('toggle-screen').click()
+      await expect(aliceStage).toHaveAttribute('data-stream-id', bobScreen)
+      await expect(bobStage).toHaveAttribute('data-stream-id', bobScreen)
+
+      await joinMeetingFromWelcome(carol, roomId)
+      await joinRoom(carol, 'Carol')
+      await expect(carolStage).toHaveAttribute('data-stream-id', bobScreen)
+
+      await bob.getByTestId('toggle-screen').click()
+      await expect(aliceStage).toHaveAttribute('data-stream-id', aliceScreen)
+      await expect(bobStage).toHaveAttribute('data-stream-id', aliceScreen)
+      await expect(carolStage).toHaveAttribute('data-stream-id', aliceScreen)
+    } finally {
+      await aliceContext.close()
+      await bobContext.close()
+      await carolContext.close()
+    }
+  })
 })

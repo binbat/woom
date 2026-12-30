@@ -27,7 +27,6 @@ import { isScreenStream, screenStreamId } from '../lib/stream'
 import { isMobile } from '../lib/util'
 import {
   audioRecordingAt,
-  enabledPresentation,
   joinedMeetingNo,
   joinPassword,
   localStreamId,
@@ -36,13 +35,10 @@ import {
   meetingJoined,
   minutesRecordingAt,
   pendingCreateRecording,
-  presentationStream,
   recordingAt,
-  registerPresentation,
   roomInfo,
   roomParticipants,
   type UserStatus,
-  unregisterPresentation,
 } from '../store/atoms'
 import { setting } from '../store/setting'
 import Captions from './captions.vue'
@@ -157,6 +153,39 @@ const showMain = computed(
   () => showPresentation.value || setting.layout === 'speaker'
 )
 const remoteScreenIds = computed(() => Object.keys(remoteScreenStatus.value))
+// Stage selection is a pure function of presence data so every client agrees:
+// the newest server-stamped share wins (an unstamped local share counts as
+// newest until its echo arrives), ties break by streamId. Deriving membership
+// from component registration order made the stage diverge between viewers
+// (https://github.com/binbat/woom/issues/47).
+const stageScreenId = computed(() => {
+  let best = ''
+  let bestRank = Number.NEGATIVE_INFINITY
+  const consider = (id: string, startedAt?: number) => {
+    const rank = startedAt ?? Number.POSITIVE_INFINITY
+    if (rank > bestRank || (rank === bestRank && id > best)) {
+      best = id
+      bestRank = rank
+    }
+  }
+  if (screenShare.value.userStatus.screen) {
+    consider(
+      selfScreenStreamId,
+      streamsAll.value[selfScreenStreamId]?.screenStartedAt
+    )
+  }
+  for (const [id, status] of Object.entries(remoteScreenStatus.value)) {
+    consider(id, status.screenStartedAt)
+  }
+  return best
+})
+const presentationStream = computed(() => ({
+  streamId: stageScreenId.value,
+  stream: screenTileStreams.value[stageScreenId.value] ?? emptyStream,
+}))
+const enabledPresentation = computed(
+  () => presentationStream.value.stream.getVideoTracks().length !== 0
+)
 const visibleScreenTileIds = computed(() => {
   if (showPresentation.value) return []
   const local = screenShare.value.userStatus.screen ? [selfScreenStreamId] : []
@@ -299,24 +328,9 @@ const captions = ref<Caption[]>([])
 const streamsAll = ref<Record<string, Stream>>({})
 
 watch(
-  [
-    () => screenShare.value.userStatus.screen,
-    () => screenShare.value.stream,
-    // settles the stage order once the server-stamped echo arrives
-    () => streamsAll.value[selfScreenStreamId]?.screenStartedAt,
-  ],
-  ([active, stream, startedAt]) => {
+  [() => screenShare.value.userStatus.screen, () => screenShare.value.stream],
+  ([, stream]) => {
     setScreenTileStream(selfScreenStreamId, stream)
-    if (active) {
-      registerPresentation(selfScreenStreamId, {
-        streamId: selfScreenStreamId,
-        name: `${whip.value.userStatus.name}_Presentation`,
-        stream,
-        startedAt,
-      })
-    } else {
-      unregisterPresentation(selfScreenStreamId)
-    }
   },
   { immediate: true }
 )
@@ -963,7 +977,6 @@ onUnmounted(() => {
   audioRecordingAt.value = null
   minutesRecordingAt.value = null
   whip.value.setSyncUserStatus(() => {})
-  unregisterPresentation(selfScreenStreamId)
   void screenShare.value.stop()
   void whip.value.stop()
 })
@@ -1037,6 +1050,7 @@ onUnmounted(() => {
             <Player
               v-if="showPresentation"
               data-testid="presentation-player"
+              :data-stream-id="presentationStream.streamId"
               :stream="presentationStream.stream"
               :muted="true"
               :video="true"
