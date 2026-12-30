@@ -1625,6 +1625,8 @@ struct PresenceRequest {
     state: String,
     audio: bool,
     video: bool,
+    // `screen` used to be client-reported; the store now derives it from the
+    // registered stream kind, so the field is accepted but ignored.
     screen: bool,
 }
 
@@ -1641,7 +1643,7 @@ async fn set_presence(
         state: body.state,
         audio: body.audio,
         video: body.video,
-        screen: body.screen,
+        screen: false,
         screen_started_at: None,
     };
     let _guard = state.write_gate.lock().await;

@@ -45,13 +45,20 @@ interface Meeting {
   minutesRecordingAt?: number | null
 }
 
+type ParticipantStreamKind = 'av' | 'screen'
+
+interface ParticipantStream {
+  id: string
+  kind: ParticipantStreamKind
+}
+
 interface Participant {
   userId: string
   name: string
   role: 'owner' | 'member'
   joinAt: number
   leaveAt?: number
-  streams?: string[]
+  streams?: ParticipantStream[]
 }
 
 interface RoomDetail extends Room {

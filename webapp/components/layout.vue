@@ -23,7 +23,7 @@ import {
 import { t } from '../lib/i18n'
 import { log, setLogMeeting } from '../lib/log'
 import { getStorageUserId } from '../lib/storage'
-import { isScreenStream, screenStreamId } from '../lib/stream'
+import { screenStreamId } from '../lib/stream'
 import { isMobile } from '../lib/util'
 import {
   audioRecordingAt,
@@ -681,7 +681,8 @@ const applySnapshot = (data: RoomSnapshot) => {
   const me = data.participants.find(p => p.userId === localUserId)
   if (
     data.meetingNo &&
-    (me?.leaveAt || (me?.streams && !me.streams.includes(selfStreamId)))
+    (me?.leaveAt ||
+      (me?.streams && !me.streams.some(s => s.id === selfStreamId)))
   ) {
     callEnd()
     return
@@ -699,8 +700,9 @@ const applySnapshot = (data: RoomSnapshot) => {
   const presentations: Record<string, Stream> = {}
   Object.entries(data.streams || {}).forEach(([id, status]) => {
     if (!id || id === selfStreamId || id === selfScreenStreamId) return
-    if (isScreenStream(id)) {
-      if (status.screen) presentations[id] = status
+    // screen is server-derived from the registered stream kind
+    if (status.screen) {
+      presentations[id] = status
     } else {
       participants[id] = status
     }
@@ -762,7 +764,7 @@ const restoreMeeting = (): Promise<void> => {
       if (
         detail.meeting?.meetingNo !== joinedMeetingNo.value ||
         !me ||
-        (me.streams && !me.streams.includes(selfStreamId))
+        (me.streams && !me.streams.some(s => s.id === selfStreamId))
       ) {
         callEnd()
         return

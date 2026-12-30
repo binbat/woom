@@ -3,12 +3,53 @@ use serde_json::Value;
 
 const SCREEN_STREAM_SUFFIX: &str = "-screen";
 
+/// Screen share ids are minted as `{primary}-screen` so the WebApp can derive
+/// its screen stream id before registering. The suffix is an id-format
+/// contract only; code must never derive a stream's kind from it, use
+/// [`ParticipantStream::kind`] / [`MediaSession::stream_kind`] instead.
 pub fn screen_stream_id(stream_id: &str) -> String {
     format!("{stream_id}{SCREEN_STREAM_SUFFIX}")
 }
 
-pub fn is_screen_stream(stream_id: &str) -> bool {
+/// Only for migrating legacy snapshots, whose sole kind encoding was the id
+/// suffix. All other decisions read the stored kind.
+fn legacy_id_was_screen(stream_id: &str) -> bool {
     stream_id.ends_with(SCREEN_STREAM_SUFFIX)
+}
+
+/// Kind of a participant media stream, recorded at registration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StreamKind {
+    /// Camera/microphone audio-visual stream.
+    #[default]
+    Av,
+    /// Screen share registered via `register_screen`.
+    Screen,
+}
+
+/// One media stream a participant owns.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticipantStream {
+    pub id: String,
+    pub kind: StreamKind,
+}
+
+impl ParticipantStream {
+    pub fn av(id: String) -> Self {
+        Self {
+            id,
+            kind: StreamKind::Av,
+        }
+    }
+
+    pub fn screen(id: String) -> Self {
+        Self {
+            id,
+            kind: StreamKind::Screen,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,7 +58,13 @@ pub struct MediaSession {
     pub user_id: String,
     pub stream_id: String,
     pub owner_stream_id: String,
+    /// Session transport direction: "whip" (publish) or "whep" (subscribe).
     pub kind: String,
+    /// Kind of the published stream, resolved from the participant registry
+    /// when the session was created; whep sessions and rows predating this
+    /// field keep the default.
+    #[serde(default)]
+    pub stream_kind: StreamKind,
     pub room_id: String,
     pub meeting_no: String,
     pub resource: String,
@@ -111,7 +158,7 @@ pub struct Participant {
     pub join_at: i64,
     pub leave_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub streams: Vec<String>,
+    pub streams: Vec<ParticipantStream>,
 }
 
 /// Ephemeral per-stream media state. This is signaling data with a TTL, not
@@ -237,6 +284,39 @@ pub(crate) fn migrate_legacy_durations(value: &mut Value) {
         migrate_data_durations(data);
     } else {
         migrate_data_durations(value);
+    }
+}
+
+/// Legacy snapshots store `participant.streams` as bare id strings whose only
+/// kind encoding was the `-screen` id suffix; rewrite them to typed entries.
+pub(crate) fn migrate_legacy_streams(value: &mut Value) {
+    if let Some(data) = value.get_mut("data") {
+        migrate_participant_streams(data);
+    } else {
+        migrate_participant_streams(value);
+    }
+}
+
+fn migrate_participant_streams(data: &mut Value) {
+    let Some(participants) = data.get_mut("participants").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for entries in participants.values_mut().filter_map(Value::as_array_mut) {
+        for participant in entries.iter_mut() {
+            let Some(streams) = participant.get_mut("streams").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for stream in streams.iter_mut() {
+                if let Some(id) = stream.as_str() {
+                    let kind = if legacy_id_was_screen(id) {
+                        "screen"
+                    } else {
+                        "av"
+                    };
+                    *stream = serde_json::json!({ "id": id, "kind": kind });
+                }
+            }
+        }
     }
 }
 

@@ -5,7 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
 
 use super::*;
-use crate::model::Message;
+use crate::model::{Message, ParticipantStream};
 
 mod admin;
 mod agent;
@@ -225,7 +225,10 @@ async fn screen_stream_registration_is_scoped_idempotent_and_leaves_primary_acti
         .unwrap();
     assert_eq!(
         participant.streams,
-        vec![guest_stream.clone(), screen_stream.clone()]
+        vec![
+            ParticipantStream::av(guest_stream.clone()),
+            ParticipantStream::screen(screen_stream.clone())
+        ]
     );
 
     let presence = bearer(
@@ -263,7 +266,10 @@ async fn screen_stream_registration_is_scoped_idempotent_and_leaves_primary_acti
         .find(|participant| participant.user_id == guest.stream_id)
         .unwrap();
     assert_eq!(participant.leave_at, None);
-    assert_eq!(participant.streams, vec![guest_stream.clone()]);
+    assert_eq!(
+        participant.streams,
+        vec![ParticipantStream::av(guest_stream.clone())]
+    );
 
     let appointed = bearer(
         client.patch(format!("{}/room/{room_id}", server.origin)),
