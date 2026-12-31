@@ -23,7 +23,7 @@ fn legacy_id_was_screen(stream_id: &str) -> bool {
 pub enum StreamKind {
     /// Camera/microphone audio-visual stream.
     #[default]
-    Av,
+    Camera,
     /// Screen share registered via `register_screen`.
     Screen,
 }
@@ -37,10 +37,10 @@ pub struct ParticipantStream {
 }
 
 impl ParticipantStream {
-    pub fn av(id: String) -> Self {
+    pub fn camera(id: String) -> Self {
         Self {
             id,
-            kind: StreamKind::Av,
+            kind: StreamKind::Camera,
         }
     }
 
@@ -279,7 +279,14 @@ pub struct RecordingInfo {
     pub duration_secs: Option<i64>,
 }
 
-pub(crate) fn migrate_legacy_durations(value: &mut Value) {
+/// Every legacy-state migration runs through this one entry so load sites
+/// never enumerate individual migrations.
+pub(crate) fn migrate_legacy(value: &mut Value) {
+    migrate_legacy_durations(value);
+    migrate_legacy_streams(value);
+}
+
+fn migrate_legacy_durations(value: &mut Value) {
     if let Some(data) = value.get_mut("data") {
         migrate_data_durations(data);
     } else {
@@ -289,7 +296,7 @@ pub(crate) fn migrate_legacy_durations(value: &mut Value) {
 
 /// Legacy snapshots store `participant.streams` as bare id strings whose only
 /// kind encoding was the `-screen` id suffix; rewrite them to typed entries.
-pub(crate) fn migrate_legacy_streams(value: &mut Value) {
+fn migrate_legacy_streams(value: &mut Value) {
     if let Some(data) = value.get_mut("data") {
         migrate_participant_streams(data);
     } else {
@@ -311,7 +318,7 @@ fn migrate_participant_streams(data: &mut Value) {
                     let kind = if legacy_id_was_screen(id) {
                         "screen"
                     } else {
-                        "av"
+                        "camera"
                     };
                     *stream = serde_json::json!({ "id": id, "kind": kind });
                 }

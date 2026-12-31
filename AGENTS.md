@@ -99,12 +99,12 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   `src/cluster.rs` uses compare-and-set room assignment and actual unique WHIP
   stream counts for capacity estimates.
 - Participant streams are typed entries (`ParticipantStream` with
-  `StreamKind`: `av` or `screen`) recorded at join/`register_screen` time.
+  `StreamKind`: `camera` or `screen`) recorded at join/`register_screen` time.
   Policy decisions — presence `screen` flags, the presenter gate, recording
   audio inclusion, usage purpose — read the stored kind, never the id format.
   The `-screen` id suffix survives only as the id-minting contract with the
-  WebApp and in the legacy-snapshot migration. Legacy `streams: [string]`
-  snapshots load through `migrate_legacy_streams`.
+  WebApp and in the legacy-snapshot migration. Legacy state loads through the
+  single `migrate_legacy` entry.
 - `src/execution.rs` owns `woom_leases`, `woom_jobs` and `woom_job_chunks`.
   New owners receive a larger epoch. Lease release does not reset epochs.
   Jobs are partitioned by AI endpoint so workers with different provider

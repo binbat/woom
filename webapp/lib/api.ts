@@ -45,7 +45,7 @@ interface Meeting {
   minutesRecordingAt?: number | null
 }
 
-type ParticipantStreamKind = 'av' | 'screen'
+type ParticipantStreamKind = 'camera' | 'screen'
 
 interface ParticipantStream {
   id: string

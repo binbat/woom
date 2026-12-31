@@ -226,7 +226,7 @@ async fn screen_stream_registration_is_scoped_idempotent_and_leaves_primary_acti
     assert_eq!(
         participant.streams,
         vec![
-            ParticipantStream::av(guest_stream.clone()),
+            ParticipantStream::camera(guest_stream.clone()),
             ParticipantStream::screen(screen_stream.clone())
         ]
     );
@@ -268,7 +268,7 @@ async fn screen_stream_registration_is_scoped_idempotent_and_leaves_primary_acti
     assert_eq!(participant.leave_at, None);
     assert_eq!(
         participant.streams,
-        vec![ParticipantStream::av(guest_stream.clone())]
+        vec![ParticipantStream::camera(guest_stream.clone())]
     );
 
     let appointed = bearer(

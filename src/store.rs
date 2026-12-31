@@ -15,9 +15,9 @@ use crate::helper;
 #[cfg(test)]
 use crate::model::RecordingKind;
 use crate::model::{
-    migrate_legacy_durations, migrate_legacy_streams, screen_stream_id, Caption, CaptionRoom,
-    CaptionSpeaker, MediaSession, Meeting, Message, Participant, ParticipantStream, Presence,
-    Record, RecordingInfo, RecordingMode, Role, Room, StreamKind,
+    migrate_legacy, screen_stream_id, Caption, CaptionRoom, CaptionSpeaker, MediaSession, Meeting,
+    Message, Participant, ParticipantStream, Presence, Record, RecordingInfo, RecordingMode, Role,
+    Room, StreamKind,
 };
 
 pub const PRESENCE_TTL_SECS: u64 = 45;
@@ -576,8 +576,7 @@ impl Store {
         let mut data = match tokio::fs::read(path).await {
             Ok(bytes) => {
                 let mut value = serde_json::from_slice::<serde_json::Value>(&bytes)?;
-                migrate_legacy_durations(&mut value);
-                migrate_legacy_streams(&mut value);
+                migrate_legacy(&mut value);
                 serde_json::from_value::<Data>(value)?
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Data::default(),
@@ -637,7 +636,7 @@ impl Store {
                     if participant.streams.is_empty() {
                         participant
                             .streams
-                            .push(ParticipantStream::av(participant.user_id.clone()));
+                            .push(ParticipantStream::camera(participant.user_id.clone()));
                     }
                     inner
                         .last_seen
@@ -732,8 +731,7 @@ impl Store {
             .await?;
         let version = row.get::<i64, _>("version") as u64;
         let mut payload = row.get("payload");
-        migrate_legacy_durations(&mut payload);
-        migrate_legacy_streams(&mut payload);
+        migrate_legacy(&mut payload);
         let stored: StoredInner = serde_json::from_value(payload)?;
         let mut guard = self.inner.write().await;
         // Apply only when the snapshot we read is strictly newer than the
@@ -840,8 +838,7 @@ impl Store {
             .fetch_one(&mut *transaction)
             .await?;
         let mut payload = row.get("payload");
-        migrate_legacy_durations(&mut payload);
-        migrate_legacy_streams(&mut payload);
+        migrate_legacy(&mut payload);
         let stored: StoredInner = serde_json::from_value(payload)?;
         let mut next = Inner::from(stored);
         let (value, events, changed) = command(&mut next)?;
@@ -1414,7 +1411,7 @@ impl Store {
                 if !participant.streams.iter().any(|s| s.id == stream_id) {
                     participant
                         .streams
-                        .push(ParticipantStream::av(stream_id.clone()));
+                        .push(ParticipantStream::camera(stream_id.clone()));
                 }
             } else {
                 participants.push(Participant {
@@ -1423,7 +1420,7 @@ impl Store {
                     role: role.clone(),
                     join_at: now,
                     leave_at: None,
-                    streams: vec![ParticipantStream::av(stream_id.clone())],
+                    streams: vec![ParticipantStream::camera(stream_id.clone())],
                 });
             }
             inner
@@ -1501,7 +1498,7 @@ impl Store {
                         "a screen stream cannot own another screen stream",
                     ));
                 }
-                Some(StreamKind::Av) => {}
+                Some(StreamKind::Camera) => {}
             }
             if !participant.streams.iter().any(|s| s.id == stream_id) {
                 participant
@@ -1862,7 +1859,7 @@ impl Store {
                     .streams
                     .iter()
                     .rev()
-                    .find(|s| s.kind == StreamKind::Av)
+                    .find(|s| s.kind == StreamKind::Camera)
                     .map(|s| s.id.clone())
                     .unwrap_or_else(|| user_id.to_string()),
             };
@@ -2094,7 +2091,7 @@ impl Store {
                                     .streams
                                     .iter()
                                     .filter(|stream| {
-                                        stream.kind == StreamKind::Av
+                                        stream.kind == StreamKind::Camera
                                             && presence
                                                 .get(stream.id.as_str())
                                                 .is_some_and(|presence| presence.audio)
@@ -4566,7 +4563,7 @@ mod tests {
         let state = store.room_state("123-456-789").await.unwrap();
         assert_eq!(
             state.participants[0].streams,
-            vec![ParticipantStream::av("owner".to_string())]
+            vec![ParticipantStream::camera("owner".to_string())]
         );
         assert_eq!(
             store
@@ -4627,7 +4624,7 @@ mod tests {
         assert_eq!(
             state.participants[0].streams,
             vec![
-                ParticipantStream::av("owner".to_string()),
+                ParticipantStream::camera("owner".to_string()),
                 ParticipantStream::screen("owner-screen".to_string())
             ]
         );
@@ -4657,7 +4654,7 @@ mod tests {
             stream_id: stream.into(),
             owner_stream_id: stream.into(),
             kind: "whip".into(),
-            stream_kind: StreamKind::Av,
+            stream_kind: StreamKind::Camera,
             room_id: room.into(),
             meeting_no: "meeting".into(),
             resource: format!("/session/{stream}"),
@@ -4736,7 +4733,7 @@ mod tests {
             stream_id: "owner".into(),
             owner_stream_id: "owner".into(),
             kind: "whip".into(),
-            stream_kind: StreamKind::Av,
+            stream_kind: StreamKind::Camera,
             room_id: room.room_id.clone(),
             meeting_no: meeting.meeting_no,
             resource: "/session/shared?resource=whip".into(),
