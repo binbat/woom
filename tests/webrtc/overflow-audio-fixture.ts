@@ -8,9 +8,10 @@ export { speakerStatus } from '../../webapp/store/atoms'
 const userStatus = {
   name: 'Overflow',
   state: StreamState.Connected,
-  audio: true,
-  video: true,
+  audioStartedAt: 1,
+  videoStartedAt: 1,
   screen: false,
+  screenStartedAt: 0,
 }
 
 export function mountAudioOnlyRemote(streamId = 'overflow-stream') {

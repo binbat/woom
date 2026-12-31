@@ -234,11 +234,15 @@ export class WHIPContext extends Context {
 
   toggleEnableAudio = async () =>
     this.setCurrentDeviceAudio(
-      this.userStatus.audio ? deviceNone.deviceId : this.currentDeviceAudio
+      this.userStatus.audioStartedAt > 0
+        ? deviceNone.deviceId
+        : this.currentDeviceAudio
     )
   toggleEnableVideo = async () =>
     this.setCurrentDeviceVideo(
-      this.userStatus.video ? deviceNone.deviceId : this.currentDeviceVideo
+      this.userStatus.videoStartedAt > 0
+        ? deviceNone.deviceId
+        : this.currentDeviceVideo
     )
   toggleEnableVirtualBackground = async () =>
     this.setCurrentDeviceVideo(
@@ -252,7 +256,10 @@ export class WHIPContext extends Context {
     try {
       if (this.virtualBackgroundEnabled && this.segmentation) {
         await this.segmentation.setBackground(id)
-      } else if (this.userStatus.video && !this.userStatus.screen) {
+      } else if (
+        this.userStatus.videoStartedAt > 0 &&
+        !this.userStatus.screen
+      ) {
         await this.setCurrentDeviceVideo(deviceSegmenter.deviceId)
       }
     } catch (error) {
@@ -689,7 +696,11 @@ export class WHIPContext extends Context {
 
   async setCurrentDeviceAudio(current: string) {
     const generation = ++this.audioGeneration
-    if (current === this.currentDeviceAudio && this.userStatus.audio) return
+    if (
+      current === this.currentDeviceAudio &&
+      this.userStatus.audioStartedAt > 0
+    )
+      return
 
     const mediaStream = await asyncGetAudioStream(current)
     if (generation !== this.audioGeneration) {
@@ -704,7 +715,10 @@ export class WHIPContext extends Context {
       ...currentStream.getVideoTracks(),
     ])
     stopTracks(currentStream, 'audio')
-    this.userStatus.audio = current !== deviceNone.deviceId
+    const audioOn = current !== deviceNone.deviceId
+    this.userStatus.audioStartedAt = audioOn
+      ? this.userStatus.audioStartedAt || Date.now()
+      : 0
     if (current !== deviceNone.deviceId) this.currentDeviceAudio = current
     this.sync()
     this.syncUserStatus(this.userStatus)
@@ -737,7 +751,7 @@ export class WHIPContext extends Context {
         deviceScreen.deviceId,
         deviceSegmenter.deviceId,
       ].includes(current) &&
-      !this.userStatus.video
+      this.userStatus.videoStartedAt === 0
     ) {
       this.normalVideoRequest = { current, constraints }
     }
@@ -747,7 +761,7 @@ export class WHIPContext extends Context {
       !force &&
       current === this.currentDeviceVideo &&
       this.currentVideoConstraints === constraints &&
-      this.userStatus.video &&
+      this.userStatus.videoStartedAt > 0 &&
       !this.virtualBackgroundEnabled
     )
       return true
@@ -888,7 +902,10 @@ export class WHIPContext extends Context {
     this.virtualBackgroundEnabled =
       current === deviceSegmenter.deviceId ||
       (preserveVirtualBackground && segmentation !== null)
-    this.userStatus.video = current !== deviceNone.deviceId
+    const videoOn = current !== deviceNone.deviceId
+    this.userStatus.videoStartedAt = videoOn
+      ? this.userStatus.videoStartedAt || Date.now()
+      : 0
     this.userStatus.screen = current === deviceScreen.deviceId
     const cameraSettings =
       segmentation?.getCameraSettings() || videoTracks[0]?.getSettings()
@@ -943,7 +960,7 @@ export class WHIPContext extends Context {
     this.stream = new MediaStream(currentStream.getAudioTracks())
     stopTracks(currentStream, 'video')
     this.virtualBackgroundEnabled = false
-    this.userStatus.video = false
+    this.userStatus.videoStartedAt = 0
     this.userStatus.screen = false
     this.sync()
     this.syncUserStatus(this.userStatus)
@@ -960,7 +977,11 @@ export class WHIPContext extends Context {
 
   async switchCamera() {
     const currentTrack = this.stream.getVideoTracks()[0]
-    if (!currentTrack || !this.userStatus.video || this.userStatus.screen)
+    if (
+      !currentTrack ||
+      this.userStatus.videoStartedAt === 0 ||
+      this.userStatus.screen
+    )
       return
 
     const switchId = crypto.randomUUID()

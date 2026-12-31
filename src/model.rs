@@ -172,14 +172,14 @@ pub struct Presence {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub avatar: String,
     pub state: String,
-    pub audio: bool,
-    pub video: bool,
-    /// Screen shares are expressed purely by this server-stamped start time
-    /// (milliseconds): present while a share is active, absent otherwise.
-    /// Stable across heartbeats so every client ranks simultaneous shares
-    /// identically.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub screen_started_at: Option<i64>,
+    /// On time in milliseconds while the microphone is on; 0 while off.
+    /// Server-stamped on off→on transitions and stable across heartbeats.
+    pub audio_started_at: i64,
+    /// Same as `audio_started_at`, for the camera.
+    pub video_started_at: i64,
+    /// Same as `audio_started_at`, for an active screen share; the share
+    /// itself comes from the registered stream kind, never from the client.
+    pub screen_started_at: i64,
 }
 
 /// One chat message inside a meeting.

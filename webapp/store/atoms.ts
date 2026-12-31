@@ -1,25 +1,5 @@
 import { ref } from 'vue'
-import {
-  defaultAiSelection,
-  type Participant,
-  type StreamState,
-} from '../lib/api'
-
-interface UserStatus {
-  userId?: string
-  /**
-   * nick name
-   */
-  name: string
-  avatar?: string
-  state: StreamState
-  audio: boolean
-  video: boolean
-  /** local device state only; server presence carries screenStartedAt */
-  screen?: boolean
-  /** server-stamped start time (ms) of an active screen share */
-  screenStartedAt?: number
-}
+import { defaultAiSelection, type Participant } from '../lib/api'
 
 const meetingAi = ref(defaultAiSelection())
 const meetingAiVersion = ref(0)
@@ -57,7 +37,6 @@ const roomInfo = ref<{ owner: string; presenter: string; locked: boolean }>({
 })
 const roomParticipants = ref<Participant[]>([])
 
-export type { UserStatus }
 export {
   adminMode,
   audioRecordingAt,

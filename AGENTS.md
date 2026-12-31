@@ -103,7 +103,10 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   Policy decisions — the presence share stamp, the presenter gate, recording
   audio inclusion, usage purpose — read the stored kind, never the id format.
   An active share is expressed solely by the server-stamped presence
-  `screenStartedAt`; there is no screen boolean on the wire. The `-screen` id
+  `screenStartedAt`; mic/camera states likewise arrive as
+  `audioStartedAt`/`videoStartedAt` — presence carries no booleans. Clients
+  report plain on/off states and the server stamps off→on transitions (0 =
+  off), keeping stamps comparable across clients. The `-screen` id
   suffix survives only as the id-minting contract with the WebApp and in the
   legacy-snapshot migration. Legacy state loads through the single
   `migrate_legacy` entry.

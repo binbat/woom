@@ -20,6 +20,13 @@ use crate::model::{
     Room, StreamKind,
 };
 
+fn started_at_transition(existing: Option<i64>, on: bool, now: i64) -> i64 {
+    if !on {
+        return 0;
+    }
+    existing.filter(|stamp| *stamp > 0).unwrap_or(now)
+}
+
 pub const PRESENCE_TTL_SECS: u64 = 45;
 pub const PARTICIPANT_TTL_SECS: u64 = 24 * 60 * 60;
 pub const MAX_MESSAGES_PER_MEETING: usize = 500;
@@ -1833,6 +1840,8 @@ impl Store {
         room_id: &str,
         user_id: &str,
         stream_id: Option<&str>,
+        audio: bool,
+        video: bool,
         mut presence: Presence,
     ) -> Result<Command<()>, StoreError> {
         self.persistent_command(move |inner| {
@@ -1879,17 +1888,31 @@ impl Store {
             }
             presence.user_id = user_id.to_string();
             let now = now_secs();
+            let now_ms = woom_usage::now_ms();
             let stream_presence = inner.presence.entry(meeting_no.clone()).or_default();
-            // Keep the first stamp while a share stays active so heartbeats do
-            // not reorder the stage; a stopped share starts fresh next time.
-            // Millisecond resolution: same-second shares must not tie.
+            // Stamps are server-side: an off→on transition mints `now`, `on`
+            // heartbeats keep the first stamp, and off clears to 0.
+            let existing = stream_presence.get(&target_stream);
+            presence.audio_started_at = started_at_transition(
+                existing.map(|entry| entry.value.audio_started_at),
+                audio,
+                now_ms,
+            );
+            presence.video_started_at = started_at_transition(
+                existing.map(|entry| entry.value.video_started_at),
+                video,
+                now_ms,
+            );
+            // Screen semantics follow the kind recorded at registration, and
+            // same-millisecond shares must not tie.
             presence.screen_started_at = if screen {
-                stream_presence
-                    .get(&target_stream)
-                    .and_then(|existing| existing.value.screen_started_at)
-                    .or(Some(woom_usage::now_ms()))
+                started_at_transition(
+                    existing.map(|entry| entry.value.screen_started_at),
+                    true,
+                    now_ms,
+                )
             } else {
-                None
+                0
             };
             stream_presence.insert(
                 target_stream.clone(),
@@ -2090,9 +2113,9 @@ impl Store {
                                     .iter()
                                     .filter(|stream| {
                                         stream.kind == StreamKind::Camera
-                                            && presence
-                                                .get(stream.id.as_str())
-                                                .is_some_and(|presence| presence.audio)
+                                            && presence.get(stream.id.as_str()).is_some_and(
+                                                |presence| presence.audio_started_at > 0,
+                                            )
                                     })
                                     .map(|stream| CaptionSpeaker {
                                         user_id: participant.user_id.clone(),
@@ -3660,21 +3683,20 @@ mod tests {
         let sharing = Presence::default;
 
         store
-            .set_presence(&room_id, "owner", Some(&screen), sharing())
+            .set_presence(&room_id, "owner", Some(&screen), false, false, sharing())
             .await
             .unwrap();
-        let started = store.snapshot(&room_id).await.unwrap().streams[&screen]
-            .screen_started_at
-            .expect("screen share is stamped");
+        let started = store.snapshot(&room_id).await.unwrap().streams[&screen].screen_started_at;
+        assert!(started > 0, "screen share is stamped");
 
         // heartbeats keep the first stamp
         store
-            .set_presence(&room_id, "owner", Some(&screen), sharing())
+            .set_presence(&room_id, "owner", Some(&screen), false, false, sharing())
             .await
             .unwrap();
         assert_eq!(
             store.snapshot(&room_id).await.unwrap().streams[&screen].screen_started_at,
-            Some(started)
+            started
         );
 
         // stopping the share (the screen stream leaves) clears the stamp
@@ -3692,12 +3714,10 @@ mod tests {
             .await
             .unwrap();
         store
-            .set_presence(&room_id, "owner", Some(&screen), sharing())
+            .set_presence(&room_id, "owner", Some(&screen), false, false, sharing())
             .await
             .unwrap();
-        let restarted = store.snapshot(&room_id).await.unwrap().streams[&screen]
-            .screen_started_at
-            .expect("restarted share is stamped");
+        let restarted = store.snapshot(&room_id).await.unwrap().streams[&screen].screen_started_at;
         assert!(restarted >= started);
     }
 
@@ -3717,29 +3737,114 @@ mod tests {
             .value
             .stream_id;
 
-        // A camera stream claiming to be a screen gets no share stamp.
+        // A camera stream gets no share stamp.
         store
             .set_presence(
                 &room_id,
                 "owner",
                 Some(&joined.stream_id),
+                false,
+                false,
                 Presence::default(),
             )
             .await
             .unwrap();
-        assert!(
-            store.snapshot(&room_id).await.unwrap().streams[&joined.stream_id]
-                .screen_started_at
-                .is_none()
+        assert_eq!(
+            store.snapshot(&room_id).await.unwrap().streams[&joined.stream_id].screen_started_at,
+            0
         );
 
         // A screen stream is reported as sharing without any client flag.
         store
-            .set_presence(&room_id, "owner", Some(&screen), Presence::default())
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(&screen),
+                false,
+                false,
+                Presence::default(),
+            )
             .await
             .unwrap();
         let presence = store.snapshot(&room_id).await.unwrap().streams[&screen].clone();
-        assert!(presence.screen_started_at.is_some());
+        assert!(presence.screen_started_at > 0);
+    }
+
+    #[tokio::test]
+    async fn presence_stamps_audio_video_transitions() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        let joined = store
+            .join(&room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .value;
+        let stream = joined.stream_id.as_str();
+        let stamps = async || {
+            let presence = store.snapshot(&room_id).await.unwrap().streams[stream].clone();
+            (presence.audio_started_at, presence.video_started_at)
+        };
+
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(stream),
+                true,
+                false,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        let (audio_on, video_off) = stamps().await;
+        assert!(audio_on > 0 && video_off == 0);
+
+        // heartbeats keep the first stamp
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(stream),
+                true,
+                true,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        let (audio_kept, video_on) = stamps().await;
+        assert_eq!(audio_kept, audio_on);
+        assert!(video_on > 0);
+
+        // turning off clears the stamp
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(stream),
+                false,
+                true,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        let (audio_off, video_kept) = stamps().await;
+        assert_eq!(audio_off, 0);
+        assert_eq!(video_kept, video_on);
+
+        // turning back on mints a fresh stamp
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(stream),
+                true,
+                true,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        let (audio_again, _) = stamps().await;
+        assert!(audio_again >= audio_on);
     }
 
     #[tokio::test]
@@ -3771,7 +3876,14 @@ mod tests {
             .unwrap();
         // Claiming the screen stream is not a screen must not bypass the gate.
         let result = store
-            .set_presence(&room_id, "guest", Some(&screen), Presence::default())
+            .set_presence(
+                &room_id,
+                "guest",
+                Some(&screen),
+                false,
+                false,
+                Presence::default(),
+            )
             .await;
         assert!(matches!(result, Err(StoreError::Forbidden)));
     }
@@ -3782,7 +3894,7 @@ mod tests {
         let room_id = room_with_owner(&store).await;
         store.join(&room_id, "owner", None, None).await.unwrap();
         store
-            .set_presence(&room_id, "owner", None, Presence::default())
+            .set_presence(&room_id, "owner", None, false, false, Presence::default())
             .await
             .unwrap();
         let now = now_secs();
@@ -3822,12 +3934,12 @@ mod tests {
             .unwrap();
         store.join(&room_id, "owner", None, None).await.unwrap();
         store
-            .set_presence(&room_id, "owner", None, Presence::default())
+            .set_presence(&room_id, "owner", None, false, false, Presence::default())
             .await
             .unwrap();
         let before_heartbeat = tokio::fs::read(&path).await.unwrap();
         store
-            .set_presence(&room_id, "owner", None, Presence::default())
+            .set_presence(&room_id, "owner", None, false, false, Presence::default())
             .await
             .unwrap();
         assert_eq!(before_heartbeat, tokio::fs::read(&path).await.unwrap());

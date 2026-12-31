@@ -32,15 +32,17 @@ const activeParticipants = computed(() =>
 
 const isOwner = computed(() => roomInfo.value.owner === localUserId)
 
-const presenceOf = (p: Participant): Partial<Stream> | undefined => {
+const presenceOf = (p: Participant) => {
   const entries = Object.entries(props.streams).filter(([id, s]) =>
     s.userId ? s.userId === p.userId : id === p.userId
   )
   if (!entries.length) return undefined
   return {
-    audio: entries.some(([, s]) => s.audio),
-    video: entries.some(([, s]) => s.video && s.screenStartedAt == null),
-    screen: entries.some(([, s]) => s.screenStartedAt != null),
+    audio: entries.some(([, s]) => s.audioStartedAt > 0),
+    video: entries.some(
+      ([, s]) => s.videoStartedAt > 0 && s.screenStartedAt === 0
+    ),
+    screen: entries.some(([, s]) => s.screenStartedAt > 0),
     avatar: entries.find(([, s]) => s.avatar)?.[1].avatar,
   }
 }

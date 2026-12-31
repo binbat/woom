@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import copy from 'copy-to-clipboard'
 import { computed, nextTick, onUnmounted, ref } from 'vue'
+import type { Stream } from '../../lib/api'
 import { StreamState } from '../../lib/api'
 import { t } from '../../lib/i18n'
-import type { UserStatus } from '../../store/atoms'
 import SvgClose from '../svg/close.vue'
 import SvgTip from '../svg/tip.vue'
 
 const props = defineProps<{
   streamId: string
   connStatus: string
-  userStatus: UserStatus
+  userStatus: Stream
   restart?: () => Promise<void>
 }>()
 
@@ -143,15 +143,15 @@ onUnmounted(() => {
             <dl class="mt-3 space-y-1 text-sm" data-testid="stream-media-status">
               <div class="flex items-center justify-between rounded-lg px-3 py-2">
                 <dt class="text-muted">{{ t('microphone') }}</dt>
-                <dd :class="userStatus.audio ? 'text-foreground' : 'text-subtle'">{{ userStatus.audio ? t('on') : t('off') }}</dd>
+                <dd :class="userStatus.audioStartedAt > 0 ? 'text-foreground' : 'text-subtle'">{{ userStatus.audioStartedAt > 0 ? t('on') : t('off') }}</dd>
               </div>
               <div class="flex items-center justify-between rounded-lg px-3 py-2">
                 <dt class="text-muted">{{ t('camera') }}</dt>
-                <dd :class="userStatus.video ? 'text-foreground' : 'text-subtle'">{{ userStatus.video ? t('on') : t('off') }}</dd>
+                <dd :class="userStatus.videoStartedAt > 0 ? 'text-foreground' : 'text-subtle'">{{ userStatus.videoStartedAt > 0 ? t('on') : t('off') }}</dd>
               </div>
               <div class="flex items-center justify-between rounded-lg px-3 py-2">
                 <dt class="text-muted">{{ t('screen_sharing') }}</dt>
-                <dd :class="userStatus.screen ? 'text-foreground' : 'text-subtle'">{{ userStatus.screen ? t('on') : t('off') }}</dd>
+                <dd :class="userStatus.screenStartedAt > 0 ? 'text-foreground' : 'text-subtle'">{{ userStatus.screenStartedAt > 0 ? t('on') : t('off') }}</dd>
               </div>
             </dl>
 

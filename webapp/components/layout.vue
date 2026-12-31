@@ -38,7 +38,6 @@ import {
   recordingAt,
   roomInfo,
   roomParticipants,
-  type UserStatus,
 } from '../store/atoms'
 import { setting } from '../store/setting'
 import Captions from './captions.vue'
@@ -73,8 +72,8 @@ const copyStatus = ref(false)
 const localUserId = getStorageUserId()
 const selfStreamId = localStreamId.value
 const selfScreenStreamId = screenStreamId(selfStreamId)
-const remoteUserStatus = ref<Record<string, UserStatus>>({})
-const remoteScreenStatus = ref<Record<string, UserStatus>>({})
+const remoteUserStatus = ref<Record<string, Stream>>({})
+const remoteScreenStatus = ref<Record<string, Stream>>({})
 
 const whip = useWhipClient(selfStreamId)
 const screenShare = useScreenShareClient(selfStreamId)
@@ -376,7 +375,7 @@ const isRemoteVideoEnabled = (id: string) => {
 }
 const focusedVideoEnabled = computed(
   () =>
-    !!focusedStatus.value?.video &&
+    (focusedStatus.value?.videoStartedAt ?? 0) > 0 &&
     (focusedStreamId.value === selfStreamId ||
       isRemoteVideoEnabled(focusedStreamId.value))
 )
@@ -691,7 +690,10 @@ const applySnapshot = (data: RoomSnapshot) => {
     lastMuteAllAt = data.muteAllAt
   } else if (data.muteAllAt > lastMuteAllAt) {
     lastMuteAllAt = data.muteAllAt
-    if (roomInfo.value.owner !== localUserId && whip.value.userStatus.audio) {
+    if (
+      roomInfo.value.owner !== localUserId &&
+      whip.value.userStatus.audioStartedAt > 0
+    ) {
       void whip.value.toggleEnableAudio()
     }
   }
@@ -701,7 +703,7 @@ const applySnapshot = (data: RoomSnapshot) => {
   Object.entries(data.streams || {}).forEach(([id, status]) => {
     if (!id || id === selfStreamId || id === selfScreenStreamId) return
     // an active share is expressed by the server-stamped start time
-    if (status.screenStartedAt != null) {
+    if (status.screenStartedAt > 0) {
       presentations[id] = status
     } else {
       participants[id] = status
@@ -1068,7 +1070,7 @@ onUnmounted(() => {
               :data-stream-id="focusedStreamId"
               :stream="focusedStream"
               :muted="true"
-              :audio="focusedStatus?.audio"
+              :audio="(focusedStatus?.audioStartedAt ?? 0) > 0"
               :video="focusedVideoEnabled"
               :name="focusedStatus?.name"
               :avatar="focusedStatus?.avatar"

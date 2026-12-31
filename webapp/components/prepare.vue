@@ -134,9 +134,9 @@ onUnmounted(() => {
         <code class="font-mono tracking-wider text-accent">{{ props.meetingId }}</code>
       </div>
       <div class="relative w-full">
-        <Player class="max-w-full" :stream="whip.stream" :muted="true" width="min(22.5rem, 92vw)" :audio="whip.userStatus.audio" :video="whip.userStatus.video" :self="true" :screen="whip.userStatus.screen" :facing-mode="whip.cameraFacingMode" :name="displayName" :avatar="displayAvatar" :show-mic-indicator="false" />
+        <Player class="max-w-full" :stream="whip.stream" :muted="true" width="min(22.5rem, 92vw)" :audio="whip.userStatus.audioStartedAt > 0" :video="whip.userStatus.videoStartedAt > 0" :self="true" :screen="whip.userStatus.screen" :facing-mode="whip.cameraFacingMode" :name="displayName" :avatar="displayAvatar" :show-mic-indicator="false" />
         <div
-          v-if="mediaState.initializing && !whip.userStatus.video"
+          v-if="mediaState.initializing && whip.userStatus.videoStartedAt === 0"
           class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 rounded-2xl bg-slate-950/90 p-4 text-center text-slate-200"
           data-testid="prepare-media-loading"
         >
@@ -144,7 +144,7 @@ onUnmounted(() => {
           <p class="text-sm text-muted">{{ t('camera_starting') }}</p>
         </div>
         <div
-          v-else-if="!whip.userStatus.video && (mediaState.videoDenied || mediaState.audioDenied)"
+          v-else-if="whip.userStatus.videoStartedAt === 0 && (mediaState.videoDenied || mediaState.audioDenied)"
           class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 rounded-2xl bg-slate-950/92 p-5 text-center"
           data-testid="prepare-permission-guide"
         >
@@ -188,7 +188,7 @@ onUnmounted(() => {
         <DeviceBar ref="deviceBar" prejoin :stream-id="localStreamId" @media-state="mediaState = $event" />
       </div>
 
-      <MicTest class="max-w-full" :stream="whip.stream" :audio="whip.userStatus.audio" />
+      <MicTest class="max-w-full" :stream="whip.stream" :audio="whip.userStatus.audioStartedAt > 0" />
 
       <button class="btn-primary min-w-44 text-lg" data-testid="join-room" :disabled="loading" @click="join()">
         <Loading v-if="loading" />

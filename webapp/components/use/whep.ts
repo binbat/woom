@@ -97,7 +97,7 @@ export class WHEPContext extends Context {
 
   setRemoteStatus = (userStatus: Stream) => {
     const videoChanged =
-      userStatus.video !== this.remoteStatus.video ||
+      userStatus.videoStartedAt > 0 !== this.remoteStatus.videoStartedAt > 0 ||
       (userStatus.screenStartedAt != null) !==
         (this.remoteStatus.screenStartedAt != null)
     this.remoteStatus = userStatus
@@ -109,7 +109,7 @@ export class WHEPContext extends Context {
         this.session.videoPlayed = false
         this.session.videoFramesWaiting = false
       }
-      if (!userStatus.video) this.clearVideoIssue()
+      if (userStatus.videoStartedAt === 0) this.clearVideoIssue()
     }
   }
 
@@ -562,7 +562,7 @@ export class WHEPContext extends Context {
           : 'remote_video_track_muted'
       suggestedAction =
         'check_publisher_camera_state_and_live777_media_forwarding'
-    } else if (this.remoteStatus.audio && !audioReceiving) {
+    } else if (this.remoteStatus.audioStartedAt > 0 && !audioReceiving) {
       diagnosis = 'audio_and_video_media_not_progressing'
       suggestedAction =
         'check_peer_connection_ice_state_and_stun_turn_connectivity'
@@ -596,7 +596,7 @@ export class WHEPContext extends Context {
       suggestedAction,
       audioReceiving,
       remote: {
-        video: this.remoteStatus.video,
+        video: this.remoteStatus.videoStartedAt > 0,
         screen: this.remoteStatus.screenStartedAt != null,
       },
       track: track && { muted: track.muted, readyState: track.readyState },
@@ -736,7 +736,8 @@ export class WHEPContext extends Context {
             .some(track => track.readyState === 'live' && !track.muted)
     session.audioPackets = audioPackets
 
-    const expectsVideo = this.videoEnabled && this.remoteStatus.video
+    const expectsVideo =
+      this.videoEnabled && this.remoteStatus.videoStartedAt > 0
     if (!expectsVideo) {
       this.clearVideoIssue()
     }
@@ -747,7 +748,7 @@ export class WHEPContext extends Context {
           audioReceiving,
           rtp
         )
-      : !this.remoteStatus.audio || audioReceiving
+      : this.remoteStatus.audioStartedAt === 0 || audioReceiving
     if (healthy) {
       this.healthySince ??= Date.now()
       if (Date.now() - this.healthySince >= HEALTHY_RESET_DELAY) {

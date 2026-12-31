@@ -170,13 +170,15 @@ interface Stream {
   name: string
   avatar?: string
   state: StreamState
-  audio: boolean
-  video: boolean
-  /** local device state only — server presence expresses an active share
-   * purely via screenStartedAt */
+  /** 0 while off; on time in ms while on (server-stamped for remote
+   * presence, locally set for the own stream) */
+  audioStartedAt: number
+  videoStartedAt: number
+  /** local device state only — an active share is expressed via
+   * screenStartedAt on the wire */
   screen?: boolean
-  /** server-stamped start time (ms) of an active screen share */
-  screenStartedAt?: number
+  /** 0 while not sharing; server-stamped share start (ms) while sharing */
+  screenStartedAt: number
 }
 
 interface AuthConfig {
@@ -413,7 +415,15 @@ async function setPresence(
     const res = await fetch(`/room/${id}/presence`, {
       headers: authHeaders(),
       method: 'PATCH',
-      body: JSON.stringify(streamId ? { ...status, streamId } : status),
+      body: JSON.stringify({
+        name: status.name,
+        avatar: status.avatar,
+        state: status.state,
+        // clients report plain states; the server stamps the on times
+        audio: status.audioStartedAt > 0,
+        video: status.videoStartedAt > 0,
+        ...(streamId ? { streamId } : {}),
+      }),
     })
     if (!res.ok) console.warn('presence rejected:', res.status)
     return res.ok

@@ -117,9 +117,10 @@ async function setup(page: Page, mode: Mode) {
     context.setRemoteStatus({
       name: 'Publisher',
       state: 'connected' as import('../../webapp/lib/api').StreamState,
-      audio: true,
-      video: true,
+      audioStartedAt: 1,
+      videoStartedAt: 1,
       screen: false,
+      screenStartedAt: 0,
     })
     await context.start()
     // Drive the same watchdog deterministically, without waiting real minutes.
