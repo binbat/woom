@@ -100,11 +100,13 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   stream counts for capacity estimates.
 - Participant streams are typed entries (`ParticipantStream` with
   `StreamKind`: `camera` or `screen`) recorded at join/`register_screen` time.
-  Policy decisions — presence `screen` flags, the presenter gate, recording
+  Policy decisions — the presence share stamp, the presenter gate, recording
   audio inclusion, usage purpose — read the stored kind, never the id format.
-  The `-screen` id suffix survives only as the id-minting contract with the
-  WebApp and in the legacy-snapshot migration. Legacy state loads through the
-  single `migrate_legacy` entry.
+  An active share is expressed solely by the server-stamped presence
+  `screenStartedAt`; there is no screen boolean on the wire. The `-screen` id
+  suffix survives only as the id-minting contract with the WebApp and in the
+  legacy-snapshot migration. Legacy state loads through the single
+  `migrate_legacy` entry.
 - `src/execution.rs` owns `woom_leases`, `woom_jobs` and `woom_job_chunks`.
   New owners receive a larger epoch. Lease release does not reset epochs.
   Jobs are partitioned by AI endpoint so workers with different provider

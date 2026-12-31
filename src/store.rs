@@ -1878,16 +1878,14 @@ impl Store {
                 return Err(StoreError::Forbidden);
             }
             presence.user_id = user_id.to_string();
-            presence.screen = screen;
             let now = now_secs();
             let stream_presence = inner.presence.entry(meeting_no.clone()).or_default();
             // Keep the first stamp while a share stays active so heartbeats do
             // not reorder the stage; a stopped share starts fresh next time.
             // Millisecond resolution: same-second shares must not tie.
-            presence.screen_started_at = if presence.screen {
+            presence.screen_started_at = if screen {
                 stream_presence
                     .get(&target_stream)
-                    .filter(|existing| existing.value.screen)
                     .and_then(|existing| existing.value.screen_started_at)
                     .or(Some(woom_usage::now_ms()))
             } else {
@@ -3659,10 +3657,7 @@ mod tests {
             .unwrap()
             .value
             .stream_id;
-        let sharing = || Presence {
-            screen: true,
-            ..Presence::default()
-        };
+        let sharing = Presence::default;
 
         store
             .set_presence(&room_id, "owner", Some(&screen), sharing())
@@ -3722,29 +3717,28 @@ mod tests {
             .value
             .stream_id;
 
-        // A camera stream claiming to be a screen is reported as non-screen.
+        // A camera stream claiming to be a screen gets no share stamp.
         store
             .set_presence(
                 &room_id,
                 "owner",
                 Some(&joined.stream_id),
-                Presence {
-                    screen: true,
-                    ..Presence::default()
-                },
+                Presence::default(),
             )
             .await
             .unwrap();
-        assert!(!store.snapshot(&room_id).await.unwrap().streams[&joined.stream_id].screen);
+        assert!(
+            store.snapshot(&room_id).await.unwrap().streams[&joined.stream_id]
+                .screen_started_at
+                .is_none()
+        );
 
-        // A screen stream claiming otherwise is still reported as sharing and
-        // gets the share stamp.
+        // A screen stream is reported as sharing without any client flag.
         store
             .set_presence(&room_id, "owner", Some(&screen), Presence::default())
             .await
             .unwrap();
         let presence = store.snapshot(&room_id).await.unwrap().streams[&screen].clone();
-        assert!(presence.screen);
         assert!(presence.screen_started_at.is_some());
     }
 

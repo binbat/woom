@@ -172,7 +172,9 @@ interface Stream {
   state: StreamState
   audio: boolean
   video: boolean
-  screen: boolean
+  /** local device state only — server presence expresses an active share
+   * purely via screenStartedAt */
+  screen?: boolean
   /** server-stamped start time (ms) of an active screen share */
   screenStartedAt?: number
 }

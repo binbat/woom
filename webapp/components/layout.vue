@@ -700,8 +700,8 @@ const applySnapshot = (data: RoomSnapshot) => {
   const presentations: Record<string, Stream> = {}
   Object.entries(data.streams || {}).forEach(([id, status]) => {
     if (!id || id === selfStreamId || id === selfScreenStreamId) return
-    // screen is server-derived from the registered stream kind
-    if (status.screen) {
+    // an active share is expressed by the server-stamped start time
+    if (status.screenStartedAt != null) {
       presentations[id] = status
     } else {
       participants[id] = status
