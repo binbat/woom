@@ -143,15 +143,15 @@ onUnmounted(() => {
             <dl class="mt-3 space-y-1 text-sm" data-testid="stream-media-status">
               <div class="flex items-center justify-between rounded-lg px-3 py-2">
                 <dt class="text-muted">{{ t('microphone') }}</dt>
-                <dd :class="userStatus.audioStartedAt > 0 ? 'text-foreground' : 'text-subtle'">{{ userStatus.audioStartedAt > 0 ? t('on') : t('off') }}</dd>
+                <dd :class="userStatus.audioAt > 0 ? 'text-foreground' : 'text-subtle'">{{ userStatus.audioAt > 0 ? t('on') : t('off') }}</dd>
               </div>
               <div class="flex items-center justify-between rounded-lg px-3 py-2">
                 <dt class="text-muted">{{ t('camera') }}</dt>
-                <dd :class="userStatus.videoStartedAt > 0 ? 'text-foreground' : 'text-subtle'">{{ userStatus.videoStartedAt > 0 ? t('on') : t('off') }}</dd>
+                <dd :class="userStatus.videoAt > 0 ? 'text-foreground' : 'text-subtle'">{{ userStatus.videoAt > 0 ? t('on') : t('off') }}</dd>
               </div>
               <div class="flex items-center justify-between rounded-lg px-3 py-2">
                 <dt class="text-muted">{{ t('screen_sharing') }}</dt>
-                <dd :class="userStatus.screenStartedAt > 0 ? 'text-foreground' : 'text-subtle'">{{ userStatus.screenStartedAt > 0 ? t('on') : t('off') }}</dd>
+                <dd :class="userStatus.screenAt > 0 ? 'text-foreground' : 'text-subtle'">{{ userStatus.screenAt > 0 ? t('on') : t('off') }}</dd>
               </div>
             </dl>
 

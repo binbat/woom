@@ -1638,9 +1638,9 @@ async fn set_presence(
         name: body.name,
         avatar: body.avatar,
         state: body.state,
-        audio_started_at: 0,
-        video_started_at: 0,
-        screen_started_at: 0,
+        audio_at: 0,
+        video_at: 0,
+        screen_at: 0,
     };
     let _guard = state.write_gate.lock().await;
     match state

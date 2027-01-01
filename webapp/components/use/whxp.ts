@@ -18,10 +18,10 @@ class Context extends EventTarget {
   userStatus: Stream = {
     name: '',
     state: StreamState.New,
-    audioStartedAt: 0,
-    videoStartedAt: 0,
+    audioAt: 0,
+    videoAt: 0,
     screen: false,
-    screenStartedAt: 0,
+    screenAt: 0,
   }
 
   timer?: number

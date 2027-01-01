@@ -274,9 +274,9 @@ async fn set_initial_presence(
         name: joined.name.clone(),
         avatar: String::new(),
         state: "new".into(),
-        audio_started_at: 0,
-        video_started_at: 0,
-        screen_started_at: 0,
+        audio_at: 0,
+        video_at: 0,
+        screen_at: 0,
     };
     match state
         .store

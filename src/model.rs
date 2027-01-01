@@ -174,12 +174,12 @@ pub struct Presence {
     pub state: String,
     /// On time in milliseconds while the microphone is on; 0 while off.
     /// Server-stamped on off→on transitions and stable across heartbeats.
-    pub audio_started_at: i64,
-    /// Same as `audio_started_at`, for the camera.
-    pub video_started_at: i64,
-    /// Same as `audio_started_at`, for an active screen share; the share
+    pub audio_at: i64,
+    /// Same as `audio_at`, for the camera.
+    pub video_at: i64,
+    /// Same as `audio_at`, for an active screen share; the share
     /// itself comes from the registered stream kind, never from the client.
-    pub screen_started_at: i64,
+    pub screen_at: i64,
 }
 
 /// One chat message inside a meeting.

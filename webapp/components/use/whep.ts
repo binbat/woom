@@ -97,9 +97,8 @@ export class WHEPContext extends Context {
 
   setRemoteStatus = (userStatus: Stream) => {
     const videoChanged =
-      userStatus.videoStartedAt > 0 !== this.remoteStatus.videoStartedAt > 0 ||
-      (userStatus.screenStartedAt != null) !==
-        (this.remoteStatus.screenStartedAt != null)
+      userStatus.videoAt > 0 !== this.remoteStatus.videoAt > 0 ||
+      (userStatus.screenAt != null) !== (this.remoteStatus.screenAt != null)
     this.remoteStatus = userStatus
     if (videoChanged) {
       this.videoStalledSince = undefined
@@ -109,7 +108,7 @@ export class WHEPContext extends Context {
         this.session.videoPlayed = false
         this.session.videoFramesWaiting = false
       }
-      if (userStatus.videoStartedAt === 0) this.clearVideoIssue()
+      if (userStatus.videoAt === 0) this.clearVideoIssue()
     }
   }
 
@@ -508,7 +507,7 @@ export class WHEPContext extends Context {
       session.videoFramesWaiting = true
     }
     const staticScreen =
-      this.remoteStatus.screenStartedAt != null &&
+      this.remoteStatus.screenAt != null &&
       !this.playbackIssue &&
       session.videoPlayed &&
       trackLive &&
@@ -562,7 +561,7 @@ export class WHEPContext extends Context {
           : 'remote_video_track_muted'
       suggestedAction =
         'check_publisher_camera_state_and_live777_media_forwarding'
-    } else if (this.remoteStatus.audioStartedAt > 0 && !audioReceiving) {
+    } else if (this.remoteStatus.audioAt > 0 && !audioReceiving) {
       diagnosis = 'audio_and_video_media_not_progressing'
       suggestedAction =
         'check_peer_connection_ice_state_and_stun_turn_connectivity'
@@ -596,8 +595,8 @@ export class WHEPContext extends Context {
       suggestedAction,
       audioReceiving,
       remote: {
-        video: this.remoteStatus.videoStartedAt > 0,
-        screen: this.remoteStatus.screenStartedAt != null,
+        video: this.remoteStatus.videoAt > 0,
+        screen: this.remoteStatus.screenAt != null,
       },
       track: track && { muted: track.muted, readyState: track.readyState },
       videoTransceivers,
@@ -736,8 +735,7 @@ export class WHEPContext extends Context {
             .some(track => track.readyState === 'live' && !track.muted)
     session.audioPackets = audioPackets
 
-    const expectsVideo =
-      this.videoEnabled && this.remoteStatus.videoStartedAt > 0
+    const expectsVideo = this.videoEnabled && this.remoteStatus.videoAt > 0
     if (!expectsVideo) {
       this.clearVideoIssue()
     }
@@ -748,7 +746,7 @@ export class WHEPContext extends Context {
           audioReceiving,
           rtp
         )
-      : this.remoteStatus.audioStartedAt === 0 || audioReceiving
+      : this.remoteStatus.audioAt === 0 || audioReceiving
     if (healthy) {
       this.healthySince ??= Date.now()
       if (Date.now() - this.healthySince >= HEALTHY_RESET_DELAY) {

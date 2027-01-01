@@ -172,13 +172,13 @@ interface Stream {
   state: StreamState
   /** 0 while off; on time in ms while on (server-stamped for remote
    * presence, locally set for the own stream) */
-  audioStartedAt: number
-  videoStartedAt: number
+  audioAt: number
+  videoAt: number
   /** local device state only — an active share is expressed via
-   * screenStartedAt on the wire */
+   * screenAt on the wire */
   screen?: boolean
   /** 0 while not sharing; server-stamped share start (ms) while sharing */
-  screenStartedAt: number
+  screenAt: number
 }
 
 interface AuthConfig {
@@ -420,8 +420,8 @@ async function setPresence(
         avatar: status.avatar,
         state: status.state,
         // clients report plain states; the server stamps the on times
-        audio: status.audioStartedAt > 0,
-        video: status.videoStartedAt > 0,
+        audio: status.audioAt > 0,
+        video: status.videoAt > 0,
         ...(streamId ? { streamId } : {}),
       }),
     })

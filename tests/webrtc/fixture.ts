@@ -10,10 +10,10 @@ export function mountPlayer() {
     userStatus: {
       name: 'Publisher',
       state: StreamState.Connected,
-      audioStartedAt: 1,
-      videoStartedAt: 1,
+      audioAt: 1,
+      videoAt: 1,
       screen: false,
-      screenStartedAt: 0,
+      screenAt: 0,
     },
     width: '400px',
     videoEnabled: true,

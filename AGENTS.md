@@ -103,8 +103,8 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   Policy decisions — the presence share stamp, the presenter gate, recording
   audio inclusion, usage purpose — read the stored kind, never the id format.
   An active share is expressed solely by the server-stamped presence
-  `screenStartedAt`; mic/camera states likewise arrive as
-  `audioStartedAt`/`videoStartedAt` — presence carries no booleans. Clients
+  `screenAt`; mic/camera states likewise arrive as
+  `audioAt`/`videoAt` — presence carries no booleans. Clients
   report plain on/off states and the server stamps off→on transitions (0 =
   off), keeping stamps comparable across clients. The `-screen` id
   suffix survives only as the id-minting contract with the WebApp and in the
@@ -153,7 +153,7 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
 - `webapp/components/layout.vue` keeps auto/grid/speaker layouts. Shared
   screens take the main stage unless grid is selected or a participant is
   pinned. With simultaneous shares the stage goes to the most recently
-  started one: the server stamps `screenStartedAt` on screen presence (stable
+  started one: the server stamps `screenAt` on screen presence (stable
   across heartbeats) and layout.vue selects the newest stamp as a pure
   function of presence data (streamId tie-break), so every client agrees on
   the stage without any component registration order. Do not reparent/remount

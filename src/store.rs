@@ -20,7 +20,7 @@ use crate::model::{
     Room, StreamKind,
 };
 
-fn started_at_transition(existing: Option<i64>, on: bool, now: i64) -> i64 {
+fn at_transition(existing: Option<i64>, on: bool, now: i64) -> i64 {
     if !on {
         return 0;
     }
@@ -1893,24 +1893,14 @@ impl Store {
             // Stamps are server-side: an off→on transition mints `now`, `on`
             // heartbeats keep the first stamp, and off clears to 0.
             let existing = stream_presence.get(&target_stream);
-            presence.audio_started_at = started_at_transition(
-                existing.map(|entry| entry.value.audio_started_at),
-                audio,
-                now_ms,
-            );
-            presence.video_started_at = started_at_transition(
-                existing.map(|entry| entry.value.video_started_at),
-                video,
-                now_ms,
-            );
+            presence.audio_at =
+                at_transition(existing.map(|entry| entry.value.audio_at), audio, now_ms);
+            presence.video_at =
+                at_transition(existing.map(|entry| entry.value.video_at), video, now_ms);
             // Screen semantics follow the kind recorded at registration, and
             // same-millisecond shares must not tie.
-            presence.screen_started_at = if screen {
-                started_at_transition(
-                    existing.map(|entry| entry.value.screen_started_at),
-                    true,
-                    now_ms,
-                )
+            presence.screen_at = if screen {
+                at_transition(existing.map(|entry| entry.value.screen_at), true, now_ms)
             } else {
                 0
             };
@@ -2113,9 +2103,9 @@ impl Store {
                                     .iter()
                                     .filter(|stream| {
                                         stream.kind == StreamKind::Camera
-                                            && presence.get(stream.id.as_str()).is_some_and(
-                                                |presence| presence.audio_started_at > 0,
-                                            )
+                                            && presence
+                                                .get(stream.id.as_str())
+                                                .is_some_and(|presence| presence.audio_at > 0)
                                     })
                                     .map(|stream| CaptionSpeaker {
                                         user_id: participant.user_id.clone(),
@@ -3686,7 +3676,7 @@ mod tests {
             .set_presence(&room_id, "owner", Some(&screen), false, false, sharing())
             .await
             .unwrap();
-        let started = store.snapshot(&room_id).await.unwrap().streams[&screen].screen_started_at;
+        let started = store.snapshot(&room_id).await.unwrap().streams[&screen].screen_at;
         assert!(started > 0, "screen share is stamped");
 
         // heartbeats keep the first stamp
@@ -3695,7 +3685,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            store.snapshot(&room_id).await.unwrap().streams[&screen].screen_started_at,
+            store.snapshot(&room_id).await.unwrap().streams[&screen].screen_at,
             started
         );
 
@@ -3717,7 +3707,7 @@ mod tests {
             .set_presence(&room_id, "owner", Some(&screen), false, false, sharing())
             .await
             .unwrap();
-        let restarted = store.snapshot(&room_id).await.unwrap().streams[&screen].screen_started_at;
+        let restarted = store.snapshot(&room_id).await.unwrap().streams[&screen].screen_at;
         assert!(restarted >= started);
     }
 
@@ -3750,7 +3740,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            store.snapshot(&room_id).await.unwrap().streams[&joined.stream_id].screen_started_at,
+            store.snapshot(&room_id).await.unwrap().streams[&joined.stream_id].screen_at,
             0
         );
 
@@ -3767,7 +3757,7 @@ mod tests {
             .await
             .unwrap();
         let presence = store.snapshot(&room_id).await.unwrap().streams[&screen].clone();
-        assert!(presence.screen_started_at > 0);
+        assert!(presence.screen_at > 0);
     }
 
     #[tokio::test]
@@ -3782,7 +3772,7 @@ mod tests {
         let stream = joined.stream_id.as_str();
         let stamps = async || {
             let presence = store.snapshot(&room_id).await.unwrap().streams[stream].clone();
-            (presence.audio_started_at, presence.video_started_at)
+            (presence.audio_at, presence.video_at)
         };
 
         store

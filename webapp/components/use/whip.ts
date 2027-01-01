@@ -234,13 +234,13 @@ export class WHIPContext extends Context {
 
   toggleEnableAudio = async () =>
     this.setCurrentDeviceAudio(
-      this.userStatus.audioStartedAt > 0
+      this.userStatus.audioAt > 0
         ? deviceNone.deviceId
         : this.currentDeviceAudio
     )
   toggleEnableVideo = async () =>
     this.setCurrentDeviceVideo(
-      this.userStatus.videoStartedAt > 0
+      this.userStatus.videoAt > 0
         ? deviceNone.deviceId
         : this.currentDeviceVideo
     )
@@ -256,10 +256,7 @@ export class WHIPContext extends Context {
     try {
       if (this.virtualBackgroundEnabled && this.segmentation) {
         await this.segmentation.setBackground(id)
-      } else if (
-        this.userStatus.videoStartedAt > 0 &&
-        !this.userStatus.screen
-      ) {
+      } else if (this.userStatus.videoAt > 0 && !this.userStatus.screen) {
         await this.setCurrentDeviceVideo(deviceSegmenter.deviceId)
       }
     } catch (error) {
@@ -696,10 +693,7 @@ export class WHIPContext extends Context {
 
   async setCurrentDeviceAudio(current: string) {
     const generation = ++this.audioGeneration
-    if (
-      current === this.currentDeviceAudio &&
-      this.userStatus.audioStartedAt > 0
-    )
+    if (current === this.currentDeviceAudio && this.userStatus.audioAt > 0)
       return
 
     const mediaStream = await asyncGetAudioStream(current)
@@ -716,8 +710,8 @@ export class WHIPContext extends Context {
     ])
     stopTracks(currentStream, 'audio')
     const audioOn = current !== deviceNone.deviceId
-    this.userStatus.audioStartedAt = audioOn
-      ? this.userStatus.audioStartedAt || Date.now()
+    this.userStatus.audioAt = audioOn
+      ? this.userStatus.audioAt || Date.now()
       : 0
     if (current !== deviceNone.deviceId) this.currentDeviceAudio = current
     this.sync()
@@ -751,7 +745,7 @@ export class WHIPContext extends Context {
         deviceScreen.deviceId,
         deviceSegmenter.deviceId,
       ].includes(current) &&
-      this.userStatus.videoStartedAt === 0
+      this.userStatus.videoAt === 0
     ) {
       this.normalVideoRequest = { current, constraints }
     }
@@ -761,7 +755,7 @@ export class WHIPContext extends Context {
       !force &&
       current === this.currentDeviceVideo &&
       this.currentVideoConstraints === constraints &&
-      this.userStatus.videoStartedAt > 0 &&
+      this.userStatus.videoAt > 0 &&
       !this.virtualBackgroundEnabled
     )
       return true
@@ -903,8 +897,8 @@ export class WHIPContext extends Context {
       current === deviceSegmenter.deviceId ||
       (preserveVirtualBackground && segmentation !== null)
     const videoOn = current !== deviceNone.deviceId
-    this.userStatus.videoStartedAt = videoOn
-      ? this.userStatus.videoStartedAt || Date.now()
+    this.userStatus.videoAt = videoOn
+      ? this.userStatus.videoAt || Date.now()
       : 0
     this.userStatus.screen = current === deviceScreen.deviceId
     const cameraSettings =
@@ -960,7 +954,7 @@ export class WHIPContext extends Context {
     this.stream = new MediaStream(currentStream.getAudioTracks())
     stopTracks(currentStream, 'video')
     this.virtualBackgroundEnabled = false
-    this.userStatus.videoStartedAt = 0
+    this.userStatus.videoAt = 0
     this.userStatus.screen = false
     this.sync()
     this.syncUserStatus(this.userStatus)
@@ -979,7 +973,7 @@ export class WHIPContext extends Context {
     const currentTrack = this.stream.getVideoTracks()[0]
     if (
       !currentTrack ||
-      this.userStatus.videoStartedAt === 0 ||
+      this.userStatus.videoAt === 0 ||
       this.userStatus.screen
     )
       return

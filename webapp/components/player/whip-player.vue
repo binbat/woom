@@ -26,7 +26,7 @@ watch(
 
 <template>
   <div class="relative flex flex-col" data-testid="video-tile" :data-stream-id="streamId">
-    <Player :stream="whip.stream" :muted="true" :width="width" :audio="whip.userStatus.audioStartedAt > 0" :video="whip.userStatus.videoStartedAt > 0" :self="true" :facing-mode="whip.cameraFacingMode" :name="whip.userStatus.name" :avatar="whip.userStatus.avatar" />
+    <Player :stream="whip.stream" :muted="true" :width="width" :audio="whip.userStatus.audioAt > 0" :video="whip.userStatus.videoAt > 0" :self="true" :facing-mode="whip.cameraFacingMode" :name="whip.userStatus.name" :avatar="whip.userStatus.avatar" />
     <Pin :pinned="pinned" :name="whip.userStatus.name" @toggle="emit('togglePin')" />
     <Detail :stream-id="streamId" :conn-status="whip.userStatus.state" :user-status="whip.userStatus" :restart="whip.mediaNegotiationFailed ? undefined : whip.restart" />
   </div>

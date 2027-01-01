@@ -38,11 +38,9 @@ const presenceOf = (p: Participant) => {
   )
   if (!entries.length) return undefined
   return {
-    audio: entries.some(([, s]) => s.audioStartedAt > 0),
-    video: entries.some(
-      ([, s]) => s.videoStartedAt > 0 && s.screenStartedAt === 0
-    ),
-    screen: entries.some(([, s]) => s.screenStartedAt > 0),
+    audio: entries.some(([, s]) => s.audioAt > 0),
+    video: entries.some(([, s]) => s.videoAt > 0 && s.screenAt === 0),
+    screen: entries.some(([, s]) => s.screenAt > 0),
     avatar: entries.find(([, s]) => s.avatar)?.[1].avatar,
   }
 }
