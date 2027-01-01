@@ -106,7 +106,10 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   `screenAt`; mic/camera states likewise arrive as
   `audioAt`/`videoAt` — presence carries no booleans. Clients
   report plain on/off states and the server stamps off→on transitions (0 =
-  off), keeping stamps comparable across clients. The `-screen` id
+  off), keeping stamps comparable across clients. Only the screen stamp is
+  server truth (backed by registration); audio/video stamps are client claims
+  and must never drive policy or metering — the media plane is the only fact
+  there. The `-screen` id
   suffix survives only as the id-minting contract with the WebApp and in the
   legacy-snapshot migration. Legacy state loads through the single
   `migrate_legacy` entry.
