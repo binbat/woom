@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::api::AppState;
 use crate::execution::Lease;
-use crate::model::{is_screen_stream, RecordingInfo, RecordingKind};
+use crate::model::{RecordingInfo, RecordingKind, StreamKind};
 use crate::proxy::MediaSession;
 use crate::store::now_secs;
 
@@ -78,10 +78,11 @@ async fn start_stream(
     stream_id: &str,
     user_id: &str,
     name: &str,
+    screen: bool,
     selection: (RecordingKind, bool, bool),
 ) -> Option<RecordingInfo> {
     let (kind, minutes, transcription_only) = selection;
-    let record_audio = kind == RecordingKind::Audio || !is_screen_stream(stream_id);
+    let record_audio = kind == RecordingKind::Audio || !screen;
     // Live777 derives its index id from this numeric directory. Keep it unique
     // across rapid mode changes so deleting one segment cannot affect another.
     let request = serde_json::json!({
@@ -209,7 +210,7 @@ async fn start_for_session_with_lease(
         return;
     }
     let minutes = meeting.minutes_recording_at.is_some();
-    let screen = is_screen_stream(&session.stream_id);
+    let screen = session.stream_kind == StreamKind::Screen;
     let desired = if meeting.recording_at.is_some() {
         Some((RecordingKind::Video, minutes && !screen, false))
     } else if screen {
@@ -272,6 +273,7 @@ async fn start_for_session_with_lease(
         &session.stream_id,
         &session.user_id,
         &name,
+        screen,
         (kind, minutes, transcription_only),
     )
     .await;

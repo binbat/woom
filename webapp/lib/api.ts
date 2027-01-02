@@ -45,13 +45,20 @@ interface Meeting {
   minutesRecordingAt?: number | null
 }
 
+type ParticipantStreamKind = 'camera' | 'screen'
+
+interface ParticipantStream {
+  id: string
+  kind: ParticipantStreamKind
+}
+
 interface Participant {
   userId: string
   name: string
   role: 'owner' | 'member'
   joinAt: number
   leaveAt?: number
-  streams?: string[]
+  streams?: ParticipantStream[]
 }
 
 interface RoomDetail extends Room {
@@ -163,11 +170,15 @@ interface Stream {
   name: string
   avatar?: string
   state: StreamState
-  audio: boolean
-  video: boolean
-  screen: boolean
-  /** server-stamped start time (secs) of an active screen share */
-  screenStartedAt?: number
+  /** 0 while off; on time in ms while on (server-stamped for remote
+   * presence, locally set for the own stream) */
+  audioAt: number
+  videoAt: number
+  /** local device state only — an active share is expressed via
+   * screenAt on the wire */
+  screen?: boolean
+  /** 0 while not sharing; server-stamped share start (ms) while sharing */
+  screenAt: number
 }
 
 interface AuthConfig {
@@ -404,7 +415,15 @@ async function setPresence(
     const res = await fetch(`/room/${id}/presence`, {
       headers: authHeaders(),
       method: 'PATCH',
-      body: JSON.stringify(streamId ? { ...status, streamId } : status),
+      body: JSON.stringify({
+        name: status.name,
+        avatar: status.avatar,
+        state: status.state,
+        // clients report plain states; the server stamps the on times
+        audio: status.audioAt > 0,
+        video: status.videoAt > 0,
+        ...(streamId ? { streamId } : {}),
+      }),
     })
     if (!res.ok) console.warn('presence rejected:', res.status)
     return res.ok

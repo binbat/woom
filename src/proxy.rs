@@ -8,7 +8,7 @@ use futures_util::{stream, StreamExt};
 
 use crate::{
     api::{AppState, UserId},
-    model::is_screen_stream,
+    model::StreamKind,
     store::MediaGrant,
 };
 
@@ -549,6 +549,17 @@ pub async fn forward(
         StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let upstream_url = response.url().clone();
     let connection = connection_headers(response.headers());
+    // The published stream's kind comes from the participant registry, never
+    // from the id format.
+    let stream_kind = if is_initial {
+        state
+            .store
+            .stream_kind(&grant.room_id, &stream_id)
+            .await
+            .unwrap_or_default()
+    } else {
+        StreamKind::default()
+    };
     let mut session_mapping = None;
     let mut builder = Response::builder().status(status);
     for (name, value) in response.headers() {
@@ -568,6 +579,7 @@ pub async fn forward(
                                 stream_id: stream_id.clone(),
                                 owner_stream_id: owner_stream_id.clone(),
                                 kind: kind.clone(),
+                                stream_kind,
                                 room_id: grant.room_id.clone(),
                                 meeting_no: grant.meeting_no.clone(),
                                 resource,
@@ -627,7 +639,7 @@ pub async fn forward(
                         let purpose = if crate::cable::events_room_id(&session.stream_id).is_some()
                         {
                             "events"
-                        } else if is_screen_stream(&session.stream_id) {
+                        } else if session.stream_kind == StreamKind::Screen {
                             "screen"
                         } else {
                             "camera"

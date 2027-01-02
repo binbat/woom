@@ -1625,7 +1625,6 @@ struct PresenceRequest {
     state: String,
     audio: bool,
     video: bool,
-    screen: bool,
 }
 
 async fn set_presence(
@@ -1639,15 +1638,21 @@ async fn set_presence(
         name: body.name,
         avatar: body.avatar,
         state: body.state,
-        audio: body.audio,
-        video: body.video,
-        screen: body.screen,
-        screen_started_at: None,
+        audio_at: 0,
+        video_at: 0,
+        screen_at: 0,
     };
     let _guard = state.write_gate.lock().await;
     match state
         .store
-        .set_presence(&room_id, &user.0, body.stream_id.as_deref(), presence)
+        .set_presence(
+            &room_id,
+            &user.0,
+            body.stream_id.as_deref(),
+            body.audio,
+            body.video,
+            presence,
+        )
         .await
     {
         Ok(command) => {

@@ -85,7 +85,7 @@ class ScreenShareContext extends EventTarget {
   }
 
   private onSync = () => {
-    const sharing = this.whip.userStatus.screen
+    const sharing = this.whip.userStatus.screen === true
     const ended = this.sharing && !sharing
     this.sharing = sharing
     this.sync()

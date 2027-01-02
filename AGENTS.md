@@ -98,6 +98,21 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
   works across API replicas and recording reconciliation survives restarts.
   `src/cluster.rs` uses compare-and-set room assignment and actual unique WHIP
   stream counts for capacity estimates.
+- Participant streams are typed entries (`ParticipantStream` with
+  `StreamKind`: `camera` or `screen`) recorded at join/`register_screen` time.
+  Policy decisions — the presence share stamp, the presenter gate, recording
+  audio inclusion, usage purpose — read the stored kind, never the id format.
+  An active share is expressed solely by the server-stamped presence
+  `screenAt`; mic/camera states likewise arrive as
+  `audioAt`/`videoAt` — presence carries no booleans. Clients
+  report plain on/off states and the server stamps off→on transitions (0 =
+  off), keeping stamps comparable across clients. Only the screen stamp is
+  server truth (backed by registration); audio/video stamps are client claims
+  and must never drive policy or metering — the media plane is the only fact
+  there. The `-screen` id
+  suffix survives only as the id-minting contract with the WebApp and in the
+  legacy-snapshot migration. Legacy state loads through the single
+  `migrate_legacy` entry.
 - `src/execution.rs` owns `woom_leases`, `woom_jobs` and `woom_job_chunks`.
   New owners receive a larger epoch. Lease release does not reset epochs.
   Jobs are partitioned by AI endpoint so workers with different provider
@@ -141,10 +156,11 @@ binaries. `captions` enables the caption binary, `all-in-one` also enables
 - `webapp/components/layout.vue` keeps auto/grid/speaker layouts. Shared
   screens take the main stage unless grid is selected or a participant is
   pinned. With simultaneous shares the stage goes to the most recently
-  started one: the server stamps `screenStartedAt` on screen presence (stable
-  across heartbeats) so every client ranks shares identically, and
-  `webapp/store/atoms.ts` picks the newest stamp with a streamId tie-break.
-  Do not reparent/remount tiles to change layouts. Local preview is
+  started one: the server stamps `screenAt` on screen presence (stable
+  across heartbeats) and layout.vue selects the newest stamp as a pure
+  function of presence data (streamId tie-break), so every client agrees on
+  the stage without any component registration order. Do not reparent/remount
+  tiles to change layouts. Local preview is
   mirrored except for rear cameras and screen sharing. Hidden overflow remotes
   retain audio-only WHEP subscriptions. On short landscape screens
   (`phone-landscape`, max-height 500px) the status row and control bar overlay

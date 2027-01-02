@@ -484,15 +484,7 @@ async fn lag_after_kick_and_new_meeting_returns_only_safe_end_snapshot() {
     sender.send(joined).unwrap();
     let presence = state
         .store
-        .set_presence(
-            &room_id,
-            "owner",
-            None,
-            Presence {
-                video: true,
-                ..Presence::default()
-            },
-        )
+        .set_presence(&room_id, "owner", None, false, true, Presence::default())
         .await
         .unwrap()
         .event

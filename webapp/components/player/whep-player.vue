@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { Stream, StreamState } from '../../lib/api'
 import { t } from '../../lib/i18n'
-import { registerPresentation, unregisterPresentation } from '../../store/atoms'
 import SvgVideo from '../svg/video.vue'
 import useWhepClient from '../use/whep'
 import Detail from './detail.vue'
@@ -28,7 +27,10 @@ const emit = defineEmits<{
 const whep = useWhepClient(props.streamId)
 const tilePlaybackElement = shallowRef<HTMLVideoElement>()
 const tileVideoVisible = computed(
-  () => !props.presentationOnly && props.videoEnabled && props.userStatus.video
+  () =>
+    !props.presentationOnly &&
+    props.videoEnabled &&
+    props.userStatus.videoAt > 0
 )
 const playbackElement = computed(
   () =>
@@ -89,7 +91,6 @@ watch(
 // useWhepClient reference counting so tile <-> overflow handoffs keep live audio.
 onBeforeUnmount(() => {
   whep.value.setPlaybackElement(null)
-  unregisterPresentation(props.streamId)
 })
 
 watch(
@@ -99,33 +100,12 @@ watch(
   },
   { immediate: true }
 )
-
-watch(
-  [
-    () => props.userStatus.screen,
-    () => props.userStatus.screenStartedAt,
-    () => whep.value.stream,
-  ],
-  () => {
-    if (props.userStatus.screen) {
-      registerPresentation(props.streamId, {
-        streamId: props.streamId,
-        name: `${props.userStatus.name}_Presentation`,
-        stream: whep.value.stream,
-        startedAt: props.userStatus.screenStartedAt,
-      })
-    } else {
-      unregisterPresentation(props.streamId)
-    }
-  },
-  { immediate: true }
-)
 </script>
 
 <template>
   <span v-if="presentationOnly" class="hidden" data-testid="presentation-source" :data-stream-id="streamId" />
   <div v-else class="relative flex flex-col" data-testid="video-tile" :data-stream-id="streamId">
-    <Player :stream="whep.stream" :muted="false" :width="width" :audio="userStatus.audio" :video="tileVideoVisible" :self="false" :name="userStatus.name" :avatar="userStatus.avatar" :show-avatar-name="videoEnabled" :disabled-tip="!videoEnabled && userStatus.video ? t('audio_only') : undefined" @playback-element="tilePlaybackElement = $event" />
+    <Player :stream="whep.stream" :muted="false" :width="width" :audio="userStatus.audioAt > 0" :video="tileVideoVisible" :self="false" :name="userStatus.name" :avatar="userStatus.avatar" :show-avatar-name="videoEnabled" :disabled-tip="!videoEnabled && userStatus.videoAt > 0 ? t('audio_only') : undefined" @playback-element="tilePlaybackElement = $event" />
     <Pin :pinned="pinned" :name="userStatus.name" @toggle="emit('togglePin')" />
     <Detail :stream-id="streamId" :conn-status="whep.connStatus" :user-status="userStatus" :restart="whep.restart" />
     <Teleport :to="issueTarget" :disabled="!issueTarget">
@@ -145,7 +125,7 @@ watch(
       </div>
     </Teleport>
     <button
-      v-if="userStatus.video && !userStatus.screen && (!videoEnabled || videoOverridden)"
+      v-if="userStatus.videoAt > 0 && userStatus.screenAt === 0 && (!videoEnabled || videoOverridden)"
       type="button"
       class="absolute bottom-2 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-xs whitespace-nowrap text-white shadow-md transition-colors hover:bg-slate-800"
       :aria-label="t(videoEnabled ? 'disable_video_for' : 'enable_video_for', { name: userStatus.name })"

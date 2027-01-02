@@ -23,11 +23,10 @@ import {
 import { t } from '../lib/i18n'
 import { log, setLogMeeting } from '../lib/log'
 import { getStorageUserId } from '../lib/storage'
-import { isScreenStream, screenStreamId } from '../lib/stream'
+import { screenStreamId } from '../lib/stream'
 import { isMobile } from '../lib/util'
 import {
   audioRecordingAt,
-  enabledPresentation,
   joinedMeetingNo,
   joinPassword,
   localStreamId,
@@ -36,13 +35,9 @@ import {
   meetingJoined,
   minutesRecordingAt,
   pendingCreateRecording,
-  presentationStream,
   recordingAt,
-  registerPresentation,
   roomInfo,
   roomParticipants,
-  type UserStatus,
-  unregisterPresentation,
 } from '../store/atoms'
 import { setting } from '../store/setting'
 import Captions from './captions.vue'
@@ -77,8 +72,8 @@ const copyStatus = ref(false)
 const localUserId = getStorageUserId()
 const selfStreamId = localStreamId.value
 const selfScreenStreamId = screenStreamId(selfStreamId)
-const remoteUserStatus = ref<Record<string, UserStatus>>({})
-const remoteScreenStatus = ref<Record<string, UserStatus>>({})
+const remoteUserStatus = ref<Record<string, Stream>>({})
+const remoteScreenStatus = ref<Record<string, Stream>>({})
 
 const whip = useWhipClient(selfStreamId)
 const screenShare = useScreenShareClient(selfStreamId)
@@ -157,6 +152,37 @@ const showMain = computed(
   () => showPresentation.value || setting.layout === 'speaker'
 )
 const remoteScreenIds = computed(() => Object.keys(remoteScreenStatus.value))
+// Stage selection is a pure function of presence data so every client agrees:
+// the newest server-stamped share wins (an unstamped local share counts as
+// newest until its echo arrives), ties break by streamId. Deriving membership
+// from component registration order made the stage diverge between viewers
+// (https://github.com/binbat/woom/issues/47).
+const stageScreenId = computed(() => {
+  let best = ''
+  let bestRank = Number.NEGATIVE_INFINITY
+  const consider = (id: string, startedAt?: number) => {
+    const rank =
+      startedAt && startedAt > 0 ? startedAt : Number.POSITIVE_INFINITY
+    if (rank > bestRank || (rank === bestRank && id > best)) {
+      best = id
+      bestRank = rank
+    }
+  }
+  if (screenShare.value.userStatus.screen) {
+    consider(selfScreenStreamId, streamsAll.value[selfScreenStreamId]?.screenAt)
+  }
+  for (const [id, status] of Object.entries(remoteScreenStatus.value)) {
+    consider(id, status.screenAt)
+  }
+  return best
+})
+const presentationStream = computed(() => ({
+  streamId: stageScreenId.value,
+  stream: screenTileStreams.value[stageScreenId.value] ?? emptyStream,
+}))
+const enabledPresentation = computed(
+  () => presentationStream.value.stream.getVideoTracks().length !== 0
+)
 const visibleScreenTileIds = computed(() => {
   if (showPresentation.value) return []
   const local = screenShare.value.userStatus.screen ? [selfScreenStreamId] : []
@@ -221,6 +247,13 @@ watch(visibleRemoteIds, ids => {
   tileStreams.value = Object.fromEntries(
     Object.entries(tileStreams.value).filter(
       ([id]) => id === selfStreamId || ids.includes(id)
+    )
+  )
+})
+watch(remoteScreenIds, ids => {
+  screenTileStreams.value = Object.fromEntries(
+    Object.entries(screenTileStreams.value).filter(
+      ([id]) => id === selfScreenStreamId || ids.includes(id)
     )
   )
 })
@@ -299,24 +332,9 @@ const captions = ref<Caption[]>([])
 const streamsAll = ref<Record<string, Stream>>({})
 
 watch(
-  [
-    () => screenShare.value.userStatus.screen,
-    () => screenShare.value.stream,
-    // settles the stage order once the server-stamped echo arrives
-    () => streamsAll.value[selfScreenStreamId]?.screenStartedAt,
-  ],
-  ([active, stream, startedAt]) => {
+  [() => screenShare.value.userStatus.screen, () => screenShare.value.stream],
+  ([, stream]) => {
     setScreenTileStream(selfScreenStreamId, stream)
-    if (active) {
-      registerPresentation(selfScreenStreamId, {
-        streamId: selfScreenStreamId,
-        name: `${whip.value.userStatus.name}_Presentation`,
-        stream,
-        startedAt,
-      })
-    } else {
-      unregisterPresentation(selfScreenStreamId)
-    }
   },
   { immediate: true }
 )
@@ -362,7 +380,7 @@ const isRemoteVideoEnabled = (id: string) => {
 }
 const focusedVideoEnabled = computed(
   () =>
-    !!focusedStatus.value?.video &&
+    (focusedStatus.value?.videoAt ?? 0) > 0 &&
     (focusedStreamId.value === selfStreamId ||
       isRemoteVideoEnabled(focusedStreamId.value))
 )
@@ -667,7 +685,8 @@ const applySnapshot = (data: RoomSnapshot) => {
   const me = data.participants.find(p => p.userId === localUserId)
   if (
     data.meetingNo &&
-    (me?.leaveAt || (me?.streams && !me.streams.includes(selfStreamId)))
+    (me?.leaveAt ||
+      (me?.streams && !me.streams.some(s => s.id === selfStreamId)))
   ) {
     callEnd()
     return
@@ -676,7 +695,10 @@ const applySnapshot = (data: RoomSnapshot) => {
     lastMuteAllAt = data.muteAllAt
   } else if (data.muteAllAt > lastMuteAllAt) {
     lastMuteAllAt = data.muteAllAt
-    if (roomInfo.value.owner !== localUserId && whip.value.userStatus.audio) {
+    if (
+      roomInfo.value.owner !== localUserId &&
+      whip.value.userStatus.audioAt > 0
+    ) {
       void whip.value.toggleEnableAudio()
     }
   }
@@ -685,8 +707,9 @@ const applySnapshot = (data: RoomSnapshot) => {
   const presentations: Record<string, Stream> = {}
   Object.entries(data.streams || {}).forEach(([id, status]) => {
     if (!id || id === selfStreamId || id === selfScreenStreamId) return
-    if (isScreenStream(id)) {
-      if (status.screen) presentations[id] = status
+    // an active share is expressed by the server-stamped start time
+    if (status.screenAt > 0) {
+      presentations[id] = status
     } else {
       participants[id] = status
     }
@@ -748,7 +771,7 @@ const restoreMeeting = (): Promise<void> => {
       if (
         detail.meeting?.meetingNo !== joinedMeetingNo.value ||
         !me ||
-        (me.streams && !me.streams.includes(selfStreamId))
+        (me.streams && !me.streams.some(s => s.id === selfStreamId))
       ) {
         callEnd()
         return
@@ -963,7 +986,6 @@ onUnmounted(() => {
   audioRecordingAt.value = null
   minutesRecordingAt.value = null
   whip.value.setSyncUserStatus(() => {})
-  unregisterPresentation(selfScreenStreamId)
   void screenShare.value.stop()
   void whip.value.stop()
 })
@@ -1037,6 +1059,7 @@ onUnmounted(() => {
             <Player
               v-if="showPresentation"
               data-testid="presentation-player"
+              :data-stream-id="presentationStream.streamId"
               :stream="presentationStream.stream"
               :muted="true"
               :video="true"
@@ -1052,7 +1075,7 @@ onUnmounted(() => {
               :data-stream-id="focusedStreamId"
               :stream="focusedStream"
               :muted="true"
-              :audio="focusedStatus?.audio"
+              :audio="(focusedStatus?.audioAt ?? 0) > 0"
               :video="focusedVideoEnabled"
               :name="focusedStatus?.name"
               :avatar="focusedStatus?.avatar"

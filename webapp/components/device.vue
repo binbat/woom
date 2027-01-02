@@ -423,7 +423,7 @@ const onToggleAudio = async () => {
   deviceError.value = ''
   try {
     await whip.value.toggleEnableAudio()
-    if (whip.value.userStatus.audio) audioDenied.value = false
+    if (whip.value.userStatus.audioAt > 0) audioDenied.value = false
   } catch (e) {
     if (isNotAllowed(e)) audioDenied.value = true
     reportDeviceError(e)
@@ -437,7 +437,7 @@ const onToggleVideo = async () => {
   deviceError.value = ''
   try {
     await whip.value.toggleEnableVideo()
-    if (whip.value.userStatus.video) videoDenied.value = false
+    if (whip.value.userStatus.videoAt > 0) videoDenied.value = false
   } catch (e) {
     if (isNotAllowed(e)) videoDenied.value = true
     reportDeviceError(e)
@@ -488,13 +488,13 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     </div>
 
     <div class="control-group" :class="{ 'border-0 bg-transparent p-0': compact }">
-      <button class="icon-btn" :aria-label="t(whip.userStatus.audio ? 'mute_microphone' : 'unmute_microphone')" :data-tooltip="t(whip.userStatus.audio ? 'mute_microphone' : 'unmute_microphone')" data-testid="toggle-audio" :disabled="loadingAudio" @click="onToggleAudio">
+      <button class="icon-btn" :aria-label="t(whip.userStatus.audioAt > 0 ? 'mute_microphone' : 'unmute_microphone')" :data-tooltip="t(whip.userStatus.audioAt > 0 ? 'mute_microphone' : 'unmute_microphone')" data-testid="toggle-audio" :disabled="loadingAudio" @click="onToggleAudio">
         <Loading v-if="loadingAudio" />
         <SvgAudio v-else />
       </button>
       <div class="relative w-0 h-10 pointer-events-none">
         <div v-if="permissionAudio !== 'granted'" class="absolute -left-4 top-0.5 w-1.5 h-1.5 bg-orange-500 rounded-full"></div>
-        <div v-if="!whip.userStatus.audio" class="absolute -left-9 top-1/2 w-8 h-0.5 bg-rose-500 rounded-full rotate-45"></div>
+        <div v-if="whip.userStatus.audioAt === 0" class="absolute -left-9 top-1/2 w-8 h-0.5 bg-rose-500 rounded-full rotate-45"></div>
       </div>
       <div class="relative grid place-items-center w-4 h-10" :class="{ hidden: compact }">
         <select
@@ -513,13 +513,13 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     </div>
 
     <div class="control-group" :class="{ 'border-0 bg-transparent p-0': compact }">
-      <button class="icon-btn" :aria-label="t(whip.userStatus.video ? 'turn_off_camera' : 'turn_on_camera')" :data-tooltip="t(whip.userStatus.video ? 'turn_off_camera' : 'turn_on_camera')" data-testid="toggle-video" :data-active="whip.userStatus.video ? 'true' : 'false'" :disabled="loadingVideo || whip.videoUnavailable" @click="onToggleVideo">
+      <button class="icon-btn" :aria-label="t(whip.userStatus.videoAt > 0 ? 'turn_off_camera' : 'turn_on_camera')" :data-tooltip="t(whip.userStatus.videoAt > 0 ? 'turn_off_camera' : 'turn_on_camera')" data-testid="toggle-video" :data-active="whip.userStatus.videoAt > 0 ? 'true' : 'false'" :disabled="loadingVideo || whip.videoUnavailable" @click="onToggleVideo">
         <Loading v-if="loadingVideo" />
         <SvgVideo v-else />
       </button>
       <div class="relative w-0 h-10 pointer-events-none">
         <div v-if="permissionVideo !== 'granted'" class="absolute -left-4 top-0.5 w-1.5 h-1.5 bg-orange-500 rounded-full"></div>
-        <div v-if="!whip.userStatus.video" class="absolute -left-9 top-1/2 w-8 h-0.5 bg-rose-500 rounded-full rotate-45"></div>
+        <div v-if="whip.userStatus.videoAt === 0" class="absolute -left-9 top-1/2 w-8 h-0.5 bg-rose-500 rounded-full rotate-45"></div>
       </div>
       <div class="relative grid place-items-center w-4 h-10" :class="{ hidden: compact }">
         <select
@@ -541,7 +541,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
     </div>
 
     <div class="control-group" :class="{ hidden: compact }">
-      <button class="icon-btn" :aria-label="t(virtualBackgroundEnabled ? 'disable_virtual_background' : 'enable_virtual_background')" :data-tooltip="t(virtualBackgroundEnabled ? 'disable_virtual_background' : 'enable_virtual_background')" data-testid="toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video" @click="onToggleBackground">
+      <button class="icon-btn" :aria-label="t(virtualBackgroundEnabled ? 'disable_virtual_background' : 'enable_virtual_background')" :data-tooltip="t(virtualBackgroundEnabled ? 'disable_virtual_background' : 'enable_virtual_background')" data-testid="toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || whip.userStatus.videoAt === 0" @click="onToggleBackground">
         <Loading v-if="loadingBackground" />
         <SvgBackgroundCancel v-else-if="virtualBackgroundEnabled" />
         <SvgBackground v-else />
@@ -612,7 +612,7 @@ const selectValue = (e: Event) => (e.target as HTMLSelectElement).value
           <SvgSwitchCamera />
           <span class="flex-1">{{ t('switch_camera') }}</span>
         </button>
-        <button class="meeting-menu-item" :aria-pressed="virtualBackgroundEnabled" data-testid="mobile-toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || !whip.userStatus.video" @click="onToggleBackground">
+        <button class="meeting-menu-item" :aria-pressed="virtualBackgroundEnabled" data-testid="mobile-toggle-background" :data-active="virtualBackgroundEnabled" :disabled="loadingBackground || whip.userStatus.videoAt === 0" @click="onToggleBackground">
           <Loading v-if="loadingBackground" />
           <SvgBackgroundCancel v-else-if="virtualBackgroundEnabled" />
           <SvgBackground v-else />

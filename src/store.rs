@@ -15,10 +15,17 @@ use crate::helper;
 #[cfg(test)]
 use crate::model::RecordingKind;
 use crate::model::{
-    is_screen_stream, migrate_legacy_durations, screen_stream_id, Caption, CaptionRoom,
-    CaptionSpeaker, MediaSession, Meeting, Message, Participant, Presence, Record, RecordingInfo,
-    RecordingMode, Role, Room,
+    migrate_legacy, screen_stream_id, Caption, CaptionRoom, CaptionSpeaker, MediaSession, Meeting,
+    Message, Participant, ParticipantStream, Presence, Record, RecordingInfo, RecordingMode, Role,
+    Room, StreamKind,
 };
+
+fn at_transition(existing: Option<i64>, on: bool, now: i64) -> i64 {
+    if !on {
+        return 0;
+    }
+    existing.filter(|stamp| *stamp > 0).unwrap_or(now)
+}
 
 pub const PRESENCE_TTL_SECS: u64 = 45;
 pub const PARTICIPANT_TTL_SECS: u64 = 24 * 60 * 60;
@@ -408,9 +415,9 @@ impl Inner {
                 if participant.leave_at.is_none() {
                     participant.leave_at = Some(finished_at);
                 }
-                for stream_id in participant.streams.drain(..) {
+                for stream in participant.streams.drain(..) {
                     self.stream_last_seen
-                        .remove(&(meeting_no.to_string(), stream_id));
+                        .remove(&(meeting_no.to_string(), stream.id));
                 }
                 self.last_seen
                     .remove(&(meeting_no.to_string(), participant.user_id.clone()));
@@ -576,7 +583,7 @@ impl Store {
         let mut data = match tokio::fs::read(path).await {
             Ok(bytes) => {
                 let mut value = serde_json::from_slice::<serde_json::Value>(&bytes)?;
-                migrate_legacy_durations(&mut value);
+                migrate_legacy(&mut value);
                 serde_json::from_value::<Data>(value)?
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Data::default(),
@@ -634,15 +641,17 @@ impl Store {
                     .filter(|participant| participant.leave_at.is_none())
                 {
                     if participant.streams.is_empty() {
-                        participant.streams.push(participant.user_id.clone());
+                        participant
+                            .streams
+                            .push(ParticipantStream::camera(participant.user_id.clone()));
                     }
                     inner
                         .last_seen
                         .insert((meeting_no.clone(), participant.user_id.clone()), now);
-                    for stream_id in &participant.streams {
+                    for stream in &participant.streams {
                         inner
                             .stream_last_seen
-                            .insert((meeting_no.clone(), stream_id.clone()), now);
+                            .insert((meeting_no.clone(), stream.id.clone()), now);
                     }
                 }
             }
@@ -729,7 +738,7 @@ impl Store {
             .await?;
         let version = row.get::<i64, _>("version") as u64;
         let mut payload = row.get("payload");
-        migrate_legacy_durations(&mut payload);
+        migrate_legacy(&mut payload);
         let stored: StoredInner = serde_json::from_value(payload)?;
         let mut guard = self.inner.write().await;
         // Apply only when the snapshot we read is strictly newer than the
@@ -836,7 +845,7 @@ impl Store {
             .fetch_one(&mut *transaction)
             .await?;
         let mut payload = row.get("payload");
-        migrate_legacy_durations(&mut payload);
+        migrate_legacy(&mut payload);
         let stored: StoredInner = serde_json::from_value(payload)?;
         let mut next = Inner::from(stored);
         let (value, events, changed) = command(&mut next)?;
@@ -1206,7 +1215,7 @@ impl Store {
         }
         inner
             .active_participant(meeting_no, user_id)
-            .is_some_and(|participant| participant.streams.iter().any(|s| s == stream_id))
+            .is_some_and(|participant| participant.streams.iter().any(|s| s.id == stream_id))
     }
 
     pub async fn whip_authorization(&self, user_id: &str, stream_id: &str) -> Option<MediaGrant> {
@@ -1214,12 +1223,28 @@ impl Store {
         inner.data.current.iter().find_map(|(room_id, meeting_no)| {
             inner
                 .active_participant(meeting_no, user_id)
-                .is_some_and(|participant| participant.streams.iter().any(|s| s == stream_id))
+                .is_some_and(|participant| participant.streams.iter().any(|s| s.id == stream_id))
                 .then(|| MediaGrant {
                     room_id: room_id.clone(),
                     meeting_no: meeting_no.clone(),
                 })
         })
+    }
+
+    /// Kind of a registered participant stream. Policy decisions read this
+    /// instead of parsing the stream id.
+    pub async fn stream_kind(&self, room_id: &str, stream_id: &str) -> Option<StreamKind> {
+        let inner = self.inner.read().await;
+        let meeting_no = inner.data.current.get(room_id)?;
+        inner
+            .data
+            .participants
+            .get(meeting_no)?
+            .iter()
+            .filter(|participant| participant.leave_at.is_none())
+            .flat_map(|participant| participant.streams.iter())
+            .find(|stream| stream.id == stream_id)
+            .map(|stream| stream.kind)
     }
 
     pub async fn whep_authorization(&self, user_id: &str, target_id: &str) -> Option<MediaGrant> {
@@ -1234,7 +1259,7 @@ impl Store {
                     .is_some_and(|participants| {
                         participants.iter().any(|participant| {
                             participant.leave_at.is_none()
-                                && participant.streams.iter().any(|s| s == target_id)
+                                && participant.streams.iter().any(|s| s.id == target_id)
                         })
                     });
             (caller_active && target_active).then(|| MediaGrant {
@@ -1390,8 +1415,10 @@ impl Store {
                 participant.leave_at = None;
                 participant.name = name.clone();
                 participant.role = role.clone();
-                if !participant.streams.iter().any(|s| s == &stream_id) {
-                    participant.streams.push(stream_id.clone());
+                if !participant.streams.iter().any(|s| s.id == stream_id) {
+                    participant
+                        .streams
+                        .push(ParticipantStream::camera(stream_id.clone()));
                 }
             } else {
                 participants.push(Participant {
@@ -1400,7 +1427,7 @@ impl Store {
                     role: role.clone(),
                     join_at: now,
                     leave_at: None,
-                    streams: vec![stream_id.clone()],
+                    streams: vec![ParticipantStream::camera(stream_id.clone())],
                 });
             }
             inner
@@ -1448,11 +1475,6 @@ impl Store {
             if !room.presenter.is_empty() && room.presenter != user_id && room.owner != user_id {
                 return Err(StoreError::Forbidden);
             }
-            if is_screen_stream(primary_stream_id) {
-                return Err(StoreError::Invalid(
-                    "a screen stream cannot own another screen stream",
-                ));
-            }
             let meeting_no = inner
                 .data
                 .current
@@ -1471,11 +1493,24 @@ impl Store {
                     participant.user_id == user_id && participant.leave_at.is_none()
                 })
                 .ok_or(StoreError::NotParticipant)?;
-            if !participant.streams.iter().any(|id| id == primary_stream_id) {
-                return Err(StoreError::NotParticipant);
+            match participant
+                .streams
+                .iter()
+                .find(|stream| stream.id == primary_stream_id)
+                .map(|stream| stream.kind)
+            {
+                None => return Err(StoreError::NotParticipant),
+                Some(StreamKind::Screen) => {
+                    return Err(StoreError::Invalid(
+                        "a screen stream cannot own another screen stream",
+                    ));
+                }
+                Some(StreamKind::Camera) => {}
             }
-            if !participant.streams.iter().any(|id| id == &stream_id) {
-                participant.streams.push(stream_id.clone());
+            if !participant.streams.iter().any(|s| s.id == stream_id) {
+                participant
+                    .streams
+                    .push(ParticipantStream::screen(stream_id.clone()));
             }
             let now = now_secs();
             inner
@@ -1522,7 +1557,7 @@ impl Store {
                         .find(|participant| participant.user_id == user_id)
                     {
                         let before = participant.streams.len();
-                        participant.streams.retain(|s| s != sid);
+                        participant.streams.retain(|s| s.id != sid);
                         if participant.streams.len() == before {
                             return Ok(((), Change::None));
                         }
@@ -1538,7 +1573,7 @@ impl Store {
                     .iter_mut()
                     .find(|participant| participant.user_id == user_id)
                 {
-                    removed_streams.append(&mut participant.streams);
+                    removed_streams.extend(participant.streams.drain(..).map(|stream| stream.id));
                     participant.leave_at = Some(now);
                     participant_left = true;
                 }
@@ -1660,7 +1695,7 @@ impl Store {
                     .iter_mut()
                     .find(|participant| participant.user_id == target_id)
                 {
-                    removed_streams.append(&mut participant.streams);
+                    removed_streams.extend(participant.streams.drain(..).map(|stream| stream.id));
                     participant.leave_at = Some(now);
                 }
             }
@@ -1765,7 +1800,7 @@ impl Store {
             }
             let owns_stream = inner
                 .active_participant(meeting_no, user_id)
-                .is_some_and(|participant| participant.streams.iter().any(|id| id == stream_id));
+                .is_some_and(|participant| participant.streams.iter().any(|s| s.id == stream_id));
             if !owns_stream {
                 return Err(StoreError::NotParticipant);
             }
@@ -1805,17 +1840,12 @@ impl Store {
         room_id: &str,
         user_id: &str,
         stream_id: Option<&str>,
+        audio: bool,
+        video: bool,
         mut presence: Presence,
     ) -> Result<Command<()>, StoreError> {
         self.persistent_command(move |inner| {
             let room = inner.data.rooms.get(room_id).ok_or(StoreError::NotFound)?;
-            if presence.screen
-                && !room.presenter.is_empty()
-                && room.presenter != user_id
-                && room.owner != user_id
-            {
-                return Err(StoreError::Forbidden);
-            }
             let meeting_no = inner
                 .data
                 .current
@@ -1827,30 +1857,63 @@ impl Store {
                 .ok_or(StoreError::NotParticipant)?;
             let target_stream = match stream_id.filter(|sid| !sid.is_empty()) {
                 Some(sid) => {
-                    if !participant.streams.iter().any(|s| s == sid) {
+                    if !participant.streams.iter().any(|s| s.id == sid) {
                         return Err(StoreError::NotParticipant);
                     }
                     sid.to_string()
                 }
+                // Clients announcing no stream id get their camera stream,
+                // never a screen share.
                 None => participant
                     .streams
-                    .last()
-                    .cloned()
+                    .iter()
+                    .rev()
+                    .find(|s| s.kind == StreamKind::Camera)
+                    .map(|s| s.id.clone())
                     .unwrap_or_else(|| user_id.to_string()),
             };
+            // Screen semantics follow the kind recorded at registration; the
+            // client-reported presence flag is not trusted.
+            let screen = participant
+                .streams
+                .iter()
+                .find(|s| s.id == target_stream)
+                .is_some_and(|s| s.kind == StreamKind::Screen);
+            if screen
+                && !room.presenter.is_empty()
+                && room.presenter != user_id
+                && room.owner != user_id
+            {
+                return Err(StoreError::Forbidden);
+            }
             presence.user_id = user_id.to_string();
             let now = now_secs();
+            let now_ms = woom_usage::now_ms();
             let stream_presence = inner.presence.entry(meeting_no.clone()).or_default();
-            // Keep the first stamp while a share stays active so heartbeats do
-            // not reorder the stage; a stopped share starts fresh next time.
-            presence.screen_started_at = if presence.screen {
-                stream_presence
-                    .get(&target_stream)
-                    .filter(|existing| existing.value.screen)
-                    .and_then(|existing| existing.value.screen_started_at)
-                    .or(Some(now))
+            // Stamps are server-side: an off→on transition mints `now`, `on`
+            // heartbeats keep the first stamp, and off clears to 0.
+            let existing = stream_presence.get(&target_stream);
+            presence.audio_at =
+                at_transition(existing.map(|entry| entry.value.audio_at), audio, now_ms);
+            presence.video_at =
+                at_transition(existing.map(|entry| entry.value.video_at), video, now_ms);
+            // Screen semantics follow the kind recorded at registration, and
+            // same-millisecond shares must not tie.
+            let next_screen_at = stream_presence
+                .values()
+                .map(|entry| entry.value.screen_at)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1)
+                .max(now_ms);
+            presence.screen_at = if screen {
+                at_transition(
+                    existing.map(|entry| entry.value.screen_at),
+                    true,
+                    next_screen_at,
+                )
             } else {
-                None
+                0
             };
             stream_presence.insert(
                 target_stream.clone(),
@@ -2049,14 +2112,15 @@ impl Store {
                                 participant
                                     .streams
                                     .iter()
-                                    .filter(|stream_id| {
-                                        presence
-                                            .get(stream_id.as_str())
-                                            .is_some_and(|presence| presence.audio)
+                                    .filter(|stream| {
+                                        stream.kind == StreamKind::Camera
+                                            && presence
+                                                .get(stream.id.as_str())
+                                                .is_some_and(|presence| presence.audio_at > 0)
                                     })
-                                    .map(|stream_id| CaptionSpeaker {
+                                    .map(|stream| CaptionSpeaker {
                                         user_id: participant.user_id.clone(),
-                                        stream_id: stream_id.clone(),
+                                        stream_id: stream.id.clone(),
                                         name: participant.name.clone(),
                                     })
                             })
@@ -2748,17 +2812,17 @@ impl Store {
                         if !participant.streams.is_empty() {
                             let before = participant.streams.len();
                             let mut kept = Vec::with_capacity(before);
-                            for sid in participant.streams.drain(..) {
+                            for stream in participant.streams.drain(..) {
                                 let is_stale = next
                                     .stream_last_seen
-                                    .get(&(meeting_no.clone(), sid.clone()))
+                                    .get(&(meeting_no.clone(), stream.id.clone()))
                                     .is_some_and(|last_seen| {
                                         now - *last_seen >= participant_ttl_secs as i64
                                     });
                                 if is_stale {
-                                    stale_streams.push(sid);
+                                    stale_streams.push(stream.id.clone());
                                 } else {
-                                    kept.push(sid);
+                                    kept.push(stream);
                                 }
                             }
                             participant.streams = kept;
@@ -2871,17 +2935,17 @@ impl Store {
                     if !participant.streams.is_empty() {
                         let before = participant.streams.len();
                         let mut kept = Vec::with_capacity(before);
-                        for sid in participant.streams.drain(..) {
+                        for stream in participant.streams.drain(..) {
                             let is_stale = next
                                 .stream_last_seen
-                                .get(&(meeting_no.clone(), sid.clone()))
+                                .get(&(meeting_no.clone(), stream.id.clone()))
                                 .is_some_and(|last_seen| {
                                     now - *last_seen >= participant_ttl_secs as i64
                                 });
                             if is_stale {
-                                stale_streams.push(sid);
+                                stale_streams.push(stream.id.clone());
                             } else {
-                                kept.push(sid);
+                                kept.push(stream);
                             }
                         }
                         participant.streams = kept;
@@ -3617,48 +3681,329 @@ mod tests {
             .unwrap()
             .value
             .stream_id;
-        let sharing = || Presence {
-            screen: true,
-            ..Presence::default()
-        };
+        let sharing = Presence::default;
 
         store
-            .set_presence(&room_id, "owner", Some(&screen), sharing())
+            .set_presence(&room_id, "owner", Some(&screen), false, false, sharing())
             .await
             .unwrap();
-        let started = store.snapshot(&room_id).await.unwrap().streams[&screen]
-            .screen_started_at
-            .expect("screen share is stamped");
+        let started = store.snapshot(&room_id).await.unwrap().streams[&screen].screen_at;
+        assert!(started > 0, "screen share is stamped");
 
         // heartbeats keep the first stamp
         store
-            .set_presence(&room_id, "owner", Some(&screen), sharing())
+            .set_presence(&room_id, "owner", Some(&screen), false, false, sharing())
             .await
             .unwrap();
         assert_eq!(
-            store.snapshot(&room_id).await.unwrap().streams[&screen].screen_started_at,
-            Some(started)
+            store.snapshot(&room_id).await.unwrap().streams[&screen].screen_at,
+            started
         );
 
-        // stopping the share clears the stamp
-        store
-            .set_presence(&room_id, "owner", Some(&screen), Presence::default())
+        // stopping the share (the screen stream leaves) clears the stamp
+        store.leave(&room_id, "owner", Some(&screen)).await.unwrap();
+        assert!(!store
+            .snapshot(&room_id)
             .await
-            .unwrap();
-        assert_eq!(
-            store.snapshot(&room_id).await.unwrap().streams[&screen].screen_started_at,
-            None
-        );
+            .unwrap()
+            .streams
+            .contains_key(&screen));
 
         // sharing again starts a fresh stamp
         store
-            .set_presence(&room_id, "owner", Some(&screen), sharing())
+            .register_screen(&room_id, "owner", &joined.stream_id)
             .await
             .unwrap();
-        let restarted = store.snapshot(&room_id).await.unwrap().streams[&screen]
-            .screen_started_at
-            .expect("restarted share is stamped");
+        store
+            .set_presence(&room_id, "owner", Some(&screen), false, false, sharing())
+            .await
+            .unwrap();
+        let restarted = store.snapshot(&room_id).await.unwrap().streams[&screen].screen_at;
         assert!(restarted >= started);
+
+        // a second simultaneous share gets a strictly newer stamp even within
+        // the same millisecond, and heartbeats on the earlier share keep its stamp
+        let guest = store
+            .join(&room_id, "guest", None, None)
+            .await
+            .unwrap()
+            .value;
+        let guest_screen = store
+            .register_screen(&room_id, "guest", &guest.stream_id)
+            .await
+            .unwrap()
+            .value
+            .stream_id;
+        store
+            .set_presence(
+                &room_id,
+                "guest",
+                Some(&guest_screen),
+                false,
+                false,
+                sharing(),
+            )
+            .await
+            .unwrap();
+        let guest_started =
+            store.snapshot(&room_id).await.unwrap().streams[&guest_screen].screen_at;
+        assert!(guest_started > restarted);
+        store
+            .set_presence(&room_id, "owner", Some(&screen), false, false, sharing())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.snapshot(&room_id).await.unwrap().streams[&screen].screen_at,
+            restarted
+        );
+    }
+
+    #[tokio::test]
+    async fn presence_screen_flag_is_derived_from_registered_kind() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        let joined = store
+            .join(&room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .value;
+        let screen = store
+            .register_screen(&room_id, "owner", &joined.stream_id)
+            .await
+            .unwrap()
+            .value
+            .stream_id;
+
+        // A camera stream gets no share stamp.
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(&joined.stream_id),
+                false,
+                false,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.snapshot(&room_id).await.unwrap().streams[&joined.stream_id].screen_at,
+            0
+        );
+
+        // A screen stream is reported as sharing without any client flag.
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(&screen),
+                false,
+                false,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        let presence = store.snapshot(&room_id).await.unwrap().streams[&screen].clone();
+        assert!(presence.screen_at > 0);
+    }
+
+    #[tokio::test]
+    async fn presence_stamps_audio_video_transitions() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        let joined = store
+            .join(&room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .value;
+        let stream = joined.stream_id.as_str();
+        let stamps = async || {
+            let presence = store.snapshot(&room_id).await.unwrap().streams[stream].clone();
+            (presence.audio_at, presence.video_at)
+        };
+
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(stream),
+                true,
+                false,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        let (audio_on, video_off) = stamps().await;
+        assert!(audio_on > 0 && video_off == 0);
+
+        // heartbeats keep the first stamp
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(stream),
+                true,
+                true,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        let (audio_kept, video_on) = stamps().await;
+        assert_eq!(audio_kept, audio_on);
+        assert!(video_on > 0);
+
+        // turning off clears the stamp
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(stream),
+                false,
+                true,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        let (audio_off, video_kept) = stamps().await;
+        assert_eq!(audio_off, 0);
+        assert_eq!(video_kept, video_on);
+
+        // turning back on mints a fresh stamp
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(stream),
+                true,
+                true,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        let (audio_again, _) = stamps().await;
+        assert!(audio_again >= audio_on);
+    }
+
+    #[tokio::test]
+    async fn presenter_gate_uses_registered_kind_not_client_flag() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        let guest = store
+            .join(&room_id, "guest", None, None)
+            .await
+            .unwrap()
+            .value;
+        let screen = store
+            .register_screen(&room_id, "guest", &guest.stream_id)
+            .await
+            .unwrap()
+            .value
+            .stream_id;
+        // The owner appoints a presenter after the guest's share exists.
+        store
+            .update_room(
+                &room_id,
+                "owner",
+                RoomPatch {
+                    presenter: Some("owner".to_string()),
+                    ..RoomPatch::default()
+                },
+            )
+            .await
+            .unwrap();
+        // Claiming the screen stream is not a screen must not bypass the gate.
+        let result = store
+            .set_presence(
+                &room_id,
+                "guest",
+                Some(&screen),
+                false,
+                false,
+                Presence::default(),
+            )
+            .await;
+        assert!(matches!(result, Err(StoreError::Forbidden)));
+    }
+
+    #[tokio::test]
+    async fn caption_rooms_excludes_screen_streams_even_with_claimed_audio() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        let joined = store
+            .join(&room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .value;
+        let screen = store
+            .register_screen(&room_id, "owner", &joined.stream_id)
+            .await
+            .unwrap()
+            .value
+            .stream_id;
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(&joined.stream_id),
+                true,
+                false,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(&screen),
+                true,
+                false,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        assert!(store.snapshot(&room_id).await.unwrap().streams[&screen].audio_at > 0);
+        let rooms = store.caption_rooms().await;
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].speakers.len(), 1);
+        assert_eq!(rooms[0].speakers[0].stream_id, joined.stream_id);
+    }
+
+    #[tokio::test]
+    async fn presence_without_stream_id_targets_camera_not_trailing_screen() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        let joined = store
+            .join(&room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .value;
+        let screen = store
+            .register_screen(&room_id, "owner", &joined.stream_id)
+            .await
+            .unwrap()
+            .value
+            .stream_id;
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(&screen),
+                false,
+                true,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        store
+            .set_presence(&room_id, "owner", None, true, false, Presence::default())
+            .await
+            .unwrap();
+        let streams = store.snapshot(&room_id).await.unwrap().streams;
+        assert!(streams[&joined.stream_id].audio_at > 0);
+        assert_eq!(streams[&joined.stream_id].screen_at, 0);
+        assert_eq!(streams[&screen].audio_at, 0);
+        assert!(streams[&screen].screen_at > 0);
     }
 
     #[tokio::test]
@@ -3667,7 +4012,7 @@ mod tests {
         let room_id = room_with_owner(&store).await;
         store.join(&room_id, "owner", None, None).await.unwrap();
         store
-            .set_presence(&room_id, "owner", None, Presence::default())
+            .set_presence(&room_id, "owner", None, false, false, Presence::default())
             .await
             .unwrap();
         let now = now_secs();
@@ -3707,12 +4052,12 @@ mod tests {
             .unwrap();
         store.join(&room_id, "owner", None, None).await.unwrap();
         store
-            .set_presence(&room_id, "owner", None, Presence::default())
+            .set_presence(&room_id, "owner", None, false, false, Presence::default())
             .await
             .unwrap();
         let before_heartbeat = tokio::fs::read(&path).await.unwrap();
         store
-            .set_presence(&room_id, "owner", None, Presence::default())
+            .set_presence(&room_id, "owner", None, false, false, Presence::default())
             .await
             .unwrap();
         assert_eq!(before_heartbeat, tokio::fs::read(&path).await.unwrap());
@@ -4440,7 +4785,10 @@ mod tests {
             .unwrap();
         let store = Store::open(&path).await.unwrap();
         let state = store.room_state("123-456-789").await.unwrap();
-        assert_eq!(state.participants[0].streams, vec!["owner".to_string()]);
+        assert_eq!(
+            state.participants[0].streams,
+            vec![ParticipantStream::camera("owner".to_string())]
+        );
         assert_eq!(
             store
                 .whip_authorization("owner", "owner")
@@ -4448,6 +4796,61 @@ mod tests {
                 .unwrap()
                 .room_id,
             "123-456-789"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_string_streams_migrate_to_typed_kinds() {
+        let directory = TestDir::new();
+        let path = directory.data_file();
+        let legacy = serde_json::json!({
+            "version": DATA_VERSION,
+            "rooms": {
+                "123-456-789": {
+                    "roomId": "123-456-789",
+                    "owner": "owner",
+                    "topic": "",
+                    "password": "",
+                    "locked": false,
+                    "presenter": "",
+                    "muteAllAt": 0,
+                    "createdAt": 1
+                }
+            },
+            "meetings": {
+                "m1": {
+                    "meetingNo": "m1",
+                    "roomId": "123-456-789",
+                    "startedAt": 1,
+                    "durationSecs": null,
+                    "maxConcurrent": 1
+                }
+            },
+            "current": { "123-456-789": "m1" },
+            "participants": {
+                "m1": [{
+                    "userId": "owner",
+                    "name": "Owner",
+                    "role": "owner",
+                    "joinAt": 1,
+                    "leaveAt": null,
+                    "streams": ["owner", "owner-screen"]
+                }]
+            },
+            "messages": {},
+            "records": []
+        });
+        tokio::fs::write(&path, serde_json::to_vec(&legacy).unwrap())
+            .await
+            .unwrap();
+        let store = Store::open(&path).await.unwrap();
+        let state = store.room_state("123-456-789").await.unwrap();
+        assert_eq!(
+            state.participants[0].streams,
+            vec![
+                ParticipantStream::camera("owner".to_string()),
+                ParticipantStream::screen("owner-screen".to_string())
+            ]
         );
     }
 
@@ -4475,6 +4878,7 @@ mod tests {
             stream_id: stream.into(),
             owner_stream_id: stream.into(),
             kind: "whip".into(),
+            stream_kind: StreamKind::Camera,
             room_id: room.into(),
             meeting_no: "meeting".into(),
             resource: format!("/session/{stream}"),
@@ -4553,6 +4957,7 @@ mod tests {
             stream_id: "owner".into(),
             owner_stream_id: "owner".into(),
             kind: "whip".into(),
+            stream_kind: StreamKind::Camera,
             room_id: room.room_id.clone(),
             meeting_no: meeting.meeting_no,
             resource: "/session/shared?resource=whip".into(),

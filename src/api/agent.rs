@@ -274,14 +274,20 @@ async fn set_initial_presence(
         name: joined.name.clone(),
         avatar: String::new(),
         state: "new".into(),
-        audio: request.audio.unwrap_or(true),
-        video: request.video.unwrap_or(false),
-        screen: false,
-        screen_started_at: None,
+        audio_at: 0,
+        video_at: 0,
+        screen_at: 0,
     };
     match state
         .store
-        .set_presence(room_id, &joined.user_id, Some(&joined.stream_id), presence)
+        .set_presence(
+            room_id,
+            &joined.user_id,
+            Some(&joined.stream_id),
+            request.audio.unwrap_or(true),
+            request.video.unwrap_or(false),
+            presence,
+        )
         .await
     {
         Ok(command) => {

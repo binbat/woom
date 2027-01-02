@@ -91,14 +91,14 @@ test('defaults excess remote video to audio and allows opt-in and presentation',
       participants: Array<{
         userId: string
         joinAt: number
-        streams?: string[]
+        streams?: Array<{ id: string }>
       }>
     }
     const joinAt = new Map<string, number>()
     for (const participant of detail.participants) {
       joinAt.set(participant.userId, participant.joinAt)
-      for (const streamId of participant.streams ?? []) {
-        joinAt.set(streamId, participant.joinAt)
+      for (const stream of participant.streams ?? []) {
+        joinAt.set(stream.id, participant.joinAt)
       }
     }
     const expectedAudioOnlyId = participants

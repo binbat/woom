@@ -13,7 +13,7 @@ const whep = useWhepClient(props.streamId)
 
 useAudioPlayback({
   stream: () => whep.value.stream,
-  remoteAudio: () => props.userStatus.audio,
+  remoteAudio: () => props.userStatus.audioAt > 0,
 })
 
 watch(
