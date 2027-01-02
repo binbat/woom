@@ -98,7 +98,7 @@ export class WHEPContext extends Context {
   setRemoteStatus = (userStatus: Stream) => {
     const videoChanged =
       userStatus.videoAt > 0 !== this.remoteStatus.videoAt > 0 ||
-      (userStatus.screenAt != null) !== (this.remoteStatus.screenAt != null)
+      userStatus.screenAt > 0 !== this.remoteStatus.screenAt > 0
     this.remoteStatus = userStatus
     if (videoChanged) {
       this.videoStalledSince = undefined
@@ -507,7 +507,7 @@ export class WHEPContext extends Context {
       session.videoFramesWaiting = true
     }
     const staticScreen =
-      this.remoteStatus.screenAt != null &&
+      this.remoteStatus.screenAt > 0 &&
       !this.playbackIssue &&
       session.videoPlayed &&
       trackLive &&
@@ -596,7 +596,7 @@ export class WHEPContext extends Context {
       audioReceiving,
       remote: {
         video: this.remoteStatus.videoAt > 0,
-        screen: this.remoteStatus.screenAt != null,
+        screen: this.remoteStatus.screenAt > 0,
       },
       track: track && { muted: track.muted, readyState: track.readyState },
       videoTransceivers,

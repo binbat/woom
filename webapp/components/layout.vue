@@ -161,7 +161,8 @@ const stageScreenId = computed(() => {
   let best = ''
   let bestRank = Number.NEGATIVE_INFINITY
   const consider = (id: string, startedAt?: number) => {
-    const rank = startedAt ?? Number.POSITIVE_INFINITY
+    const rank =
+      startedAt && startedAt > 0 ? startedAt : Number.POSITIVE_INFINITY
     if (rank > bestRank || (rank === bestRank && id > best)) {
       best = id
       bestRank = rank
@@ -246,6 +247,13 @@ watch(visibleRemoteIds, ids => {
   tileStreams.value = Object.fromEntries(
     Object.entries(tileStreams.value).filter(
       ([id]) => id === selfStreamId || ids.includes(id)
+    )
+  )
+})
+watch(remoteScreenIds, ids => {
+  screenTileStreams.value = Object.fromEntries(
+    Object.entries(screenTileStreams.value).filter(
+      ([id]) => id === selfScreenStreamId || ids.includes(id)
     )
   )
 })

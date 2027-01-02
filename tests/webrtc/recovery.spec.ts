@@ -198,7 +198,7 @@ async function freezePlayback(
       const { clients, context, nativeStats, playback } = window.rtc
       const video = playback.video
       if (!video) throw new Error('Playback element is missing')
-      context.setRemoteStatus({ ...context.remoteStatus, screen: true })
+      context.setRemoteStatus({ ...context.remoteStatus, screenAt: 1 })
       Object.defineProperty(video, 'currentTime', {
         configurable: true,
         value: video.currentTime,
@@ -442,6 +442,36 @@ test('a static screen with incoming RTP keeps the current subscription', async (
   ).toEqual({ issue: undefined, rebinds: 0, requests: 1 })
 })
 
+test('a frozen camera with no new frames reports a stall unlike a static screen', async ({
+  page,
+}) => {
+  await setup(page, 'playing')
+  await attachPlaybackElement(page)
+  await freezePlayback(page, false)
+  await page.evaluate(() => {
+    const { context } = window.rtc
+    context.setRemoteStatus({ ...context.remoteStatus, screenAt: 0 })
+  })
+  await tickWithAudio(page)
+  const start = Date.now()
+  await runPlaybackChecks(page, start, 3)
+  const result = await page.evaluate(() => {
+    window.dispatchEvent(new Event('beforeunload'))
+    return {
+      issue: window.rtc.context.export().playbackIssue,
+      rebinds: window.rtc.playback.rebindingAttempts,
+      stall: window.rtc.logs.find(
+        entry => entry.event === 'whep_video_unavailable'
+      ),
+    }
+  })
+  expect(result.issue).toBe('video')
+  expect(result.rebinds).toBeGreaterThan(0)
+  expect(result.stall?.data).toMatchObject({
+    remote: { video: true, screen: false },
+  })
+})
+
 test('a frozen screen rebinds video while the same audio connection keeps playing', async ({
   page,
 }) => {
@@ -506,7 +536,7 @@ test('RTP without an initial complete frame reconnects to request a keyframe', a
   await freezePlayback(page, false, true)
   await page.evaluate(() => {
     const { clients, context, nativeStats, playback } = window.rtc
-    context.setRemoteStatus({ ...context.remoteStatus, screen: false })
+    context.setRemoteStatus({ ...context.remoteStatus, screenAt: 0 })
     const session = Reflect.get(context, 'session') as { videoPlayed: boolean }
     session.videoPlayed = false
     Object.defineProperty(playback.video, 'videoWidth', {
