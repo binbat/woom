@@ -1899,8 +1899,19 @@ impl Store {
                 at_transition(existing.map(|entry| entry.value.video_at), video, now_ms);
             // Screen semantics follow the kind recorded at registration, and
             // same-millisecond shares must not tie.
+            let next_screen_at = stream_presence
+                .values()
+                .map(|entry| entry.value.screen_at)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1)
+                .max(now_ms);
             presence.screen_at = if screen {
-                at_transition(existing.map(|entry| entry.value.screen_at), true, now_ms)
+                at_transition(
+                    existing.map(|entry| entry.value.screen_at),
+                    true,
+                    next_screen_at,
+                )
             } else {
                 0
             };
@@ -3709,6 +3720,42 @@ mod tests {
             .unwrap();
         let restarted = store.snapshot(&room_id).await.unwrap().streams[&screen].screen_at;
         assert!(restarted >= started);
+
+        // a second simultaneous share gets a strictly newer stamp even within
+        // the same millisecond, and heartbeats on the earlier share keep its stamp
+        let guest = store
+            .join(&room_id, "guest", None, None)
+            .await
+            .unwrap()
+            .value;
+        let guest_screen = store
+            .register_screen(&room_id, "guest", &guest.stream_id)
+            .await
+            .unwrap()
+            .value
+            .stream_id;
+        store
+            .set_presence(
+                &room_id,
+                "guest",
+                Some(&guest_screen),
+                false,
+                false,
+                sharing(),
+            )
+            .await
+            .unwrap();
+        let guest_started =
+            store.snapshot(&room_id).await.unwrap().streams[&guest_screen].screen_at;
+        assert!(guest_started > restarted);
+        store
+            .set_presence(&room_id, "owner", Some(&screen), false, false, sharing())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.snapshot(&room_id).await.unwrap().streams[&screen].screen_at,
+            restarted
+        );
     }
 
     #[tokio::test]
@@ -3876,6 +3923,87 @@ mod tests {
             )
             .await;
         assert!(matches!(result, Err(StoreError::Forbidden)));
+    }
+
+    #[tokio::test]
+    async fn caption_rooms_excludes_screen_streams_even_with_claimed_audio() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        let joined = store
+            .join(&room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .value;
+        let screen = store
+            .register_screen(&room_id, "owner", &joined.stream_id)
+            .await
+            .unwrap()
+            .value
+            .stream_id;
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(&joined.stream_id),
+                true,
+                false,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(&screen),
+                true,
+                false,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        assert!(store.snapshot(&room_id).await.unwrap().streams[&screen].audio_at > 0);
+        let rooms = store.caption_rooms().await;
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].speakers.len(), 1);
+        assert_eq!(rooms[0].speakers[0].stream_id, joined.stream_id);
+    }
+
+    #[tokio::test]
+    async fn presence_without_stream_id_targets_camera_not_trailing_screen() {
+        let store = Store::memory();
+        let room_id = room_with_owner(&store).await;
+        let joined = store
+            .join(&room_id, "owner", None, None)
+            .await
+            .unwrap()
+            .value;
+        let screen = store
+            .register_screen(&room_id, "owner", &joined.stream_id)
+            .await
+            .unwrap()
+            .value
+            .stream_id;
+        store
+            .set_presence(
+                &room_id,
+                "owner",
+                Some(&screen),
+                false,
+                true,
+                Presence::default(),
+            )
+            .await
+            .unwrap();
+        store
+            .set_presence(&room_id, "owner", None, true, false, Presence::default())
+            .await
+            .unwrap();
+        let streams = store.snapshot(&room_id).await.unwrap().streams;
+        assert!(streams[&joined.stream_id].audio_at > 0);
+        assert_eq!(streams[&joined.stream_id].screen_at, 0);
+        assert_eq!(streams[&screen].audio_at, 0);
+        assert!(streams[&screen].screen_at > 0);
     }
 
     #[tokio::test]

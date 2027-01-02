@@ -60,9 +60,10 @@ pub struct MediaSession {
     pub owner_stream_id: String,
     /// Session transport direction: "whip" (publish) or "whep" (subscribe).
     pub kind: String,
-    /// Kind of the published stream, resolved from the participant registry
-    /// when the session was created; whep sessions and rows predating this
-    /// field keep the default.
+    /// Kind of the target participant stream (`whip` or `whep`), resolved from
+    /// the participant registry when the session was created; non-participant
+    /// streams (e.g. cable events) and rows predating this field keep the
+    /// default.
     #[serde(default)]
     pub stream_kind: StreamKind,
     pub room_id: String,
